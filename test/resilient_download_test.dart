@@ -1,0 +1,198 @@
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:turbodrop/engine/resilient_download_manager.dart';
+
+/// Builds a minimal, structurally valid ZIP archive (Local File Header +
+/// Central Directory + End of Central Directory `PK\x05\x06`) of ~300 KB so
+/// ArchiveIntegrityValidator and multi-chunk Range downloads can be tested live.
+Uint8List buildValidTestZip(int payloadSize) {
+  final out = BytesBuilder();
+  final payload = Uint8List.fromList(
+    List<int>.generate(payloadSize, (i) => (i * 31 + 7) & 0xFF),
+  );
+  final nameBytes = 'sample.bin'.codeUnits;
+  final crc = Crc32.compute(payload);
+
+  void writeU16(int v) => out.add([v & 0xFF, (v >> 8) & 0xFF]);
+  void writeU32(int v) => out.add([
+    v & 0xFF,
+    (v >> 8) & 0xFF,
+    (v >> 16) & 0xFF,
+    (v >> 24) & 0xFF,
+  ]);
+
+  // Local file header
+  writeU32(0x04034B50);
+  writeU16(20);
+  writeU16(0);
+  writeU16(0);
+  writeU16(0);
+  writeU16(0);
+  writeU32(crc);
+  writeU32(payload.length);
+  writeU32(payload.length);
+  writeU16(nameBytes.length);
+  writeU16(0);
+  out.add(nameBytes);
+  out.add(payload);
+
+  final cdOffset = out.length;
+
+  // Central directory header
+  writeU32(0x02014B50);
+  writeU16(20);
+  writeU16(20);
+  writeU16(0);
+  writeU16(0);
+  writeU16(0);
+  writeU16(0);
+  writeU32(crc);
+  writeU32(payload.length);
+  writeU32(payload.length);
+  writeU16(nameBytes.length);
+  writeU16(0);
+  writeU16(0);
+  writeU16(0);
+  writeU16(0);
+  writeU32(0);
+  writeU32(0);
+  out.add(nameBytes);
+
+  final cdSize = out.length - cdOffset;
+
+  // End of Central Directory (EOCD: PK\x05\x06)
+  writeU32(0x06054B50);
+  writeU16(0);
+  writeU16(0);
+  writeU16(1);
+  writeU16(1);
+  writeU32(cdSize);
+  writeU32(cdOffset);
+  writeU16(0);
+
+  return out.takeBytes();
+}
+
+void main() {
+  test(
+    'ResilientDownloadManager recovers from mid-transfer disconnect AND corrupted chunk to produce a 100% intact ZIP',
+    () async {
+      final zipBytes = buildValidTestZip(260 * 1024);
+      final expectedFullCrc = Crc32.hex(zipBytes);
+      final tempDir = await Directory.systemTemp.createTemp('td_resilient_test');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      var droppedChunk1Once = false;
+      var corruptedChunk2Once = false;
+
+      // Fault-injecting local HTTP server simulating flaky 4G mobile internet!
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      server.listen((req) async {
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        req.response.headers.set(HttpHeaders.etagHeader, '"v1-zip-etag"');
+
+        if (req.method == 'HEAD') {
+          req.response.headers.contentLength = zipBytes.length;
+          req.response.statusCode = HttpStatus.ok;
+          await req.response.close();
+          return;
+        }
+
+        final range = req.headers.value(HttpHeaders.rangeHeader);
+        if (range != null && range.startsWith('bytes=')) {
+          final parts = range.substring(6).split('-');
+          final start = int.parse(parts[0]);
+          final end = min(int.parse(parts[1]), zipBytes.length - 1);
+          final slice = Uint8List.fromList(zipBytes.sublist(start, end + 1));
+          final trueCrc = Crc32.hex(slice);
+
+          // Fault #1: simulate sudden 4G drop (truncated response) on chunk 1!
+          if (start == 65536 && !droppedChunk1Once) {
+            droppedChunk1Once = true;
+            req.response.statusCode = HttpStatus.partialContent;
+            req.response.headers.set('X-Chunk-CRC32', trueCrc);
+            req.response.add(slice.sublist(0, 12000)); // truncated!
+            await req.response.close();
+            return;
+          }
+
+          // Fault #2: simulate bit-flip corruption on chunk 2!
+          if (start == 131072 && !corruptedChunk2Once) {
+            corruptedChunk2Once = true;
+            final damaged = Uint8List.fromList(slice);
+            damaged[100] ^= 0xFF; // corrupt byte!
+            req.response.statusCode = HttpStatus.partialContent;
+            req.response.headers.contentLength = damaged.length;
+            req.response.headers.set('X-Chunk-CRC32', trueCrc);
+            req.response.add(damaged);
+            await req.response.close();
+            return;
+          }
+
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.contentLength = slice.length;
+          req.response.headers.set(
+            'Content-Range',
+            'bytes $start-$end/${zipBytes.length}',
+          );
+          req.response.headers.set('X-Chunk-CRC32', trueCrc);
+          req.response.add(slice);
+          await req.response.close();
+          return;
+        }
+      });
+
+      final manager = ResilientDownloadManager(
+        chunkSizeBytes: 64 * 1024,
+        maxRetriesPerChunk: 5,
+        retryBaseDelay: const Duration(milliseconds: 20),
+      );
+
+      final result = await manager.download(
+        id: 'test_zip',
+        url: 'http://127.0.0.1:${server.port}/TurboDrop-Test.zip',
+        destinationDir: tempDir.path,
+        fileName: 'TurboDrop-Test.zip',
+        expectedShaOrCrc32: expectedFullCrc,
+      );
+
+      expect(result.state, DownloadState.completed);
+      expect(result.zipArchiveVerified, isTrue);
+      expect(result.crc32Hex, expectedFullCrc);
+      expect(result.repairedChunks, greaterThanOrEqualTo(2));
+      expect(result.retriesCount, greaterThanOrEqualTo(2));
+
+      final outFile = File(result.finalPath);
+      expect(await outFile.exists(), isTrue);
+      expect(await outFile.readAsBytes(), equals(zipBytes));
+      // Atomic staging artifacts must be cleaned up on commit.
+      expect(await File('${result.finalPath}.tdpart').exists(), isFalse);
+      expect(await File('${result.finalPath}.tdmeta.json').exists(), isFalse);
+    },
+  );
+
+  test(
+    'ArchiveIntegrityValidator rejects truncated ZIP archive missing EOCD',
+    () async {
+      final zipBytes = buildValidTestZip(32 * 1024);
+      final truncated = zipBytes.sublist(0, zipBytes.length - 40);
+      final tempDir = await Directory.systemTemp.createTemp('td_corrupt_test');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      final badZip = File('${tempDir.path}/broken.zip');
+      await badZip.writeAsBytes(truncated, flush: true);
+
+      final ok = await ArchiveIntegrityValidator.verifyFileIntegrity(badZip);
+      expect(ok, isFalse);
+    },
+  );
+}

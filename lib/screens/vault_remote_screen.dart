@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../core/models.dart';
+import '../engine/download_service.dart';
 import '../state/app_controller.dart';
 import '../widgets/qr_matrix.dart';
 
@@ -13,6 +15,7 @@ class VaultRemoteScreen extends StatefulWidget {
 }
 
 class _VaultRemoteScreenState extends State<VaultRemoteScreen> {
+  final TextEditingController _urlController = TextEditingController();
   final TextEditingController _pinController = TextEditingController();
   final TextEditingController _remoteReceiveController =
       TextEditingController();
@@ -20,6 +23,7 @@ class _VaultRemoteScreenState extends State<VaultRemoteScreen> {
 
   @override
   void dispose() {
+    _urlController.dispose();
     _pinController.dispose();
     _remoteReceiveController.dispose();
     super.dispose();
@@ -34,6 +38,198 @@ class _VaultRemoteScreenState extends State<VaultRemoteScreen> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
       children: [
+        // SECTION 0: BULLETPROOF RESILIENT DOWNLOAD MANAGER
+        Container(
+          padding: const EdgeInsets.all(16),
+          margin: const EdgeInsets.only(bottom: 18),
+          decoration: BoxDecoration(
+            color: theme.surface,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: theme.primary.withValues(alpha: 0.55)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.downloading_rounded, color: theme.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      s.t(
+                        '🛡️ مدير التحميل المقاوم للانقطاع (مضاد لتلف ZIP/APK)',
+                        '🛡️ Bulletproof Resilient Download Manager',
+                      ),
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 15,
+                        color: theme.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                s.t(
+                  'يتلافى تماماً تلف الملفات المضغوطة عند انقطاع النت وعودته: تقسيم شرائح HTTP Range + فحص ETag/If-Range + تحقق CRC32 لكل شريحة + حفظ ذري .tdpart + فحص بنية ZIP/APK قبل الاعتماد.',
+                  'Eliminates corrupted ZIP/APK downloads on flaky networks: HTTP Range chunks + ETag/If-Range guard + per-chunk CRC32 + atomic .tdpart staging + ZIP/APK EOCD validation.',
+                ),
+                style: TextStyle(fontSize: 11, color: theme.textSecondary),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final pill in [
+                    'HTTP Range + ETag',
+                    'Per-Chunk CRC32',
+                    'Auto-Reconnect',
+                    'Atomic .tdpart',
+                    'ZIP/APK EOCD Check',
+                  ])
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: theme.primary.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Text(
+                        pill,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: theme.primary,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _urlController,
+                      keyboardType: TextInputType.url,
+                      decoration: InputDecoration(
+                        hintText: s.t(
+                          'الصق أي رابط مباشر (APK / ZIP / فيديو)...',
+                          'Paste any direct URL (APK / ZIP / Video)...',
+                        ),
+                        hintStyle: TextStyle(
+                          fontSize: 12,
+                          color: theme.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    onPressed: () {
+                      final target = _urlController.text.trim();
+                      if (target.isNotEmpty) {
+                        c.startResilientUrlDownload(target);
+                      }
+                    },
+                    icon: const Icon(Icons.download_rounded, size: 18),
+                    label: Text(s.t('تحميل آمن', 'Safe DL')),
+                  ),
+                ],
+              ),
+              if (c.resilientDownloads.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                for (final dl in c.resilientDownloads)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: theme.surfaceElevated,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                dl.fileName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: theme.textPrimary,
+                                ),
+                              ),
+                            ),
+                            if (dl.phase == ResilientDownloadPhase.downloading ||
+                                dl.phase == ResilientDownloadPhase.reconnecting)
+                              IconButton(
+                                onPressed: () => c.pauseResilientDownload(dl.id),
+                                icon: Icon(
+                                  Icons.pause_circle_outline,
+                                  size: 18,
+                                  color: theme.secondary,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                              )
+                            else if (dl.phase == ResilientDownloadPhase.paused ||
+                                dl.phase == ResilientDownloadPhase.failed)
+                              IconButton(
+                                onPressed: () =>
+                                    c.startResilientUrlDownload(dl.url),
+                                icon: Icon(
+                                  Icons.play_arrow_rounded,
+                                  size: 20,
+                                  color: theme.primary,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        LinearProgressIndicator(
+                          value: dl.progress,
+                          minHeight: 6,
+                          borderRadius: BorderRadius.circular(99),
+                          color: dl.phase == ResilientDownloadPhase.completed
+                              ? theme.success
+                              : theme.primary,
+                          backgroundColor: theme.background,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          s.t(dl.statusAr, dl.statusEn),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: dl.phase == ResilientDownloadPhase.completed
+                                ? theme.success
+                                : theme.textSecondary,
+                          ),
+                        ),
+                        Text(
+                          '${formatBytes(dl.downloadedBytes)} / ${formatBytes(dl.totalBytes)}'
+                          ' • Retries: ${dl.retriesCount} • Repaired: ${dl.repairedChunks}'
+                          '${dl.crc32Hex.isNotEmpty ? " • CRC32: ${dl.crc32Hex}" : ""}',
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: theme.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ),
+
         // SECTION 1: STEALTH VAULT
         Container(
           padding: const EdgeInsets.all(16),

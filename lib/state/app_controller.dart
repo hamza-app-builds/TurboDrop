@@ -8,6 +8,7 @@ import '../core/l10n.dart';
 import '../core/models.dart';
 import '../core/themes.dart';
 import '../engine/ai_engine.dart';
+import '../engine/download_service.dart';
 import '../engine/turbo_engine.dart';
 import '../platform/native_bridge.dart';
 
@@ -22,9 +23,14 @@ class AppController extends ChangeNotifier {
   }
 
   final TurboEngine _engine = TurboEngine();
+  final DownloadService _downloadService = DownloadService();
+  final List<ResilientDownloadTask> _resilientDownloads = [];
   final Random _rng = Random();
   Timer? _transferTicker;
   bool _disposed = false;
+
+  List<ResilientDownloadTask> get resilientDownloads =>
+      List.unmodifiable(_resilientDownloads);
 
   void _safeNotify() {
     if (!_disposed) notifyListeners();
@@ -872,6 +878,36 @@ class AppController extends ChangeNotifier {
   void clearBanner() {
     _bannerMessage = null;
     notifyListeners();
+  }
+
+  /// Starts or resumes a corruption-proof HTTP Range download with ETag guard,
+  /// per-chunk CRC32 check, auto-reconnect, atomic .tdpart staging, and ZIP/APK validation.
+  Future<void> startResilientUrlDownload(String rawUrl) async {
+    final url = rawUrl.trim();
+    if (url.isEmpty) return;
+    final id = 'dl_${url.hashCode.abs()}';
+
+    void upsert(ResilientDownloadTask task) {
+      final idx = _resilientDownloads.indexWhere((t) => t.id == task.id);
+      if (idx == -1) {
+        _resilientDownloads.insert(0, task);
+      } else {
+        _resilientDownloads[idx] = task;
+      }
+      _safeNotify();
+    }
+
+    await _downloadService.startDownload(
+      id: id,
+      url: url,
+      destinationDir: _destinationFolder,
+      onProgress: upsert,
+    );
+  }
+
+  void pauseResilientDownload(String id) {
+    _downloadService.pause(id);
+    _safeNotify();
   }
 
   @override
