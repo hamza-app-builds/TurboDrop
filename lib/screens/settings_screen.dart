@@ -1,0 +1,315 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../core/edition.dart';
+import '../core/l10n.dart';
+import '../core/themes.dart';
+import '../state/app_controller.dart';
+
+class SettingsScreen extends StatelessWidget {
+  const SettingsScreen({super.key, required this.controller});
+
+  final AppController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = controller.s;
+    final theme = controller.themeSpec;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+      children: [
+        // Language Selector (Arabic RTL / English LTR)
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: theme.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: theme.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                s.t('🌍 اللغة (تبديل فوري)', '🌍 Language (Instant Switch)'),
+                style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  color: theme.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: ChoiceChip(
+                      label: const Center(child: Text('العربية (RTL)')),
+                      selected: controller.lang == AppLang.ar,
+                      onSelected: (_) => controller.setLanguage(AppLang.ar),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ChoiceChip(
+                      label: const Center(child: Text('English (LTR)')),
+                      selected: controller.lang == AppLang.en,
+                      onSelected: (_) => controller.setLanguage(AppLang.en),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // 5 Built-in Themes Gallery
+        Text(
+          s.t('🎨 الـ 5 ثيمات المدمجة في TurboDrop', '🎨 5 Built-in TurboDrop Themes'),
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w800,
+            color: theme.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 10),
+        for (final item in TurboThemes.all)
+          GestureDetector(
+            onTap: () => controller.setTheme(item.id),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: item.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: controller.themeId == item.id
+                      ? item.primary
+                      : item.border,
+                  width: controller.themeId == item.id ? 2 : 1,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      gradient: item.heroGradient,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(
+                      Icons.palette_rounded,
+                      color: Colors.white,
+                      size: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s.t(item.nameAr, item.nameEn),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            color: item.textPrimary,
+                          ),
+                        ),
+                        Text(
+                          s.t(item.subtitleAr, item.subtitleEn),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: item.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (controller.themeId == item.id)
+                    Icon(Icons.check_circle_rounded, color: item.primary),
+                ],
+              ),
+            ),
+          ),
+        const SizedBox(height: 12),
+
+        // Edition Inspector (Lite vs Ultra All-in-One)
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: theme.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: theme.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                s.t(
+                  '📦 إصدار التطبيق (Lite / Ultra All-in-One)',
+                  '📦 App Edition (Lite / Ultra All-in-One)',
+                ),
+                style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  color: theme.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                s.t(
+                  'النسخة الخفيفة Lite تتيح تحميل حزم الذكاء عند الطلب، والنسخة الكاملة Ultra تأتي بكل المميزات مدمجة في APK واحد جاهز.',
+                  'Lite lets you download AI packs on demand; Ultra bundles every AI pack inside one all-in-one APK.',
+                ),
+                style: TextStyle(fontSize: 11, color: theme.textSecondary),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: ChoiceChip(
+                      label: Center(
+                        child: Text(s.t('Lite (خفيفة)', 'Lite Edition')),
+                      ),
+                      selected: controller.edition.isLite,
+                      onSelected: (_) =>
+                          controller.switchEditionPreview(TurboDropEdition.lite),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ChoiceChip(
+                      label: Center(
+                        child: Text(
+                          s.t('Ultra (كاملة مدمجة)', 'Ultra All-in-One'),
+                        ),
+                      ),
+                      selected: controller.edition.isUltra,
+                      onSelected: (_) => controller.switchEditionPreview(
+                        TurboDropEdition.ultra,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Core Transfer & Integrity Settings
+        Material(
+          color: theme.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: BorderSide(color: theme.border),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              SwitchListTile(
+                value: controller.preserveExifDates,
+                onChanged: controller.setPreserveExifDates,
+                title: Text(
+                  s.t(
+                    'حفظ التواريخ الأصلية للصور والفيديوهات (EXIF)',
+                    'Preserve Original Photo/Video Timestamps (EXIF)',
+                  ),
+                  style: TextStyle(fontSize: 13, color: theme.textPrimary),
+                ),
+              ),
+              SwitchListTile(
+                value: controller.skipDuplicates,
+                onChanged: controller.setSkipDuplicates,
+                title: Text(
+                  s.t(
+                    'تخطي الملفات المكررة تلقائياً (Smart Deduplication)',
+                    'Auto-Skip Duplicate Files (Smart Deduplication)',
+                  ),
+                  style: TextStyle(fontSize: 13, color: theme.textPrimary),
+                ),
+              ),
+              SwitchListTile(
+                value: controller.zeroCorruptionCheck,
+                onChanged: controller.setZeroCorruptionCheck,
+                title: Text(
+                  s.t(
+                    'التحقق من سلامة الملفات (Zero-Corruption Checksum)',
+                    'Zero-Corruption Integrity Verification',
+                  ),
+                  style: TextStyle(fontSize: 13, color: theme.textPrimary),
+                ),
+              ),
+              SwitchListTile(
+                value: controller.aiSmartTranscodeEnabled,
+                onChanged: controller.setAiSmartTranscode,
+                title: Text(
+                  s.t(
+                    'تحويل HEIC/MOV التلقائي حسب توافق الجهاز المستقبل',
+                    'Auto HEIC/MOV Transcode for Target Device Compatibility',
+                  ),
+                  style: TextStyle(fontSize: 13, color: theme.textPrimary),
+                ),
+              ),
+              SwitchListTile(
+                value: controller.aiSmartShrinkOptional,
+                onChanged: controller.setAiSmartShrinkOptional,
+                title: Text(
+                  s.t(
+                    'ضغط الفيديو الإدراكي الاختياري (الجودة الأصلية هي الافتراضية)',
+                    'Optional AI Perceptual Video Shrink (Lossless is default)',
+                  ),
+                  style: TextStyle(fontSize: 13, color: theme.textPrimary),
+                ),
+              ),
+              SwitchListTile(
+                value: controller.trustedAutoAccept,
+                onChanged: controller.setTrustedAutoAccept,
+                title: Text(
+                  s.t(
+                    'قبول تلقائي من أجهزتي الموثوقة (Trusted Circles)',
+                    'Auto-Accept from Trusted Circles Devices',
+                  ),
+                  style: TextStyle(fontSize: 13, color: theme.textPrimary),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Local Server & Platform Capabilities Summary
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: theme.surfaceElevated,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '⚡ TurboDrop v1.0.0 • ${controller.capabilities.osName}',
+                style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  color: theme.primary,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Web Drop LAN Server: ${controller.webDropStatus.url}',
+                style: TextStyle(fontSize: 11, color: theme.textSecondary),
+              ),
+              Text(
+                s.t(
+                  'صفر إعلانات • صفر تتبع • تشفير طرف لطرف',
+                  'Zero Ads • Zero Tracking • End-to-End Encrypted',
+                ),
+                style: TextStyle(fontSize: 11, color: theme.success),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}

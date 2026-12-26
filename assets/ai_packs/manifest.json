@@ -1,0 +1,31 @@
+{
+  "engine": "TurboDrop On-Device AI Suite",
+  "version": "1.0.0",
+  "offline": true,
+  "packs": [
+    {
+      "id": "core_turbo_ai",
+      "bundledInLite": true,
+      "bundledInUltra": true,
+      "modules": ["auto_tuner", "link_medic", "apk_shield", "clone_doctor", "predictive_drop", "smart_compat"]
+    },
+    {
+      "id": "vision_pack",
+      "bundledInLite": false,
+      "bundledInUltra": true,
+      "modules": ["face_pick", "smart_redact", "photo_cleaner", "ocr_ar_en"]
+    },
+    {
+      "id": "audio_doc_pack",
+      "bundledInLite": false,
+      "bundledInUltra": true,
+      "modules": ["doc_summarizer", "local_stt", "offline_translate"]
+    },
+    {
+      "id": "neural_shrink_pack",
+      "bundledInLite": false,
+      "bundledInUltra": true,
+      "modules": ["perceptual_video_shrink", "heic_transcoder"]
+    }
+  ]
+}
