@@ -38,20 +38,32 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - name: Build TurboDrop Lite APK
+      - name: Build TurboDrop Lite APKs (Universal + arm64)
         run: |
           flutter build apk --release --flavor lite --dart-define=TURBODROP_EDITION=lite
           cp build/app/outputs/flutter-apk/app-lite-release.apk TurboDrop-Lite-Android.apk
-      - name: Build TurboDrop Ultra All-in-One APK
+          flutter build apk --release --flavor lite --split-per-abi --dart-define=TURBODROP_EDITION=lite
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-lite-release.apk TurboDrop-Lite-arm64.apk
+      - name: Build TurboDrop Ultra All-in-One APKs (Universal + arm64)
         run: |
           flutter build apk --release --flavor ultra --dart-define=TURBODROP_EDITION=ultra
           cp build/app/outputs/flutter-apk/app-ultra-release.apk TurboDrop-Ultra-AllInOne-Android.apk
-      - uses: actions/upload-artifact@v4
+          flutter build apk --release --flavor ultra --split-per-abi --dart-define=TURBODROP_EDITION=ultra
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-ultra-release.apk TurboDrop-Ultra-AllInOne-arm64.apk
+      - name: Upload Separated Lite APK Artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: TurboDrop-Android-APKs
+          name: TurboDrop-Lite-Android-APK
           path: |
             TurboDrop-Lite-Android.apk
+            TurboDrop-Lite-arm64.apk
+      - name: Upload Separated Ultra APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TurboDrop-Ultra-AllInOne-Android-APK
+          path: |
             TurboDrop-Ultra-AllInOne-Android.apk
+            TurboDrop-Ultra-AllInOne-arm64.apk
 
   build-windows:
     name: Windows PC Build
@@ -72,6 +84,71 @@ jobs:
         with:
           name: TurboDrop-Windows-x64
           path: TurboDrop-Windows-x64.zip
+
+  build-linux:
+    name: Linux PC Build
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux Desktop Dependencies
+        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build linux --release --dart-define=TURBODROP_EDITION=ultra
+      - run: tar -czf TurboDrop-Linux-x64.tar.gz -C build/linux/x64/release/bundle .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TurboDrop-Linux-x64
+          path: TurboDrop-Linux-x64.tar.gz
+
+  build-web:
+    name: Web Drop Companion Build
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build web --release --dart-define=TURBODROP_EDITION=ultra
+      - run: tar -czf TurboDrop-Web.tar.gz -C build/web .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TurboDrop-Web
+          path: TurboDrop-Web.tar.gz
+
+  publish-direct-release:
+    name: Publish Direct APK & PC Download Links (Release v1.0.0)
+    needs: [build-android, build-windows, build-linux, build-web]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+      - name: Publish Uncompressed Direct APK Links to GitHub Release v1.0.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view v1.0.0 >/dev/null 2>&1; then
+            gh release create v1.0.0 \
+              --title "TurboDrop v1.0.0 (تربو دروب — روابط التحميل المباشرة)" \
+              --notes "روابط تحميل مباشرة منفصلة بدون ضغط RAR لنسختي الأندرويد (Lite & Ultra All-in-One — Universal و arm64 الخفيفة) ونسخ الكمبيوتر والويب."
+          fi
+          gh release upload v1.0.0 --clobber \
+            release-assets/TurboDrop-Ultra-AllInOne-Android-APK/TurboDrop-Ultra-AllInOne-Android.apk \
+            release-assets/TurboDrop-Ultra-AllInOne-Android-APK/TurboDrop-Ultra-AllInOne-arm64.apk \
+            release-assets/TurboDrop-Lite-Android-APK/TurboDrop-Lite-Android.apk \
+            release-assets/TurboDrop-Lite-Android-APK/TurboDrop-Lite-arm64.apk \
+            release-assets/TurboDrop-Windows-x64/TurboDrop-Windows-x64.zip \
+            release-assets/TurboDrop-Linux-x64/TurboDrop-Linux-x64.tar.gz \
+            release-assets/TurboDrop-Web/TurboDrop-Web.tar.gz
 
   build-macos:
     name: macOS Build
@@ -115,41 +192,3 @@ jobs:
         with:
           name: TurboDrop-iOS-Unsigned-IPA
           path: TurboDrop-iOS-Unsigned.ipa
-
-  build-linux:
-    name: Linux PC Build
-    needs: verify
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Linux Desktop Dependencies
-        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - run: flutter build linux --release --dart-define=TURBODROP_EDITION=ultra
-      - run: tar -czf TurboDrop-Linux-x64.tar.gz -C build/linux/x64/release/bundle .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: TurboDrop-Linux-x64
-          path: TurboDrop-Linux-x64.tar.gz
-
-  build-web:
-    name: Web Drop Companion Build
-    needs: verify
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - run: flutter build web --release --dart-define=TURBODROP_EDITION=ultra
-      - run: tar -czf TurboDrop-Web.tar.gz -C build/web .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: TurboDrop-Web
-          path: TurboDrop-Web.tar.gz
