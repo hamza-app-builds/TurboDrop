@@ -320,6 +320,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
       if (await f.exists()) {
         final name = _sanitizeName(f.uri.pathSegments.last);
         _sharedSendFiles[name] = p;
+        _sharedFileCrcCache.remove(p);
+        _sharedFileCrcCacheKeys.remove(p);
       }
     }
   }
