@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import '../lib/engine/ai_engine.dart';
+import 'package:turbodrop/engine/ai_engine.dart';
 
 void main() {
   group('APK Shield disclosure', () {
