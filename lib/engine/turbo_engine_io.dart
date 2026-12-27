@@ -987,7 +987,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     final cutoff = DateTime.now().subtract(_stagingRetention);
     await for (final entity in root.list(followLinks: false)) {
       if (entity is! Directory ||
-          !entity.uri.pathSegments.last.startsWith('.td_stage_')) {
+          !entity.path.split(Platform.pathSeparator).last.startsWith('.td_stage_')) {
         continue;
       }
       var lastTouched = (await entity.stat()).modified;
