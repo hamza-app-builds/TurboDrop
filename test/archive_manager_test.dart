@@ -1,7 +1,9 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:koni_archive/io.dart';
 import 'package:turbodrop/engine/archive_manager.dart';
 
 void main() {
@@ -63,4 +65,30 @@ void main() {
       'new bytes',
     );
   });
+  test('rejects archive entries that attempt path traversal', () async {
+    final root = await Directory.systemTemp.createTemp('turbodrop_archive_');
+    addTearDown(() => root.delete(recursive: true));
+    final maliciousPath = p.join(root.path, 'hostile.zip');
+    final writer = await createArchiveFile(
+      maliciousPath,
+      format: const ZipWriteFormat(),
+      options: const ArchiveWriteOptions(allowUnsafePaths: true),
+    );
+    await writer.addBytes(
+      const ArchiveEntrySpec(path: '../escape.txt'),
+      Uint8List.fromList('do not write outside'.codeUnits),
+    );
+    await writer.close();
+
+    final output = Directory(p.join(root.path, 'out'));
+    await expectLater(
+      ArchiveManagerService.extractArchive(
+        archivePath: maliciousPath,
+        destinationDirectory: output.path,
+      ),
+      throwsA(isA<FormatException>()),
+    );
+    expect(await File(p.join(root.path, 'escape.txt')).exists(), isFalse);
+  });
+
 }
