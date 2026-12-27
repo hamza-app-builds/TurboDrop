@@ -595,6 +595,26 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final receivedChecksums = <String, String>{};
       if (statusRes.statusCode == HttpStatus.ok) {
         final statusJson = jsonDecode(statusBody) as Map<String, dynamic>;
+        if (statusJson['completed'] == true &&
+            (statusJson['crc32'] ?? '').toString().toUpperCase() == expectedFileCrc) {
+          onProgress?.call(RealTransferProgress(
+            transferId: uploadId,
+            fileName: fileName,
+            peerName: peer.name,
+            transferredBytes: totalBytes,
+            totalBytes: totalBytes,
+            speedMBps: 0,
+            activeStreams: 0,
+            isOutgoing: true,
+            completed: true,
+          ));
+          return RealSendResult(
+            success: true,
+            bytesSent: totalBytes,
+            crc32Hex: expectedFileCrc,
+            avgSpeedMBps: 0,
+          );
+        }
         final rawChecksums = statusJson['chunks'];
         if (rawChecksums is Map) {
           for (final entry in rawChecksums.entries) {
@@ -1908,6 +1928,12 @@ async function sendFromIphone(fileList){
       const sr=await fetch(statusUrl,{headers:{'X-Turbo-Token':TOKEN}});
       if(!sr.ok)throw new Error('تعذر استعادة حالة النقل ('+sr.status+')');
       const statusJson=await sr.json();
+      if(statusJson.completed===true && statusJson.fileName===file.name &&
+         Number(statusJson.sizeBytes)===file.size &&
+         String(statusJson.crc32||'').toUpperCase()===expectedCrc32){
+        statusEl.textContent='✅ الملف مكتمل بالفعل وتم التحقق منه ('+fmt(file.size)+')';
+        continue;
+      }
       const received=statusJson.chunks||{};
       statusEl.textContent='⚡ إرسال '+totalChunks+' شريحة عبر '+MAX_STREAMS+' مساراً...';
 
