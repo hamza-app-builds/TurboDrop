@@ -474,7 +474,62 @@ class ResilientDownloadManager {
       await chunkDir.create(recursive: true);
     }
 
-    int doneBytes = 0;
+    // A persisted "completed" flag is not proof that the chunk still exists
+    // or is intact. Revalidate every checkpointed chunk after process restart
+    // before skipping its range; otherwise a deleted/modified staging file could
+    // be assembled into the final download without being fetched again.
+    final expectedChunkCount = (totalBytes + chunkSizeBytes - 1) ~/ chunkSizeBytes;
+    if (chunks.length != expectedChunkCount) {
+      throw const FormatException('ملف استكمال التحميل غير متوافق مع حجم الملف الحالي.');
+    }
+
+    var doneBytes = 0;
+    for (var i = 0; i < chunks.length; i++) {
+      final checkpoint = chunks[i];
+      final expectedStart = i * chunkSizeBytes;
+      final expectedEnd = min(expectedStart + chunkSizeBytes - 1, totalBytes - 1);
+      if (checkpoint.index != i ||
+          checkpoint.startByte != expectedStart ||
+          checkpoint.endByte != expectedEnd) {
+        throw const FormatException('بيانات شرائح الاستكمال غير صالحة.');
+      }
+      if (!checkpoint.completed) continue;
+
+      final chunkFile = File(
+        '${chunkDir.path}${Platform.pathSeparator}chunk_${checkpoint.index}.bin',
+      );
+      final expectedLength = checkpoint.endByte - checkpoint.startByte + 1;
+      var chunkIsValid = false;
+      try {
+        final stat = await chunkFile.stat();
+        if (stat.type == FileSystemEntityType.file &&
+            stat.size == expectedLength) {
+          final actualCrc = Crc32.hex(await chunkFile.readAsBytes());
+          chunkIsValid = checkpoint.crc32Hex.isNotEmpty &&
+              actualCrc == checkpoint.crc32Hex.toUpperCase();
+        }
+      } on FileSystemException {
+        chunkIsValid = false;
+      } on FormatException {
+        chunkIsValid = false;
+      }
+
+      if (chunkIsValid) {
+        doneBytes += expectedLength;
+      } else {
+        onChunkRepaired();
+        chunks[i] = ChunkCheckpoint(
+          index: checkpoint.index,
+          startByte: checkpoint.startByte,
+          endByte: checkpoint.endByte,
+          completed: false,
+          crc32Hex: '',
+        );
+        if (await chunkFile.exists()) await chunkFile.delete();
+      }
+    }
+    await _saveManifest(metaFile, totalBytes, serverEtag, chunks);
+
     // Fetch independent ranges concurrently. Each chunk is written to its own
     // staging file, fsynced, CRC-checked, then checkpointed before it is counted.
     // Manifest writes are serialized so simultaneous lanes cannot overwrite a
