@@ -889,6 +889,11 @@ class AppController extends ChangeNotifier {
     return peer;
   }
 
+  void clearActiveSessionForPairing() {
+    _activeSession = null;
+    _safeNotify();
+  }
+
   /// Starts an immediate SHAREit-style Live Transfer Session in UI so user sees
   /// the dedicated transfer screen the millisecond QR is scanned or peer is tapped!
   void beginSessionForUi({

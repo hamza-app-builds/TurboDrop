@@ -307,50 +307,42 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
         return;
       }
 
-      final parsed = TurboQrPayload.tryParse(scanned);
-      final peerLabel = parsed?.deviceName ?? c.s.t('الجهاز الآخر', 'Peer');
-
-      // IMMEDIATELY open the SHAREit-style Live Transfer Screen right after QR scan!
-      c.beginSessionForUi(
-        isOutgoing: isSend,
-        peerName: peerLabel,
-        files: isSend ? widget.filesToSend : const [],
-        isConnecting: true,
-        stageMessage: parsed != null && parsed.hasHotspotCredentials
-            ? c.s.t(
-                '📡 جاري الاتصال التلقائي بهوتسبوت ${parsed.hotspotSsid}...',
-                '📡 Auto-joining Hotspot ${parsed.hotspotSsid}...',
-              )
-            : c.s.t(
-                '🔐 جاري المصادقة وبدء النقل مع $peerLabel...',
-                '🔐 Authenticating & starting transfer with $peerLabel...',
-              ),
-      );
-
+      c.clearActiveSessionForPairing();
       setState(() {
         _sendingNow = true;
       });
 
-      // Kick off real pairing & file transfer in parallel while showing TransferSessionScreen!
-      unawaited(
-        c
-            .handleScannedQrPayload(
-              scanned,
-              isSendMode: isSend,
-              filesToSend: widget.filesToSend,
-              vaultToVault: widget.vaultToVault,
-            )
-            .then((outcome) {
-              if (mounted) {
-                setState(() {
-                  _sendingNow = false;
-                  _statusNote = outcome.message;
-                });
-              }
-            }),
+      // The controller validates QR role and token synchronously before it
+      // creates a connecting session. Only open the transfer screen when that
+      // validation succeeded and a real session now exists.
+      final pairingFuture = c.handleScannedQrPayload(
+        scanned,
+        isSendMode: isSend,
+        filesToSend: widget.filesToSend,
+        vaultToVault: widget.vaultToVault,
       );
 
-      await _openLiveTransferSessionScreen();
+      if (c.activeSession != null) {
+        unawaited(
+          pairingFuture.then((outcome) {
+            if (mounted) {
+              setState(() {
+                _sendingNow = false;
+                _statusNote = outcome.message;
+              });
+            }
+          }),
+        );
+        await _openLiveTransferSessionScreen();
+      } else {
+        final outcome = await pairingFuture;
+        if (mounted) {
+          setState(() {
+            _sendingNow = false;
+            _statusNote = outcome.message;
+          });
+        }
+      }
     } finally {
       if (mounted) {
         setState(() {
