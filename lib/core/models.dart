@@ -4,14 +4,14 @@ enum SpeedProfile {
   ecoBackground;
 
   int get maxStreams => switch (this) {
-    SpeedProfile.hyperTurbo => 8,
-    SpeedProfile.turboStandard => 4,
-    SpeedProfile.ecoBackground => 1,
+    SpeedProfile.hyperTurbo => 24,
+    SpeedProfile.turboStandard => 16,
+    SpeedProfile.ecoBackground => 2,
   };
 
   int get chunkSizeKb => switch (this) {
     SpeedProfile.hyperTurbo => 1024,
-    SpeedProfile.turboStandard => 512,
+    SpeedProfile.turboStandard => 768,
     SpeedProfile.ecoBackground => 256,
   };
 
