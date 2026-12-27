@@ -975,7 +975,7 @@ class AppController extends ChangeNotifier {
     await _engine.setSharedSendQueue(sendable.map((f) => f.path).toList());
 
     // Push full file list manifest to Receiver so Receiver opens TransferSessionScreen immediately!
-    await _engine.notifySessionStart(
+    final manifestAccepted = await _engine.notifySessionStart(
       peer: peer,
       sessionId:
           _activeSession?.sessionId ??
@@ -992,6 +992,20 @@ class AppController extends ChangeNotifier {
           )
           .toList(),
     );
+    if (!manifestAccepted) {
+      const messageAr = 'تعذّر تأكيد قائمة الملفات على الجهاز المستقبل. لم يبدأ النقل؛ أعد الاقتران وحاول مرة أخرى.';
+      const messageEn = 'The receiving device did not acknowledge the file manifest. Transfer was not started; pair again and retry.';
+      if (_activeSession != null) {
+        _activeSession!
+          ..isConnecting = false
+          ..hasError = true
+          ..errorMessage = s.t(messageAr, messageEn)
+          ..stageMessage = s.t('❌ فشل تأكيد قائمة الملفات', '❌ File manifest was not acknowledged');
+      }
+      _bannerMessage = s.t(messageAr, messageEn);
+      _safeNotify();
+      return 0;
+    }
 
     var succeeded = 0;
     for (final f in sendable) {
