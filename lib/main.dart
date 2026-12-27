@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:document_viewer_plus/document_viewer_plus.dart';
 
 import 'core/l10n.dart';
 import 'core/models.dart';
@@ -14,6 +15,14 @@ import 'widgets/file_actions_sheet.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  DocumentRenderer.configure(
+    const DocumentRendererConfig(
+      maxDocumentBytes: 100 * 1024 * 1024,
+      memoryCacheBytes: 16 * 1024 * 1024,
+      diskCacheBytes: 0,
+      maxConcurrentRenders: 2,
+    ),
+  );
   runApp(const TurboDropApp());
 }
 
