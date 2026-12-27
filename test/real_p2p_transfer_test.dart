@@ -166,6 +166,28 @@ void main() {
       final landedFile = File('${receiverNewFolder.path}/real_family_photo.jpg');
       expect(await landedFile.exists(), isTrue);
       expect(await landedFile.readAsBytes(), equals(payload));
+
+      // A second transfer with the same filename must never delete the first file.
+      final secondPayload = Uint8List.fromList(
+        List<int>.generate(384 * 1024, (i) => (i * 17 + 91) & 0xFF),
+      );
+      final secondSrcFile = File('${senderDir.path}/second_source.bin');
+      await secondSrcFile.writeAsBytes(secondPayload, flush: true);
+      final secondResult = await sender.sendRealFileToPeer(
+        peer: discoveredPeer,
+        filePath: secondSrcFile.path,
+        fileName: 'real_family_photo.jpg',
+        senderName: 'Sender Phone A',
+        speedProfile: SpeedProfile.hyperTurbo,
+      );
+      expect(secondResult.success, isTrue, reason: secondResult.errorMessage);
+      expect(await landedFile.readAsBytes(), equals(payload));
+
+      final collisionSafeFile = File(
+        '${receiverNewFolder.path}/real_family_photo (1).jpg',
+      );
+      expect(await collisionSafeFile.exists(), isTrue);
+      expect(await collisionSafeFile.readAsBytes(), equals(secondPayload));
     },
   );
 
