@@ -268,6 +268,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       'readyToReceive': _readyToReceive,
       'port': _port,
       'maxStreams': 24,
+      'maxParallelStreams': 24,
       'announce': true,
       'isReply': isReply,
     });
