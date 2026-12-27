@@ -136,3 +136,33 @@ Each platform needs automated tests plus physical-device validation:
 Do not release a feature based only on a visible button, mock data, a successful
 compile, or a document describing the feature. Keep the development branch and
 draft PR isolated from main until the owner explicitly approves merge/release.
+
+
+## 11. Current implementation status (2026-12-27)
+
+Implemented in the development branch:
+- Added `TransferPriority` (transfer-first, balanced, internet-first) and
+  `TransferLaneSelection` (Auto, 4, 8, 12, 16, 20).
+- Added a deterministic lane policy with peer/profile caps and optional RTT,
+  packet-loss, and thermal-pressure inputs, plus unit tests.
+- Added controls to the home screen and passed the selected effective lane
+  count through the Dart facade into the native IO sender and receiver.
+- The transport caps effective concurrency at 20 application-level requests.
+
+Not yet complete:
+- The current controller supplies peer-advertised stream capability and an
+  estimated link rate, but does not yet feed live RTT, packet-loss, or thermal
+  telemetry into the policy. It also does not persist these user settings.
+- Web Drop/Safari upload still has its separate browser-side concurrency path;
+  it is not yet governed by this preference control.
+- The built-in universal document reader and archive manager are not yet
+  implemented. ZIP creation/extraction and RAR extraction must be integrated
+  with reviewed dependencies and platform-specific tests.
+- AI face grouping, image semantic search, OCR indexing, multi-recipient
+  sessions, scheduled transfers, full process-death recovery, and native iOS
+  integration remain implementation work, not completed capabilities.
+- No device-level internet fairness benchmark has been run. A concurrency cap
+  is a useful control, not proof of zero impact on shared Wi-Fi.
+
+The current CI run for the integrated lane-control change is pending/running;
+do not treat it as passing until GitHub Actions reports a successful conclusion.
