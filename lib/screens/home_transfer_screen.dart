@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/models.dart';
+import '../engine/transfer_policy.dart';
 import '../platform/native_bridge.dart';
 import '../state/app_controller.dart';
 import '../widgets/file_actions_sheet.dart';
@@ -509,7 +510,7 @@ class HomeTransferScreen extends StatelessWidget {
             _SpeedChip(
               selected: controller.speedProfile == SpeedProfile.hyperTurbo,
               title: s.speedHyperTitle,
-              subtitle: '24x',
+              subtitle: '20x',
               theme: theme,
               highlight: true,
               onTap: () => controller.setSpeedProfile(SpeedProfile.hyperTurbo),
@@ -536,13 +537,108 @@ class HomeTransferScreen extends StatelessWidget {
         ),
         const SizedBox(height: 12),
 
+        // User-controlled network fairness and application-level lanes.
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: theme.surfaceElevated,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: theme.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                s.t('أولوية النقل والإنترنت', 'Transfer & Internet Priority'),
+                style: TextStyle(
+                  color: theme.textPrimary,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 13,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                s.t(
+                  'اختار مين له الأولوية وقت النقل. وضع الإنترنت يقلل ضغط النقل، لكنه لا يضمن انعدام التأثير على نفس شبكة Wi-Fi.',
+                  'Choose what gets priority during transfer. Internet-first reduces transfer pressure but cannot guarantee zero impact on shared Wi-Fi.',
+                ),
+                style: TextStyle(color: theme.textSecondary, fontSize: 10.5),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final priority in TransferPriority.values)
+                    ChoiceChip(
+                      label: Text(s.t(
+                        priority == TransferPriority.transferFirst
+                            ? 'أولوية النقل'
+                            : priority == TransferPriority.internetFirst
+                                ? 'أولوية الإنترنت'
+                                : 'متوازن',
+                        priority == TransferPriority.transferFirst
+                            ? 'Transfer first'
+                            : priority == TransferPriority.internetFirst
+                                ? 'Internet first'
+                                : 'Balanced',
+                      )),
+                      selected: controller.transferPriority == priority,
+                      onSelected: (_) => controller.setTransferPriority(priority),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                s.t('عدد مسارات النقل', 'Transfer lanes'),
+                style: TextStyle(
+                  color: theme.textPrimary,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 12,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final selection in TransferLaneSelection.values)
+                    ChoiceChip(
+                      label: Text(
+                        selection == TransferLaneSelection.automatic
+                            ? s.t('تلقائي', 'Auto')
+                            : '${selection.requestedLanes}',
+                      ),
+                      selected: controller.laneSelection == selection,
+                      onSelected: (_) => controller.setLaneSelection(selection),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                s.t(
+                  'المسارات الفعلية: ${controller.transferPolicy.applicationLanes} • حسب قدرة الجهازين والأولوية',
+                  'Effective lanes: ${controller.transferPolicy.applicationLanes} • limited by both devices and priority',
+                ),
+                style: TextStyle(
+                  color: theme.primary,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 11,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
         // 4. Live Hyper-Turbo Speedometer
         HyperTurboSpeedometer(
           theme: theme,
           speedMBps: controller.currentSpeedMBps,
           peakPredictedMBps: tuner.predictedSpeedMBps,
           activeStreams: controller.activeStreamCount,
-          maxStreams: controller.speedProfile.maxStreams,
+          maxStreams: controller.transferPolicy.applicationLanes,
           history: controller.speedHistory,
           bandLabel: peer?.linkBand ?? 'Local Wi-Fi',
           isAr: s.isAr,
