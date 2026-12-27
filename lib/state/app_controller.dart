@@ -28,6 +28,67 @@ class QrPairingOutcome {
   final int transferredCount;
 }
 
+/// Real-time batch transfer session powering the SHAREit-style Live Transfer Screen
+/// (master top overall progress indicator + per-file progress bars & post-completion actions).
+class ActiveTransferSession {
+  ActiveTransferSession({
+    required this.sessionId,
+    required this.peerName,
+    required this.isOutgoing,
+    required this.items,
+    this.peer,
+    this.stageMessage = '',
+    this.isConnecting = false,
+    this.hasError = false,
+    this.errorMessage,
+  });
+
+  final String sessionId;
+  String peerName;
+  final bool isOutgoing;
+  final List<TransferItem> items;
+  PeerDevice? peer;
+  String stageMessage;
+  bool isConnecting;
+  bool hasError;
+  String? errorMessage;
+
+  int get totalBytes => items.fold(0, (a, b) => a + b.totalBytes);
+  int get transferredBytes => items.fold(0, (a, b) => a + b.transferredBytes);
+  int get completedCount =>
+      items.where((i) => i.status == TransferStatus.completed).length;
+  int get failedCount =>
+      items.where((i) => i.status == TransferStatus.failed).length;
+  int get totalCount => items.length;
+
+  double get overallProgress {
+    if (items.isEmpty) return 0.0;
+    if (totalBytes <= 0) {
+      return (completedCount / items.length).clamp(0.0, 1.0);
+    }
+    return (transferredBytes / totalBytes).clamp(0.0, 1.0);
+  }
+
+  bool get isFinished =>
+      !isConnecting &&
+      items.isNotEmpty &&
+      (completedCount + failedCount) >= items.length;
+
+  double get activeSpeedMBps {
+    for (final item in items) {
+      if (item.status == TransferStatus.transferring && item.speedMBps > 0) {
+        return item.speedMBps;
+      }
+    }
+    for (final item in items) {
+      if (item.status == TransferStatus.completed && item.speedMBps > 0) {
+        return item.speedMBps;
+      }
+    }
+    return 0.0;
+  }
+}
+
 class AppController extends ChangeNotifier {
   AppController({bool autoStartServer = true}) {
     _edition = TurboDropEdition.fromEnv();
@@ -68,14 +129,18 @@ class AppController extends ChangeNotifier {
   bool _remoteInternetEnabled = false;
   String _remoteShareCode = '492-817';
 
-  // Real LAN Radar, Auto-Activation Readiness & Active Transfer state (ZERO fake peers!)
+  // Real LAN Radar, Auto-Activation Readiness, Live Session & Active Transfer state
   bool _isScanningPeers = false;
   bool _isReceiveRadarActive = false;
   bool _isActivatingHardware = false;
   String? _activationStatus;
   RealTransferProgress? _activeTopTransfer;
+  ActiveTransferSession? _activeSession;
+  int _sessionOpenCounter = 0;
   HardwareReadiness _hardwareReadiness = const HardwareReadiness(
+    storageGranted: false,
     wifiEnabled: false,
+    wifiConnected: false,
     bluetoothEnabled: false,
     locationEnabled: false,
     permissionsGranted: false,
@@ -176,6 +241,8 @@ class AppController extends ChangeNotifier {
   String? get activationStatus => _activationStatus;
   HardwareReadiness get hardwareReadiness => _hardwareReadiness;
   RealTransferProgress? get activeTopTransfer => _activeTopTransfer;
+  ActiveTransferSession? get activeSession => _activeSession;
+  int get sessionOpenCounter => _sessionOpenCounter;
 
   String get effectiveLocalIp =>
       _hardwareReadiness.localIp.isNotEmpty &&
@@ -345,7 +412,44 @@ class AppController extends ChangeNotifier {
       _upsertPeer(peer);
     });
 
-    // Real-time incoming byte progress for Receiver's pinned top bar!
+    // Receiver immediately receives full file batch manifest -> opens SHAREit-style Live Transfer Screen!
+    _engine.onIncomingSession.listen((incomingSession) {
+      if (_disposed) return;
+      final items = incomingSession.files
+          .map(
+            (f) => TransferItem(
+              id: '${incomingSession.sessionId}_${f.fileName}',
+              fileName: f.fileName,
+              peerName: incomingSession.peerName,
+              totalBytes: f.sizeBytes,
+              transferredBytes: 0,
+              speedMBps: 0,
+              activeStreams: 0,
+              status: TransferStatus.queued,
+              isOutgoing: false,
+              destinationFolder: _destinationFolder,
+              checksumShort: 'WAIT',
+              category: f.category,
+              isStreamable: true,
+            ),
+          )
+          .toList();
+      _activeSession = ActiveTransferSession(
+        sessionId: incomingSession.sessionId,
+        peerName: incomingSession.peerName,
+        isOutgoing: false,
+        items: items,
+        isConnecting: false,
+        stageMessage: s.t(
+          '⚡ متصل مع ${incomingSession.peerName} — جاري استقبال ${items.length} ملف...',
+          '⚡ Connected to ${incomingSession.peerName} — receiving ${items.length} file(s)...',
+        ),
+      );
+      _sessionOpenCounter++;
+      _safeNotify();
+    });
+
+    // Real-time incoming byte progress for Receiver's pinned top bar & Live Session!
     _engine.onIncomingProgress.listen((prog) {
       if (_disposed) return;
       _applyLiveProgress(prog);
@@ -416,10 +520,45 @@ class AppController extends ChangeNotifier {
       } else {
         _upsertTransferRecord(completedItem);
       }
+      _syncItemIntoActiveSession(completedItem, createIfMissing: true);
       _safeNotify();
     });
 
     _safeNotify();
+  }
+
+  void _syncItemIntoActiveSession(
+    TransferItem item, {
+    bool createIfMissing = false,
+  }) {
+    if (_activeSession == null) {
+      if (!createIfMissing) return;
+      _activeSession = ActiveTransferSession(
+        sessionId: 'auto_${DateTime.now().millisecondsSinceEpoch}',
+        peerName: item.peerName,
+        isOutgoing: item.isOutgoing,
+        items: [item],
+        isConnecting: false,
+      );
+      _sessionOpenCounter++;
+      return;
+    }
+    final sess = _activeSession!;
+    sess.isConnecting = false;
+    final idx = sess.items.indexWhere(
+      (i) => i.id == item.id || i.fileName == item.fileName,
+    );
+    if (idx == -1) {
+      sess.items.add(item);
+    } else {
+      sess.items[idx] = item;
+    }
+    if (sess.isFinished && !sess.hasError) {
+      sess.stageMessage = s.t(
+        '✅ اكتمل نقل ${sess.completedCount} من ${sess.totalCount} ملف بنجاح 100%!',
+        '✅ Completed ${sess.completedCount}/${sess.totalCount} file(s) 100%!',
+      );
+    }
   }
 
   void _upsertPeer(PeerDevice peer) {
@@ -487,6 +626,7 @@ class AppController extends ChangeNotifier {
     } else {
       _transfers[idx] = updated;
     }
+    _syncItemIntoActiveSession(updated, createIfMissing: !prog.isOutgoing);
     _safeNotify();
   }
 
@@ -581,17 +721,131 @@ class AppController extends ChangeNotifier {
     return peer;
   }
 
-  /// Publishes real selected files to Web Drop queue AND streams every real file
-  /// byte-by-byte over HTTP Chunked + CRC32 directly to [peer]!
+  /// Starts an immediate SHAREit-style Live Transfer Session in UI so user sees
+  /// the dedicated transfer screen the millisecond QR is scanned or peer is tapped!
+  void beginSessionForUi({
+    required bool isOutgoing,
+    required String peerName,
+    List<DeviceFileEntry> files = const [],
+    PeerDevice? peer,
+    bool isConnecting = true,
+    String stageMessage = '',
+  }) {
+    final sessionId = 'sess_${DateTime.now().millisecondsSinceEpoch}';
+    final items = files
+        .where((f) => !f.isDirectory && f.path.isNotEmpty)
+        .map(
+          (f) => TransferItem(
+            id: '${sessionId}_${f.name}',
+            fileName: f.name,
+            peerName: peerName,
+            totalBytes: f.sizeBytes,
+            transferredBytes: 0,
+            speedMBps: 0,
+            activeStreams: 0,
+            status: TransferStatus.queued,
+            isOutgoing: isOutgoing,
+            destinationFolder: f.path,
+            localFilePath: f.path,
+            checksumShort: 'WAIT',
+            category: f.folder.isNotEmpty ? f.folder : 'File',
+            isStreamable: true,
+          ),
+        )
+        .toList();
+    _activeSession = ActiveTransferSession(
+      sessionId: sessionId,
+      peerName: peerName,
+      isOutgoing: isOutgoing,
+      items: items,
+      peer: peer,
+      isConnecting: isConnecting,
+      stageMessage: stageMessage,
+    );
+    _safeNotify();
+  }
+
+  /// Automatically starts LocalOnlyHotspot when the device is NOT connected to a
+  /// Wi-Fi router (e.g. 4G only), so the QR code ALWAYS embeds a real reachable
+  /// Hotspot SSID + Password + SoftAP IP instead of an unreachable 4G IP!
+  Future<HotspotInfo> ensureHotspotActiveIfOffline() async {
+    final r = await refreshHardwareReadiness();
+    if (r.hotspotActive) {
+      return HotspotInfo(
+        active: true,
+        ssid: r.hotspotSsid,
+        password: r.hotspotPassword,
+        ip: r.localIp,
+      );
+    }
+    if (r.wifiConnected &&
+        r.localIp.startsWith('192.168.') &&
+        r.localIp != '192.168.43.1') {
+      return HotspotInfo(active: false, ip: r.localIp);
+    }
+    // Not connected to a Wi-Fi router -> auto-start LocalOnlyHotspot just like SHAREit!
+    return toggleLocalHotspot();
+  }
+
+  /// Publishes real selected files to Web Drop queue, notifies Receiver with the
+  /// full batch manifest so Receiver opens the Live Transfer Screen, AND streams
+  /// every real file byte-by-byte over HTTP Chunked + CRC32 directly to [peer]!
   Future<int> sendFilesToPeer({
     required PeerDevice peer,
     required List<DeviceFileEntry> files,
     bool vaultToVault = false,
   }) async {
-    final sendable = files.where((f) => !f.isDirectory && f.path.isNotEmpty).toList();
+    final sendable = files
+        .where((f) => !f.isDirectory && f.path.isNotEmpty)
+        .toList();
     if (sendable.isEmpty) return 0;
 
+    if (_activeSession == null || !_activeSession!.isOutgoing) {
+      beginSessionForUi(
+        isOutgoing: true,
+        peerName: peer.name,
+        files: sendable,
+        peer: peer,
+        isConnecting: false,
+        stageMessage: s.t(
+          '⚡ متصل بـ ${peer.name} — جاري إرسال ${sendable.length} ملف...',
+          '⚡ Connected to ${peer.name} — sending ${sendable.length} file(s)...',
+        ),
+      );
+    } else {
+      _activeSession!
+        ..peer = peer
+        ..peerName = peer.name
+        ..isConnecting = false
+        ..hasError = false
+        ..errorMessage = null
+        ..stageMessage = s.t(
+          '⚡ متصل بـ ${peer.name} — جاري إرسال ${sendable.length} ملف...',
+          '⚡ Connected to ${peer.name} — sending ${sendable.length} file(s)...',
+        );
+      _safeNotify();
+    }
+
     await _engine.setSharedSendQueue(sendable.map((f) => f.path).toList());
+
+    // Push full file list manifest to Receiver so Receiver opens TransferSessionScreen immediately!
+    await _engine.notifySessionStart(
+      peer: peer,
+      sessionId:
+          _activeSession?.sessionId ??
+          'sess_${DateTime.now().millisecondsSinceEpoch}',
+      senderName: _deviceName,
+      files: sendable
+          .map(
+            (f) => SessionManifestFile(
+              fileName: f.name,
+              sizeBytes: f.sizeBytes,
+              category: f.folder.isNotEmpty ? f.folder : 'File',
+              localPath: f.path,
+            ),
+          )
+          .toList(),
+    );
 
     var succeeded = 0;
     for (final f in sendable) {
@@ -606,6 +860,25 @@ class AppController extends ChangeNotifier {
       );
       if (res.success) {
         succeeded++;
+      }
+    }
+
+    if (_activeSession != null) {
+      _activeSession!.stageMessage = succeeded == sendable.length
+          ? s.t(
+              '✅ اكتمل إرسال $succeeded من ${sendable.length} ملف إلى ${peer.name} بنجاح 100%!',
+              '✅ Sent $succeeded/${sendable.length} file(s) to ${peer.name}!',
+            )
+          : s.t(
+              '⚠️ تم إرسال $succeeded من ${sendable.length} ملف.',
+              '⚠️ Sent $succeeded/${sendable.length} file(s).',
+            );
+      if (succeeded == 0) {
+        _activeSession!.hasError = true;
+        _activeSession!.errorMessage = s.t(
+          'تعذّر إرسال الملفات — تحقق من اتصال الهوتسبوت أو الواي فاي.',
+          'Could not send files — verify Hotspot or Wi-Fi connection.',
+        );
       }
     }
 
@@ -868,13 +1141,78 @@ class AppController extends ChangeNotifier {
     PeerDevice senderPeer, {
     bool vaultToVault = false,
   }) async {
+    if (_activeSession == null || _activeSession!.isOutgoing) {
+      beginSessionForUi(
+        isOutgoing: false,
+        peerName: senderPeer.name,
+        peer: senderPeer,
+        isConnecting: false,
+        stageMessage: s.t(
+          '⚡ متصل بـ ${senderPeer.name} — جاري جلب قائمة الملفات...',
+          '⚡ Connected to ${senderPeer.name} — fetching file queue...',
+        ),
+      );
+    } else {
+      _activeSession!
+        ..peer = senderPeer
+        ..peerName = senderPeer.name
+        ..isConnecting = false
+        ..stageMessage = s.t(
+          '⚡ متصل بـ ${senderPeer.name} — جاري سحب الملفات...',
+          '⚡ Connected to ${senderPeer.name} — pulling files...',
+        );
+      _safeNotify();
+    }
+
     final pulled = await _engine.pullQueuedFilesFromPeer(
       peer: senderPeer,
       destinationFolder: _destinationFolder,
       speedProfile: _speedProfile,
       vaultToVault: vaultToVault || _receiveDirectToVault,
+      onManifestLoaded: (manifest) {
+        if (_activeSession == null) return;
+        _activeSession!.items
+          ..clear()
+          ..addAll(
+            manifest.map(
+              (m) => TransferItem(
+                id: 'pull_${m.fileName}',
+                fileName: m.fileName,
+                peerName: senderPeer.name,
+                totalBytes: m.sizeBytes,
+                transferredBytes: 0,
+                speedMBps: 0,
+                activeStreams: 0,
+                status: TransferStatus.queued,
+                isOutgoing: false,
+                destinationFolder: _destinationFolder,
+                checksumShort: 'WAIT',
+                category: m.category,
+                isStreamable: true,
+              ),
+            ),
+          );
+        _activeSession!.stageMessage = s.t(
+          '⚡ جاري استقبال ${manifest.length} ملف من ${senderPeer.name}...',
+          '⚡ Receiving ${manifest.length} file(s) from ${senderPeer.name}...',
+        );
+        _safeNotify();
+      },
       onProgress: _applyLiveProgress,
     );
+
+    if (_activeSession != null) {
+      _activeSession!.stageMessage = pulled > 0
+          ? s.t(
+              '✅ تم استقبال $pulled ملف حقيقي من ${senderPeer.name} بنجاح 100%!',
+              '✅ Received $pulled real file(s) from ${senderPeer.name}!',
+            )
+          : s.t(
+              '✅ متصل بـ ${senderPeer.name} — لا توجد ملفات محددة للإرسال حالياً.',
+              '✅ Connected to ${senderPeer.name} — no staged files found.',
+            );
+    }
+
     _bannerMessage = pulled > 0
         ? s.t(
             '✅ تم استقبال $pulled ملف حقيقي من ${senderPeer.name} بنجاح 100%!',
@@ -888,11 +1226,11 @@ class AppController extends ChangeNotifier {
     return pulled;
   }
 
-  /// Handles any scanned QR code bi-directionally:
-  /// - Auto-connects to the peer's LocalOnlyHotspot (binding sockets to Wi-Fi so 0 MB mobile data is used)
-  /// - Pairs with the peer IP:port
-  /// - If Sender scans Receiver QR -> pushes [filesToSend] immediately!
-  /// - If Receiver scans Sender QR -> pulls sender's staged files immediately!
+  /// Handles any scanned QR code bi-directionally with live TransferSessionScreen updates:
+  /// - Auto-connects to peer's LocalOnlyHotspot (binding sockets to Wi-Fi -> 0 MB 4G data!)
+  /// - Probes payload IP AND common Android SoftAP gateways up to 12 times while DHCP settles
+  /// - If Sender scans Receiver QR -> sends manifest & pushes [filesToSend] immediately!
+  /// - If Receiver scans Sender QR -> loads manifest & pulls sender's staged files immediately!
   Future<QrPairingOutcome> handleScannedQrPayload(
     String rawQr, {
     required bool isSendMode,
@@ -901,6 +1239,16 @@ class AppController extends ChangeNotifier {
   }) async {
     final payload = TurboQrPayload.tryParse(rawQr);
     if (payload == null) {
+      if (_activeSession != null) {
+        _activeSession!
+          ..isConnecting = false
+          ..hasError = true
+          ..errorMessage = s.t(
+            '❌ هذا الباركود ليس باركود TurboDrop صالحاً.',
+            '❌ Invalid TurboDrop QR code.',
+          );
+        _safeNotify();
+      }
       return QrPairingOutcome(
         success: false,
         message: s.t(
@@ -910,42 +1258,101 @@ class AppController extends ChangeNotifier {
       );
     }
 
-    // If Receiver scans Sender's QR, synchronize Receiver to Sender's chosen speed mode.
     if (!isSendMode) {
       setSpeedProfile(payload.speedProfile);
     }
 
-    if (payload.hasHotspotCredentials) {
-      _activationStatus = s.t(
-        '📡 جاري الاتصال التلقائي بشبكة ${payload.hotspotSsid}...',
-        '📡 Auto-joining Hotspot ${payload.hotspotSsid}...',
+    // Ensure ActiveTransferSession exists & shows live connecting feedback!
+    if (_activeSession == null) {
+      beginSessionForUi(
+        isOutgoing: isSendMode,
+        peerName: payload.deviceName,
+        files: isSendMode ? filesToSend : const [],
+        isConnecting: true,
+        stageMessage: payload.hasHotspotCredentials
+            ? s.t(
+                '📡 جاري الاتصال بشبكة ${payload.hotspotSsid} (اضغط «اتصال / Connect» في نافذة أندرويد)...',
+                '📡 Connecting to ${payload.hotspotSsid} (tap Connect in Android prompt)...',
+              )
+            : s.t(
+                '🔐 جاري المصادقة مع ${payload.deviceName} (${payload.ip})...',
+                '🔐 Authenticating with ${payload.deviceName} (${payload.ip})...',
+              ),
       );
+    } else {
+      _activeSession!
+        ..peerName = payload.deviceName
+        ..isConnecting = true
+        ..hasError = false
+        ..errorMessage = null
+        ..stageMessage = payload.hasHotspotCredentials
+            ? s.t(
+                '📡 جاري الاتصال بشبكة ${payload.hotspotSsid} (اضغط «اتصال / Connect» في نافذة أندرويد)...',
+                '📡 Connecting to ${payload.hotspotSsid} (tap Connect in Android prompt)...',
+              )
+            : s.t(
+                '🔐 جاري المصادقة مع ${payload.deviceName} (${payload.ip})...',
+                '🔐 Authenticating with ${payload.deviceName} (${payload.ip})...',
+              );
+      _safeNotify();
+    }
+
+    if (payload.hasHotspotCredentials) {
+      _activationStatus = _activeSession!.stageMessage;
       _safeNotify();
       final joined = await NativePlatformBridge.connectToHotspot(
         ssid: payload.hotspotSsid,
         password: payload.hotspotPassword,
       );
       if (joined) {
-        await Future<void>.delayed(const Duration(milliseconds: 700));
+        _activeSession!.stageMessage = s.t(
+          '✅ تم الاتصال بالهوتسبوت ${payload.hotspotSsid} — جاري المصادقة وبدء النقل...',
+          '✅ Joined Hotspot ${payload.hotspotSsid} — authenticating & starting transfer...',
+        );
+        _safeNotify();
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+      } else {
+        _activeSession!.stageMessage = s.t(
+          '⚠️ جاري محاولة الاتصال المباشر عبر ${payload.ip}...',
+          '⚠️ Trying direct connection to ${payload.ip}...',
+        );
+        _safeNotify();
       }
     }
 
-    // Probe peer with quick retries while Wi-Fi/Hotspot route settles.
+    // Build ordered candidate IPs (payload IP first, then common Android SoftAP gateways if Hotspot used!)
+    final candidateIps = <String>[
+      payload.ip,
+      if (payload.hasHotspotCredentials && payload.ip != '192.168.43.1')
+        '192.168.43.1',
+      if (payload.hasHotspotCredentials && payload.ip != '192.168.49.1')
+        '192.168.49.1',
+    ];
+
+    // Probe peer generously (up to 10 rounds) while Android Hotspot routing/DHCP stabilizes!
     PeerDevice? peer;
-    for (var attempt = 0; attempt < 3; attempt++) {
-      peer = await connectPeerByIp(payload.ip, port: payload.port);
-      if (peer != null) break;
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+    for (var round = 0; round < 10 && peer == null; round++) {
+      for (final ip in candidateIps) {
+        peer = await connectPeerByIp(ip, port: payload.port);
+        if (peer != null) break;
+      }
+      if (peer == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+      }
     }
 
     if (peer == null) {
-      return QrPairingOutcome(
-        success: false,
-        message: s.t(
-          '⚠️ تعذّر الوصول إلى ${payload.deviceName} (${payload.ip}) — تأكد أن الجهازين على نفس الواي فاي أو فعّل الهوتسبوت المباشر.',
-          '⚠️ Could not reach ${payload.deviceName} (${payload.ip}) — share Wi-Fi or enable Direct Hotspot.',
-        ),
+      final errMsg = s.t(
+        '⚠️ تعذّر الوصول إلى ${payload.deviceName} (${payload.ip}).\nتأكد من:\n1) الموافقة على نافذة الاتصال بالواي فاي/الهوتسبوت.\n2) أو توصيل الجهازين بنفس شبكة الواي فاي.',
+        '⚠️ Could not reach ${payload.deviceName} (${payload.ip}).\nMake sure you accepted the Hotspot Wi-Fi prompt or both phones share the same Wi-Fi.',
       );
+      _activeSession!
+        ..isConnecting = false
+        ..hasError = true
+        ..errorMessage = errMsg
+        ..stageMessage = s.t('❌ فشل الاتصال بالجهاز', '❌ Connection failed');
+      _safeNotify();
+      return QrPairingOutcome(success: false, message: errMsg);
     }
 
     if (isSendMode && filesToSend.isNotEmpty) {
@@ -990,6 +1397,16 @@ class AppController extends ChangeNotifier {
               ),
       );
     }
+
+    _activeSession!
+      ..peer = peer
+      ..peerName = peer.name
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '✅ تمت المصادقة مع ${peer.name} — جاهز للنقل!',
+        '✅ Paired with ${peer.name} — ready!',
+      );
+    _safeNotify();
 
     return QrPairingOutcome(
       success: true,

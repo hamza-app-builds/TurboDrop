@@ -6,6 +6,7 @@ abstract class TurboEnginePlatform {
   Stream<PeerDevice> get onPeerDiscovered;
   Stream<IncomingWebFile> get onIncomingWebFile;
   Stream<RealTransferProgress> get onIncomingProgress;
+  Stream<IncomingTransferSession> get onIncomingSession;
 
   Future<WebDropStatus> startLocalServer({
     required String deviceName,
@@ -25,15 +26,17 @@ abstract class TurboEnginePlatform {
     required CompatMode mode,
   });
 
-  /// Actively scans the local Wi-Fi/Hotspot subnet for real TurboDrop devices
-  /// (works even on routers/hotspots that block UDP broadcast).
   Future<List<PeerDevice>> scanLanPeers({required String deviceName});
 
-  /// Directly probes a peer by IP (and optional port) to pair immediately.
   Future<PeerDevice?> probePeerByIp(String ip, {int port = 53318});
 
-  /// Sends a REAL file from disk to a discovered peer over HTTP chunked transfer
-  /// with per-chunk CRC32 verification and real live progress callbacks.
+  Future<bool> notifySessionStart({
+    required PeerDevice peer,
+    required String sessionId,
+    required String senderName,
+    required List<SessionManifestFile> files,
+  });
+
   Future<RealSendResult> sendRealFileToPeer({
     required PeerDevice peer,
     required String filePath,
@@ -44,14 +47,13 @@ abstract class TurboEnginePlatform {
     void Function(RealTransferProgress progress)? onProgress,
   });
 
-  /// Pulls all queued files staged on a Sender peer (used when the Receiver
-  /// scans the Sender's QR code for bi-directional pairing!).
   Future<int> pullQueuedFilesFromPeer({
     required PeerDevice peer,
     required String destinationFolder,
     required SpeedProfile speedProfile,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
+    void Function(List<SessionManifestFile> manifest)? onManifestLoaded,
   });
 
   Future<void> dispose();
@@ -63,6 +65,7 @@ class _StubEngine implements TurboEnginePlatform {
   final _peers = StreamController<PeerDevice>.broadcast();
   final _files = StreamController<IncomingWebFile>.broadcast();
   final _inProgress = StreamController<RealTransferProgress>.broadcast();
+  final _sessions = StreamController<IncomingTransferSession>.broadcast();
 
   @override
   Stream<PeerDevice> get onPeerDiscovered => _peers.stream;
@@ -72,6 +75,9 @@ class _StubEngine implements TurboEnginePlatform {
 
   @override
   Stream<RealTransferProgress> get onIncomingProgress => _inProgress.stream;
+
+  @override
+  Stream<IncomingTransferSession> get onIncomingSession => _sessions.stream;
 
   @override
   Future<WebDropStatus> startLocalServer({
@@ -113,6 +119,14 @@ class _StubEngine implements TurboEnginePlatform {
       null;
 
   @override
+  Future<bool> notifySessionStart({
+    required PeerDevice peer,
+    required String sessionId,
+    required String senderName,
+    required List<SessionManifestFile> files,
+  }) async => false;
+
+  @override
   Future<RealSendResult> sendRealFileToPeer({
     required PeerDevice peer,
     required String filePath,
@@ -135,6 +149,7 @@ class _StubEngine implements TurboEnginePlatform {
     required SpeedProfile speedProfile,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
+    void Function(List<SessionManifestFile> manifest)? onManifestLoaded,
   }) async => 0;
 
   @override
@@ -142,5 +157,6 @@ class _StubEngine implements TurboEnginePlatform {
     await _peers.close();
     await _files.close();
     await _inProgress.close();
+    await _sessions.close();
   }
 }

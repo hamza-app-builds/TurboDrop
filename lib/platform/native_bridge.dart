@@ -451,6 +451,7 @@ class NativePlatformBridge {
           return HardwareReadiness(
             storageGranted: map['storageGranted'] == true,
             wifiEnabled: map['wifiEnabled'] == true,
+            wifiConnected: map['wifiConnected'] == true,
             bluetoothEnabled: map['bluetoothEnabled'] == true,
             locationEnabled: map['locationEnabled'] == true,
             permissionsGranted: map['permissionsGranted'] == true,
@@ -465,6 +466,7 @@ class NativePlatformBridge {
     return const HardwareReadiness(
       storageGranted: true,
       wifiEnabled: true,
+      wifiConnected: true,
       bluetoothEnabled: true,
       locationEnabled: true,
       permissionsGranted: true,
@@ -652,6 +654,7 @@ class HardwareReadiness {
   const HardwareReadiness({
     this.storageGranted = true,
     required this.wifiEnabled,
+    this.wifiConnected = false,
     required this.bluetoothEnabled,
     required this.locationEnabled,
     required this.permissionsGranted,
@@ -663,6 +666,7 @@ class HardwareReadiness {
 
   final bool storageGranted;
   final bool wifiEnabled;
+  final bool wifiConnected;
   final bool bluetoothEnabled;
   final bool locationEnabled;
   final bool permissionsGranted;

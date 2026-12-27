@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../core/models.dart';
+import '../core/qr_payload.dart';
 import '../core/themes.dart';
 import '../engine/turbo_engine.dart';
 import '../platform/native_bridge.dart';
@@ -9,18 +12,12 @@ import '../widgets/file_actions_sheet.dart';
 import '../widgets/qr_matrix.dart';
 import '../widgets/radar_speedometer.dart';
 import 'file_browser_screen.dart';
+import 'transfer_session_screen.dart';
 
 enum TransferRadarMode { send, receive }
 
 /// Full-screen Auto-Activation + Bi-directional QR / Camera Authentication +
-/// Speed Mode Selector + Live 5GHz Radar screen:
-/// 1) Pre-Connection Sequential Auto-Activation Panel (Permissions, Wi-Fi, Bluetooth,
-///    Location GPS, Direct LocalOnlyHotspot) with 1-tap sequential activation.
-/// 2) Bi-directional QR & Camera Authentication Panel (Scan peer's QR OR show
-///    this device's real scannable ZXing QR — works both ways!).
-/// 3) Transfer Speed Profiles directly BELOW the QR Authentication Panel
-///    (Hyper-Turbo «تربو التربو», Turbo Standard, Eco Background).
-/// 4) Live 5GHz LAN Radar + Manual IP fallback.
+/// Speed Mode Selector + Live 5GHz Radar screen.
 class TransferRadarScreen extends StatefulWidget {
   const TransferRadarScreen({
     super.key,
@@ -54,9 +51,36 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
   String _currentWizardLabel = '';
   final Set<String> _attemptedSteps = <String>{};
 
+  // Auto-open TransferSessionScreen on Receiver when Sender connects!
+  late int _lastHandledSessionCounter;
+  bool _sessionScreenOpen = false;
+
+  void _onControllerChanged() {
+    if (!mounted || _sessionScreenOpen) return;
+    final c = widget.controller;
+    if (c.sessionOpenCounter > _lastHandledSessionCounter &&
+        c.activeSession != null) {
+      _lastHandledSessionCounter = c.sessionOpenCounter;
+      _openLiveTransferSessionScreen();
+    }
+  }
+
+  Future<void> _openLiveTransferSessionScreen() async {
+    if (!mounted || _sessionScreenOpen) return;
+    _sessionScreenOpen = true;
+    await Navigator.of(context).push<Object?>(
+      MaterialPageRoute<Object?>(
+        builder: (_) => TransferSessionScreen(controller: widget.controller),
+      ),
+    );
+    _sessionScreenOpen = false;
+  }
+
   @override
   void initState() {
     super.initState();
+    _lastHandledSessionCounter = widget.controller.sessionOpenCounter;
+    widget.controller.addListener(_onControllerChanged);
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final c = widget.controller;
@@ -218,6 +242,9 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
     });
     final c = widget.controller;
     if (widget.mode == TransferRadarMode.receive) {
+      // Just like SHAREit: if Receive phone is on 4G (no Wi-Fi router),
+      // auto-start LocalOnlyHotspot so QR ALWAYS embeds reachable Hotspot credentials!
+      await c.ensureHotspotActiveIfOffline();
       await c.startReceiveRadar();
     } else {
       await c.stageSelectedFilesForWebDrop(widget.filesToSend);
@@ -227,6 +254,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
 
   @override
   void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
     WidgetsBinding.instance.removeObserver(this);
     _ipController.dispose();
     if (widget.mode == TransferRadarMode.receive) {
@@ -278,30 +306,54 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
         return;
       }
 
-      setState(() {
-        _sendingNow = true;
-        _statusNote = c.s.t(
-          '🔐 جاري المصادقة والاتصال التلقائي بالشبكة وبدء النقل...',
-          '🔐 Authenticating, auto-joining network & starting transfer...',
-        );
-      });
+      final parsed = TurboQrPayload.tryParse(scanned);
+      final peerLabel = parsed?.deviceName ?? c.s.t('الجهاز الآخر', 'Peer');
 
-      final outcome = await c.handleScannedQrPayload(
-        scanned,
-        isSendMode: isSend,
-        filesToSend: widget.filesToSend,
-        vaultToVault: widget.vaultToVault,
+      // IMMEDIATELY open the SHAREit-style Live Transfer Screen right after QR scan!
+      c.beginSessionForUi(
+        isOutgoing: isSend,
+        peerName: peerLabel,
+        files: isSend ? widget.filesToSend : const [],
+        isConnecting: true,
+        stageMessage: parsed != null && parsed.hasHotspotCredentials
+            ? c.s.t(
+                '📡 جاري الاتصال التلقائي بهوتسبوت ${parsed.hotspotSsid}...',
+                '📡 Auto-joining Hotspot ${parsed.hotspotSsid}...',
+              )
+            : c.s.t(
+                '🔐 جاري المصادقة وبدء النقل مع $peerLabel...',
+                '🔐 Authenticating & starting transfer with $peerLabel...',
+              ),
       );
 
-      if (!mounted) return;
       setState(() {
-        _statusNote = outcome.message;
+        _sendingNow = true;
       });
+
+      // Kick off real pairing & file transfer in parallel while showing TransferSessionScreen!
+      unawaited(
+        c
+            .handleScannedQrPayload(
+              scanned,
+              isSendMode: isSend,
+              filesToSend: widget.filesToSend,
+              vaultToVault: widget.vaultToVault,
+            )
+            .then((outcome) {
+              if (mounted) {
+                setState(() {
+                  _sendingNow = false;
+                  _statusNote = outcome.message;
+                });
+              }
+            }),
+      );
+
+      await _openLiveTransferSessionScreen();
     } finally {
       if (mounted) {
         setState(() {
           _scanningQr = false;
-          _sendingNow = false;
         });
       }
     }
@@ -309,32 +361,46 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
 
   Future<void> _sendToPeer(PeerDevice peer) async {
     if (_sendingNow || widget.filesToSend.isEmpty) return;
+    final c = widget.controller;
+    c.beginSessionForUi(
+      isOutgoing: true,
+      peerName: peer.name,
+      files: widget.filesToSend,
+      peer: peer,
+      isConnecting: false,
+      stageMessage: c.s.t(
+        '⚡ جاري إرسال ${widget.filesToSend.length} ملف إلى ${peer.name}...',
+        '⚡ Sending ${widget.filesToSend.length} file(s) to ${peer.name}...',
+      ),
+    );
     setState(() {
       _sendingNow = true;
-      _statusNote = widget.controller.s.t(
-        '⚡ جاري إرسال ${widget.filesToSend.length} ملف حقيقي إلى ${peer.name}...',
-        '⚡ Sending ${widget.filesToSend.length} real file(s) to ${peer.name}...',
-      );
     });
-    final sentCount = await widget.controller.sendFilesToPeer(
-      peer: peer,
-      files: widget.filesToSend,
-      vaultToVault: widget.vaultToVault,
+    unawaited(
+      c
+          .sendFilesToPeer(
+            peer: peer,
+            files: widget.filesToSend,
+            vaultToVault: widget.vaultToVault,
+          )
+          .then((sentCount) {
+            if (mounted) {
+              setState(() {
+                _sendingNow = false;
+                _statusNote = sentCount == widget.filesToSend.length
+                    ? c.s.t(
+                        '✅ تم إرسال $sentCount ملف بنجاح 100% إلى ${peer.name}!',
+                        '✅ Successfully sent $sentCount file(s) to ${peer.name}!',
+                      )
+                    : c.s.t(
+                        '⚠️ تم إرسال $sentCount من ${widget.filesToSend.length} ملف.',
+                        '⚠️ Sent $sentCount/${widget.filesToSend.length} file(s).',
+                      );
+              });
+            }
+          }),
     );
-    if (mounted) {
-      setState(() {
-        _sendingNow = false;
-        _statusNote = sentCount == widget.filesToSend.length
-            ? widget.controller.s.t(
-                '✅ تم إرسال $sentCount ملف بنجاح 100% إلى ${peer.name}!',
-                '✅ Successfully sent $sentCount file(s) to ${peer.name}!',
-              )
-            : widget.controller.s.t(
-                '⚠️ فشل الاتصال بالجهاز — تأكد أن الطرف الآخر فاتح شاشة «استقبال» أو امسح الباركود.',
-                '⚠️ Could not reach receiver — open Receive on the other phone or scan QR.',
-              );
-      });
-    }
+    await _openLiveTransferSessionScreen();
   }
 
   Future<void> _connectManualIp() async {

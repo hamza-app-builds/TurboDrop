@@ -638,9 +638,21 @@ class MainActivity : FlutterFragmentActivity() {
         return cam && (loc || nearby)
     }
 
+    private fun isWifiConnectedToRouter(): Boolean {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val net = cm?.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun readHardwareReadiness(): Map<String, Any> {
         val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         val wifiOn = try { wifi?.isWifiEnabled == true } catch (_: Throwable) { false }
+        val wifiConnected = isWifiConnectedToRouter()
         val btOn = try {
             (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter?.isEnabled == true
         } catch (_: Throwable) { false }
@@ -651,6 +663,7 @@ class MainActivity : FlutterFragmentActivity() {
         return mapOf(
             "storageGranted" to hasFullOrMediaPermission(),
             "wifiEnabled" to wifiOn,
+            "wifiConnected" to wifiConnected,
             "bluetoothEnabled" to btOn,
             "locationEnabled" to locOn,
             "permissionsGranted" to permsOk,
@@ -659,6 +672,20 @@ class MainActivity : FlutterFragmentActivity() {
             "hotspotPassword" to hotspotPass,
             "localIp" to activeIp
         )
+    }
+
+    private fun isCellularOrVirtualInterface(ifName: String): Boolean {
+        val n = ifName.lowercase()
+        return n.contains("rmnet") ||
+            n.contains("ccmni") ||
+            n.contains("pdp") ||
+            n.contains("wwan") ||
+            n.contains("clat") ||
+            n.contains("tun") ||
+            n.contains("ppp") ||
+            n.contains("dummy") ||
+            n.contains("epdg") ||
+            n.contains("lo")
     }
 
     private fun resolveBestLocalIp(): String {
@@ -672,10 +699,14 @@ class MainActivity : FlutterFragmentActivity() {
                 val iface = ifaces.nextElement()
                 if (!iface.isUp || iface.isLoopback) continue
                 val ifName = (iface.name ?: "").lowercase()
+                // NEVER advertise a 4G/5G cellular carrier IP (rmnet_data0 / 10.x.x.x)!
+                if (isCellularOrVirtualInterface(ifName)) continue
+
                 val looksLikeAp = ifName.contains("ap") ||
                     ifName.contains("swlan") ||
                     ifName.contains("softap") ||
-                    ifName.contains("p2p")
+                    ifName.contains("p2p") ||
+                    ifName == "wlan1"
                 val addrs = iface.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
@@ -689,7 +720,7 @@ class MainActivity : FlutterFragmentActivity() {
                             hotspotCandidate = ip
                         } else if (ip.startsWith("192.168.")) {
                             if (wifiCandidate == null) wifiCandidate = ip
-                        } else if (ip.startsWith("10.")) {
+                        } else if (ip.startsWith("10.") || ip.startsWith("172.")) {
                             fallback = ip
                         }
                     }
@@ -739,17 +770,25 @@ class MainActivity : FlutterFragmentActivity() {
                             @Suppress("DEPRECATION")
                             hotspotPass = cfg?.preSharedKey ?: ""
                         }
-                        // Give Android 450ms to assign the softap IPv4 interface address.
-                        mainHandler.postDelayed({
-                            result.success(
-                                mapOf(
-                                    "active" to true,
-                                    "ssid" to hotspotSsid,
-                                    "password" to hotspotPass,
-                                    "ip" to resolveBestLocalIp()
+                        // Poll up to 2 seconds until Android assigns the SoftAP IPv4 address!
+                        var tries = 0
+                        fun waitForApIp() {
+                            val ip = resolveBestLocalIp()
+                            tries++
+                            if ((ip.startsWith("192.168.") && ip != "192.168.43.1") || tries >= 10) {
+                                result.success(
+                                    mapOf(
+                                        "active" to true,
+                                        "ssid" to hotspotSsid,
+                                        "password" to hotspotPass,
+                                        "ip" to ip
+                                    )
                                 )
-                            )
-                        }, 450)
+                            } else {
+                                mainHandler.postDelayed({ waitForApIp() }, 200)
+                            }
+                        }
+                        mainHandler.postDelayed({ waitForApIp() }, 350)
                     }
 
                     override fun onFailed(reason: Int) {
@@ -789,6 +828,7 @@ class MainActivity : FlutterFragmentActivity() {
             return
         }
         try {
+            releaseHotspot()
             activeHotspotCallback?.let {
                 try { cm.unregisterNetworkCallback(it) } catch (_: Throwable) {}
             }
@@ -822,7 +862,7 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
             activeHotspotCallback = cb
-            cm.requestNetwork(request, cb, 25000)
+            cm.requestNetwork(request, cb, 45000)
         } catch (_: Throwable) {
             result.success(false)
         }

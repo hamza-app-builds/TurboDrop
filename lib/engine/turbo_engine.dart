@@ -87,6 +87,32 @@ class RealSendResult {
   final String? errorMessage;
 }
 
+class SessionManifestFile {
+  const SessionManifestFile({
+    required this.fileName,
+    required this.sizeBytes,
+    this.category = 'File',
+    this.localPath,
+  });
+
+  final String fileName;
+  final int sizeBytes;
+  final String category;
+  final String? localPath;
+}
+
+class IncomingTransferSession {
+  const IncomingTransferSession({
+    required this.sessionId,
+    required this.peerName,
+    required this.files,
+  });
+
+  final String sessionId;
+  final String peerName;
+  final List<SessionManifestFile> files;
+}
+
 /// Real cross-platform Hyper-Turbo P2P & Web Drop engine facade.
 class TurboEngine {
   TurboEngine() : _delegate = impl.createTurboEnginePlatform();
@@ -97,6 +123,8 @@ class TurboEngine {
   Stream<IncomingWebFile> get onIncomingWebFile => _delegate.onIncomingWebFile;
   Stream<RealTransferProgress> get onIncomingProgress =>
       _delegate.onIncomingProgress;
+  Stream<IncomingTransferSession> get onIncomingSession =>
+      _delegate.onIncomingSession;
 
   Future<WebDropStatus> startLocalServer({
     required String deviceName,
@@ -131,6 +159,18 @@ class TurboEngine {
   Future<PeerDevice?> probePeerByIp(String ip, {int port = 53318}) =>
       _delegate.probePeerByIp(ip, port: port);
 
+  Future<bool> notifySessionStart({
+    required PeerDevice peer,
+    required String sessionId,
+    required String senderName,
+    required List<SessionManifestFile> files,
+  }) => _delegate.notifySessionStart(
+    peer: peer,
+    sessionId: sessionId,
+    senderName: senderName,
+    files: files,
+  );
+
   Future<RealSendResult> sendRealFileToPeer({
     required PeerDevice peer,
     required String filePath,
@@ -155,12 +195,14 @@ class TurboEngine {
     required SpeedProfile speedProfile,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
+    void Function(List<SessionManifestFile> manifest)? onManifestLoaded,
   }) => _delegate.pullQueuedFilesFromPeer(
     peer: peer,
     destinationFolder: destinationFolder,
     speedProfile: speedProfile,
     vaultToVault: vaultToVault,
     onProgress: onProgress,
+    onManifestLoaded: onManifestLoaded,
   );
 
   /// Fast streaming 32-bit FNV-1a integrity fingerprint.

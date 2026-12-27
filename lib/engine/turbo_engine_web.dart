@@ -9,6 +9,7 @@ class _WebTurboEngine implements TurboEnginePlatform {
   final _peers = StreamController<PeerDevice>.broadcast();
   final _files = StreamController<IncomingWebFile>.broadcast();
   final _inProgress = StreamController<RealTransferProgress>.broadcast();
+  final _sessions = StreamController<IncomingTransferSession>.broadcast();
 
   @override
   Stream<PeerDevice> get onPeerDiscovered => _peers.stream;
@@ -18,6 +19,9 @@ class _WebTurboEngine implements TurboEnginePlatform {
 
   @override
   Stream<RealTransferProgress> get onIncomingProgress => _inProgress.stream;
+
+  @override
+  Stream<IncomingTransferSession> get onIncomingSession => _sessions.stream;
 
   @override
   Future<WebDropStatus> startLocalServer({
@@ -59,6 +63,14 @@ class _WebTurboEngine implements TurboEnginePlatform {
       null;
 
   @override
+  Future<bool> notifySessionStart({
+    required PeerDevice peer,
+    required String sessionId,
+    required String senderName,
+    required List<SessionManifestFile> files,
+  }) async => false;
+
+  @override
   Future<RealSendResult> sendRealFileToPeer({
     required PeerDevice peer,
     required String filePath,
@@ -81,6 +93,7 @@ class _WebTurboEngine implements TurboEnginePlatform {
     required SpeedProfile speedProfile,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
+    void Function(List<SessionManifestFile> manifest)? onManifestLoaded,
   }) async => 0;
 
   @override
@@ -88,5 +101,6 @@ class _WebTurboEngine implements TurboEnginePlatform {
     await _peers.close();
     await _files.close();
     await _inProgress.close();
+    await _sessions.close();
   }
 }

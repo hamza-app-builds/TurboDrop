@@ -19,6 +19,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
   final _fileController = StreamController<IncomingWebFile>.broadcast();
   final _incomingProgressController =
       StreamController<RealTransferProgress>.broadcast();
+  final _sessionController =
+      StreamController<IncomingTransferSession>.broadcast();
 
   String _deviceName = 'TurboDrop Device';
   String _destinationFolder = '';
@@ -41,6 +43,10 @@ class _IoTurboEngine implements TurboEnginePlatform {
   @override
   Stream<RealTransferProgress> get onIncomingProgress =>
       _incomingProgressController.stream;
+
+  @override
+  Stream<IncomingTransferSession> get onIncomingSession =>
+      _sessionController.stream;
 
   @override
   Future<WebDropStatus> startLocalServer({
@@ -86,6 +92,18 @@ class _IoTurboEngine implements TurboEnginePlatform {
         includeLoopback: false,
       );
       for (final iface in interfaces) {
+        final name = iface.name.toLowerCase();
+        // Skip cellular 4G/5G and VPN/virtual interfaces
+        if (name.contains('rmnet') ||
+            name.contains('ccmni') ||
+            name.contains('pdp') ||
+            name.contains('wwan') ||
+            name.contains('clat') ||
+            name.contains('tun') ||
+            name.contains('ppp') ||
+            name.contains('dummy')) {
+          continue;
+        }
         for (final addr in iface.addresses) {
           if (!addr.isLoopback && !addr.address.startsWith('169.254.')) {
             found.add(addr.address);
@@ -94,10 +112,13 @@ class _IoTurboEngine implements TurboEnginePlatform {
       }
     } catch (_) {}
     _allLocalIps = found;
-    // Prefer standard Wi-Fi / Hotspot LAN IPs (192.168.x.x or 10.x.x.x).
+    // Prefer Hotspot SoftAP (192.168.43.x / 192.168.49.x) then standard Wi-Fi LAN IPs.
     _localIp = found.firstWhere(
-      (ip) => ip.startsWith('192.168.') || ip.startsWith('10.'),
-      orElse: () => found.isNotEmpty ? found.first : '127.0.0.1',
+      (ip) => ip.startsWith('192.168.43.') || ip.startsWith('192.168.49.'),
+      orElse: () => found.firstWhere(
+        (ip) => ip.startsWith('192.168.') || ip.startsWith('10.'),
+        orElse: () => found.isNotEmpty ? found.first : '127.0.0.1',
+      ),
     );
   }
 
@@ -608,6 +629,46 @@ class _IoTurboEngine implements TurboEnginePlatform {
     }
   }
 
+  @override
+  Future<bool> notifySessionStart({
+    required PeerDevice peer,
+    required String sessionId,
+    required String senderName,
+    required List<SessionManifestFile> files,
+  }) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final uri = Uri.parse(
+        'http://${peer.ip}:${peer.port}/api/turbodrop/session-start',
+      );
+      final req = await client.postUrl(uri);
+      req.headers.contentType = ContentType.json;
+      req.write(
+        jsonEncode({
+          'sessionId': sessionId,
+          'senderName': senderName,
+          'files': files
+              .map(
+                (f) => {
+                  'name': f.fileName,
+                  'sizeBytes': f.sizeBytes,
+                  'category': f.category,
+                },
+              )
+              .toList(),
+        }),
+      );
+      final res = await req.close().timeout(const Duration(seconds: 6));
+      await res.drain<void>();
+      return res.statusCode == HttpStatus.ok;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   /// Pulls all files currently queued on a Sender peer over HTTP Range chunks
   /// with per-chunk IEEE CRC32 verification and live progress callbacks.
   /// Used when the Receiver scans the Sender's QR code!
@@ -618,6 +679,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     required SpeedProfile speedProfile,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
+    void Function(List<SessionManifestFile> manifest)? onManifestLoaded,
   }) async {
     final targetDir = Directory(
       destinationFolder.isEmpty ? _storageDir().path : destinationFolder,
@@ -656,6 +718,21 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final body = await utf8.decoder.bind(listRes).join();
       final decoded = jsonDecode(body) as Map<String, dynamic>;
       final rawFiles = (decoded['files'] as List<dynamic>?) ?? const [];
+
+      final manifest = rawFiles
+          .whereType<Map<dynamic, dynamic>>()
+          .map(
+            (entry) => SessionManifestFile(
+              fileName: _sanitizeName((entry['name'] ?? '').toString()),
+              sizeBytes: (entry['sizeBytes'] as num?)?.toInt() ?? 0,
+              category: 'Incoming',
+            ),
+          )
+          .where((m) => m.fileName.isNotEmpty)
+          .toList();
+      if (manifest.isNotEmpty) {
+        onManifestLoaded?.call(manifest);
+      }
 
       for (final entry in rawFiles.whereType<Map<dynamic, dynamic>>()) {
         final rawName = (entry['name'] ?? '').toString();
@@ -860,7 +937,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       req.response.write(
         jsonEncode({
           'app': 'TurboDrop',
-          'version': '2.2.0',
+          'version': '2.4.0',
           'deviceName': _deviceName,
           'platform': Platform.operatingSystem,
           'readyToReceive': _readyToReceive,
@@ -871,6 +948,44 @@ class _IoTurboEngine implements TurboEnginePlatform {
           'receivedCount': _receivedCount,
         }),
       );
+      await req.response.close();
+      return;
+    }
+
+    if (path == '/api/turbodrop/session-start' && req.method == 'POST') {
+      try {
+        final body = await utf8.decoder.bind(req).join();
+        final decoded = jsonDecode(body) as Map<String, dynamic>;
+        final sessionId =
+            (decoded['sessionId'] ?? 'sess_${DateTime.now().millisecondsSinceEpoch}')
+                .toString();
+        final senderName = (decoded['senderName'] ?? 'Nearby Device').toString();
+        final rawList = (decoded['files'] as List<dynamic>?) ?? const [];
+        final files = rawList
+            .whereType<Map<dynamic, dynamic>>()
+            .map(
+              (f) => SessionManifestFile(
+                fileName: _sanitizeName((f['name'] ?? '').toString()),
+                sizeBytes: (f['sizeBytes'] as num?)?.toInt() ?? 0,
+                category: (f['category'] ?? 'File').toString(),
+              ),
+            )
+            .where((f) => f.fileName.isNotEmpty)
+            .toList();
+        _sessionController.add(
+          IncomingTransferSession(
+            sessionId: sessionId,
+            peerName: senderName,
+            files: files,
+          ),
+        );
+        req.response.statusCode = HttpStatus.ok;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'ok': true, 'count': files.length}));
+      } catch (e) {
+        req.response.statusCode = HttpStatus.badRequest;
+        req.response.write(jsonEncode({'ok': false, 'error': e.toString()}));
+      }
       await req.response.close();
       return;
     }
@@ -1372,5 +1487,6 @@ loadFiles();
     await _peerController.close();
     await _fileController.close();
     await _incomingProgressController.close();
+    await _sessionController.close();
   }
 }
