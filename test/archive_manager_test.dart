@@ -91,4 +91,59 @@ void main() {
     expect(await File(p.join(root.path, 'escape.txt')).exists(), isFalse);
   });
 
+  test('rejects extraction through an existing symlink directory', () async {
+    final root = await Directory.systemTemp.createTemp('turbodrop_archive_');
+    addTearDown(() => root.delete(recursive: true));
+
+    final archivePath = p.join(root.path, 'symlink.zip');
+    final writer = await createArchiveFile(
+      archivePath,
+      format: const ZipWriteFormat(),
+      options: const ArchiveWriteOptions(),
+    );
+    await writer.addBytes(
+      const ArchiveEntrySpec(path: 'linked/escape.txt'),
+      Uint8List.fromList('must stay outside'.codeUnits),
+    );
+    await writer.close();
+
+    final output = Directory(p.join(root.path, 'out'));
+    final outside = Directory(p.join(root.path, 'outside'));
+    await output.create();
+    await outside.create();
+    await Directory(p.join(output.path, 'linked')).createSymbolicLink(
+      outside.path,
+    );
+
+    await expectLater(
+      ArchiveManagerService.extractArchive(
+        archivePath: archivePath,
+        destinationDirectory: output.path,
+      ),
+      throwsA(isA<FormatException>()),
+    );
+    expect(await File(p.join(outside.path, 'escape.txt')).exists(), isFalse);
+  }, skip: Platform.isWindows ? 'Symlink creation needs Windows privileges' : false);
+
+  test('removes an incomplete ZIP when no source file can be archived', () async {
+    final root = await Directory.systemTemp.createTemp('turbodrop_archive_');
+    addTearDown(() => root.delete(recursive: true));
+
+    await expectLater(
+      ArchiveManagerService.createZip(
+        sourcePaths: [p.join(root.path, 'missing.txt')],
+        destinationDirectory: root.path,
+        archiveName: 'incomplete',
+      ),
+      throwsA(isA<FormatException>()),
+    );
+    expect(
+      Directory(root.path)
+          .listSync()
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.zip')),
+      isEmpty,
+    );
+  });
+
 }
