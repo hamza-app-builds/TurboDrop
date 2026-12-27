@@ -831,8 +831,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
         final transferId =
             'pull_${DateTime.now().millisecondsSinceEpoch}_${_secureRng.nextInt(9999)}';
+        // Unique staging path prevents two same-name transfers racing on one .tdpart file.
         final partFile = File(
-          '${targetDir.path}${Platform.pathSeparator}$safeName.tdpart',
+          '${targetDir.path}${Platform.pathSeparator}.$safeName.$transferId.tdpart',
         );
         final sw = Stopwatch()..start();
         var downloaded = 0;
