@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'models.dart';
 
 /// Bi-directional Authenticated QR Pairing Payload shared between Sender & Receiver.
@@ -96,7 +98,16 @@ class TurboQrPayload {
       if (ip.isEmpty) return null;
       final port = int.tryParse(uri.queryParameters['port'] ?? '') ?? 53318;
       final name = (uri.queryParameters['name'] ?? 'TurboDrop Peer').trim();
-      final role = (uri.queryParameters['role'] ?? 'receive').trim();
+      final role = (uri.queryParameters['role'] ?? '').trim();
+      if (role != 'send' && role != 'receive') return null;
+      final parsedPort = int.tryParse(uri.queryParameters['port'] ?? '');
+      if (parsedPort == null || parsedPort < 1 || parsedPort > 65535) {
+        return null;
+      }
+      final ipAddress = InternetAddress.tryParse(ip);
+      if (ipAddress == null || ipAddress.type != InternetAddressType.IPv4) {
+        return null;
+      }
       final mode = _decodeSpeed(uri.queryParameters['mode'] ?? '');
       final tok = (uri.queryParameters['tok'] ?? '').trim();
       final ssid = (uri.queryParameters['ssid'] ?? '').trim();
@@ -106,7 +117,7 @@ class TurboQrPayload {
         ip: ip,
         port: port,
         deviceName: name.isEmpty ? 'TurboDrop Peer' : name,
-        role: role == 'send' ? 'send' : 'receive',
+        role: role,
         speedProfile: mode,
         sessionToken: tok,
         hotspotSsid: ssid,

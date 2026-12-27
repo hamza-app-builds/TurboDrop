@@ -1398,6 +1398,16 @@ class AppController extends ChangeNotifier {
       );
     }
 
+    // A sender scans a receiver QR; a receiver scans a sender QR.
+    // Reject mismatched roles before opening a session or probing the network.
+    if (isSendMode == payload.isSenderQr) {
+      final message = s.t(
+        '❌ اتجاه الباركود لا يطابق العملية المختارة. المرسل يمسح QR الاستقبال، والمستقبل يمسح QR الإرسال.',
+        '❌ QR role mismatch. Sender must scan a receiver QR; receiver must scan a sender QR.',
+      );
+      return QrPairingOutcome(success: false, message: message);
+    }
+
     if (!isSendMode) {
       setSpeedProfile(payload.speedProfile);
     }
