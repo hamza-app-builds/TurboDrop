@@ -660,6 +660,18 @@ class _SessionFileRow extends StatelessWidget {
                     ),
                   ],
                 )
+              else if (isFailed &&
+                  item.isOutgoing &&
+                  controller.activeSession?.peer != null)
+                IconButton.filledTonal(
+                  onPressed: () => controller.retryTransferItem(item.id),
+                  tooltip: s.t('إعادة المحاولة', 'Retry'),
+                  icon: Icon(
+                    Icons.refresh_rounded,
+                    color: theme.primary,
+                    size: 20,
+                  ),
+                )
               else if (isActive || isPaused)
                 IconButton.filledTonal(
                   onPressed: () => controller.togglePauseTransfer(item.id),

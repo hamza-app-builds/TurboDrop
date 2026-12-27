@@ -602,7 +602,14 @@ class AppController extends ChangeNotifier {
     final sess = _activeSession!;
     sess.isConnecting = false;
     final idx = sess.items.indexWhere(
-      (i) => i.id == item.id || i.fileName == item.fileName,
+      (i) =>
+          i.id == item.id ||
+          (i.localFilePath != null &&
+              item.localFilePath != null &&
+              i.localFilePath == item.localFilePath) ||
+          (i.localFilePath == null &&
+              item.localFilePath == null &&
+              i.fileName == item.fileName),
     );
     if (idx == -1) {
       sess.items.add(item);
@@ -1774,6 +1781,74 @@ class AppController extends ChangeNotifier {
       ),
     );
     notifyListeners();
+  }
+
+  Future<bool> retryTransferItem(String itemId) async {
+    final session = _activeSession;
+    if (session == null || !session.isOutgoing || session.peer == null) {
+      return false;
+    }
+    final index = session.items.indexWhere((item) => item.id == itemId);
+    if (index < 0) return false;
+    final item = session.items[index];
+    final path = item.localFilePath ?? item.resolvedFilePath;
+    if (path.isEmpty) return false;
+
+    final peer = session.peer!;
+    session
+      ..hasError = false
+      ..errorMessage = null
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '🔁 إعادة محاولة إرسال ${item.fileName} إلى ${peer.name}...',
+        '🔁 Retrying ${item.fileName} to ${peer.name}...',
+      );
+    session.items[index] = item.copyWith(
+      transferredBytes: 0,
+      speedMBps: 0,
+      activeStreams: 0,
+      status: TransferStatus.transferring,
+      checksumShort: 'RETRY',
+    );
+    _safeNotify();
+
+    final result = await _engine.sendRealFileToPeer(
+      peer: peer,
+      filePath: path,
+      fileName: item.fileName,
+      senderName: _deviceName,
+      speedProfile: _speedProfile,
+      maxParallelStreams: transferPolicyFor(peer).applicationLanes,
+      onProgress: (progress) => _applyLiveProgress(
+        progress,
+        localFilePath: path,
+      ),
+    );
+
+    if (!result.success) {
+      final currentIndex = session.items.indexWhere(
+        (entry) => entry.localFilePath == path || entry.id == item.id,
+      );
+      if (currentIndex >= 0) {
+        session.items[currentIndex] = session.items[currentIndex].copyWith(
+          status: TransferStatus.failed,
+          speedMBps: 0,
+          activeStreams: 0,
+        );
+      }
+      session
+        ..hasError = true
+        ..errorMessage = result.errorMessage ??
+            s.t('تعذّرت إعادة المحاولة.', 'Retry failed.')
+        ..stageMessage = s.t('❌ فشلت إعادة المحاولة', '❌ Retry failed');
+    } else {
+      session.stageMessage = s.t(
+        '✅ اكتملت إعادة إرسال ${item.fileName}.',
+        '✅ Retried ${item.fileName} successfully.',
+      );
+    }
+    _safeNotify();
+    return result.success;
   }
 
   void togglePauseTransfer(String id) {
