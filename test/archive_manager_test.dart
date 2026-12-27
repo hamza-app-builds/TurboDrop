@@ -75,7 +75,7 @@ void main() {
       options: const ArchiveWriteOptions(allowUnsafePaths: true),
     );
     await writer.addBytes(
-      const ArchiveEntrySpec(path: '../escape.txt'),
+      ArchiveEntrySpec(path: '../escape.txt'),
       Uint8List.fromList('do not write outside'.codeUnits),
     );
     await writer.close();
