@@ -246,3 +246,13 @@ been completed.
 - Changed Actions concurrency to `cancel-in-progress: false` for this workflow. Rapid commits to the same PR no longer cancel a running analyzer/test/build job; newer runs wait in the queue.
 - This prevents the repeated cancellation pattern observed while Flutter SDK setup and analysis were still running.
 - The change affects workflow scheduling only; it does not claim an APK or desktop build has passed.
+
+
+## Offline Arabic OCR — initial mobile integration
+
+- Added the official Tesseract Arabic fast LSTM model (`ara.traineddata`) from the pinned upstream commit `87416418657359cb625c412a48b6e1d6d41c29bd`; model data are Apache-2.0 licensed.
+- Added `tesseract_ocr 0.6.0` and the asset manifest so Android/iOS recognition can run locally without sending image data to a server.
+- The image preview now exposes Arabic text extraction, displays selectable RTL text, and offers copy-to-clipboard. OCR input is capped at 20 MiB before reading large files into memory.
+- The OCR service explicitly rejects Web/Desktop calls, preventing the plugin's Web CDN loader from being invoked and limiting the feature to native Android/iOS for now.
+- The plugin's desktop native targets require Tesseract/Leptonica development libraries. CI now installs those dependencies for Linux and Tesseract for Windows before building. Linux end-user packaging still needs a bundled/system-library decision before enabling OCR there.
+- Unit tests cover empty input, normal input, and the 20 MiB limit. Real recognition accuracy/performance still requires representative Arabic scans and physical Android/iOS devices.
