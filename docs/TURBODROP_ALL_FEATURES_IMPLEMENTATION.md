@@ -1,0 +1,138 @@
+# TurboDrop — unified feature delivery and acceptance plan
+
+This is the implementation contract for the requested full feature set. It is
+not a claim that every feature is already implemented. Features move to
+"complete" only after code, platform integration, tests, and device validation.
+
+## 1. Transfer priority and lanes
+
+User controls:
+- Priority: **Transfer first**, **Balanced**, **Internet first**.
+- Lanes: **Auto**, 4, 8, 12, 16, or 20.
+- Auto negotiates the weaker sender/receiver capability.
+- The selected value is a maximum, not a promise of throughput.
+
+The first pure policy implementation lives in
+`lib/engine/transfer_policy.dart`. It applies peer/profile caps and backs off
+for packet loss, high RTT, and thermal pressure. The transport must consume
+`TransferPolicyDecision.applicationLanes` before this feature is considered
+integrated. It must not continue using `SpeedProfile.maxStreams` as the sole
+concurrency source.
+
+**Important physical limit:** on the same Wi-Fi/router, TurboDrop and internet
+traffic share airtime, radio scheduling, and router capacity. No app can promise
+zero impact. Internet-first must reduce concurrency and pause/back off when
+congestion is observed; balanced is the default. Never run continuous speed
+tests. Measure only lightweight transfer/network telemetry and disclose when
+metrics are unavailable.
+
+## 2. Built-in file center
+
+A single file center should provide:
+- In-app reader: PDF; DOCX, XLSX, PPTX; TXT, Markdown, CSV, RTF; images;
+  common audio/video preview; and safe source/metadata view for unknown formats.
+- Document text extraction/OCR with on-device processing where supported.
+- Search, recent files, bookmarks, share, print/export where platform APIs allow.
+- Clear per-format capability matrix and a safe external-open fallback.
+- Large-file streaming/page rendering; do not load whole documents into RAM.
+- Sandboxed parsing, file-size limits, malformed-file handling, and no execution
+  of embedded macros, scripts, or active content.
+
+"All formats" cannot honestly mean every proprietary or damaged format. Show
+supported formats explicitly, and offer an external-app fallback for unsupported
+ones. Office preview must not silently modify originals.
+
+## 3. Archive manager (ZIP / RAR / other archives)
+
+- ZIP: create, list, extract selected entries, extract all, password-protected
+  archive support only where the chosen library supports it, progress, cancel,
+  and integrity/error reporting.
+- RAR: prioritize extraction and listing; creating native RAR archives is not
+  generally available in open-source libraries and must not be represented as
+  supported unless a properly licensed implementation is integrated.
+- Evaluate 7z/TAR/GZ only after ZIP/RAR security and compatibility tests.
+- Defend against path traversal, absolute paths, symlinks, archive bombs,
+  excessive nesting, duplicate names, and disk exhaustion.
+- Extract to a user-selected destination; preview contents before extraction.
+- Never overwrite existing files silently. Use a conflict-resolution screen.
+
+## 4. AI photo intelligence
+
+- On-device face detection plus a licensed face-embedding model (detection alone
+  cannot group the same person).
+- Cluster into unnamed groups ("Person 1", etc.); user can rename, merge, split,
+  exclude, and select a group to transfer.
+- A photo with multiple faces may belong to multiple groups, but transfer its
+  bytes only once.
+- No face images or embeddings uploaded to a cloud service by default.
+- Cache embeddings by content hash and model version; allow deletion of all
+  derived face data. No identity inference, sensitive-attribute inference, or
+  public-figure identification.
+- Test false merges/splits and precision/recall on varied lighting, angles,
+  occlusion, and low-quality photos before release.
+
+## 5. AI visual search and documents
+
+- On-device image search by object/scene descriptions only where a local model
+  is available and licensed.
+- OCR for scanned PDFs and images; language selection and confidence display.
+- Search indexes are local, rebuildable, and deletable.
+- OCR/search must never transmit user files without explicit consent.
+
+## 6. Duplicate detection and smart cleanup
+
+- Fast size/name candidate filtering followed by SHA-256 content verification.
+- Similar-photo detection is separate from exact duplicate detection and must
+  show a review screen; never delete automatically.
+- Explain reclaimable space and preserve at least one copy.
+- Exclude vault contents unless explicitly unlocked and selected.
+
+## 7. Multi-device transfer and migration
+
+- Multi-recipient session manifests, per-peer progress, independent retry, and
+  deduplicated source reads.
+- Old-phone-to-new-phone guided migration with category preview, permission
+  explanation, size estimate, and a resumable manifest.
+- Be explicit about OS sandbox limits: private app data and some messaging
+  databases cannot be copied by an ordinary app without supported export/root.
+- Cross-platform iPhone support must use a real iOS share extension/native
+  receiver or clearly labelled Safari bridge capabilities; do not imply parity
+  where platform APIs do not allow it.
+
+## 8. Resume, scheduling, and device radar
+
+- Persist transfer manifest, chunk boundaries, peer/session identity, and
+  verified chunk hashes safely; resume only after re-authenticating the peer.
+- Recover after process death/reboot where OS background execution permits;
+  surface when the OS has stopped the task.
+- Scheduler supports Wi-Fi-only, charging-only, time window, and user pause.
+- Device radar displays only actually discovered peers, authenticated through
+  QR pairing and one-time session approval. Never trust a device based on name
+  or IP alone.
+
+## 9. Private vault and people albums
+
+- Existing encrypted vault format requires migration before any format/PIN
+  change. Do not silently rewrite user vault data.
+- Local biometric/PIN gate, anti-screenshot where supported, export/delete
+  controls, and clear recovery limitations.
+- Person albums may be vaulted only after user review; no automatic hiding.
+
+## 10. Validation and release gates
+
+Each platform needs automated tests plus physical-device validation:
+- Reader: representative fixtures per format, corrupted files, large files,
+  memory pressure, malicious documents, and unsupported-format fallback.
+- Archives: traversal, archive bombs, encrypted archives, corrupt archives,
+  duplicate names, and insufficient disk space.
+- Transfer: 4/8/12/16/20 and Auto across weak/strong peers; concurrent internet
+  video/download tests; RTT p50/p95, loss, throughput, temperature, and battery.
+- AI: airplane-mode proof, deletion proof, false-merge/split review, low-memory
+  device tests, and licensed-model inventory.
+- Migration/resume: process kill, app restart, peer disconnect, storage full,
+  and partial corruption.
+- iOS: real device build, send/receive, background behavior, and QR pairing.
+
+Do not release a feature based only on a visible button, mock data, a successful
+compile, or a document describing the feature. Keep the development branch and
+draft PR isolated from main until the owner explicitly approves merge/release.
