@@ -78,4 +78,29 @@ void main() {
     expect(connecting.estimatedRemainingSeconds, isNull);
     expect(idle.estimatedRemainingSeconds, isNull);
   });
+
+  test('hides ETA when any file has failed and needs retry', () {
+    final session = ActiveTransferSession(
+      sessionId: 'failed',
+      peerName: 'Peer',
+      isOutgoing: true,
+      items: [
+        makeItem(
+          id: 'failed',
+          totalBytes: 1000,
+          transferredBytes: 400,
+          speedMBps: 0,
+          status: TransferStatus.failed,
+        ),
+        makeItem(
+          id: 'active',
+          totalBytes: 1000,
+          transferredBytes: 200,
+          speedMBps: 1,
+        ),
+      ],
+    );
+    expect(session.estimatedRemainingSeconds, isNull);
+  });
+
 }

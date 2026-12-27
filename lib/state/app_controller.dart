@@ -84,7 +84,7 @@ class ActiveTransferSession {
       .fold<double>(0, (sum, item) => sum + item.speedMBps);
 
   int? get estimatedRemainingSeconds {
-    if (isConnecting || hasError || isFinished || remainingBytes <= 0) {
+    if (isConnecting || hasError || failedCount > 0 || isFinished || remainingBytes <= 0) {
       return null;
     }
     if (!items.any((item) => item.status == TransferStatus.transferring)) {
