@@ -190,8 +190,16 @@ class ArchiveManagerService {
       if (completed == 0) {
         throw const FormatException('لم يتم العثور على ملفات صالحة للضغط.');
       }
-    } finally {
       await writer.close();
+    } catch (_) {
+      try {
+        await writer.close();
+      } catch (_) {}
+      final partialArchive = File(outputPath);
+      if (await partialArchive.exists()) {
+        await partialArchive.delete();
+      }
+      rethrow;
     }
     return outputPath;
   }
