@@ -225,6 +225,7 @@ class ResilientDownloadManager {
   final Map<String, bool> _cancelledFlags = {};
 
   void pause(String id) => _pausedFlags[id] = true;
+  void resume(String id) => _pausedFlags[id] = false;
   void cancel(String id) => _cancelledFlags[id] = true;
 
   Future<ResilientDownloadSnapshot> download({
@@ -503,15 +504,29 @@ class ResilientDownloadManager {
         );
       }
       if (_pausedFlags[id] == true) {
-        return emit(
+        emit(
           state: DownloadState.paused,
           totalBytes: totalBytes,
           downloadedBytes: doneBytes,
           speedMBps: 0,
           etag: serverEtag,
-          ar: 'تم الإيقاف المؤقت — الشرائح السليمة محفوظة للاستكمال.',
-          en: 'Paused — verified chunks are checkpointed for resume.',
+          ar: 'متوقف مؤقتًا — الشرائح السليمة محفوظة. اضغط استكمال للمتابعة.',
+          en: 'Paused — verified chunks are safely checkpointed. Resume to continue.',
         );
+        while (_pausedFlags[id] == true && _cancelledFlags[id] != true) {
+          await Future<void>.delayed(const Duration(milliseconds: 180));
+        }
+        if (_cancelledFlags[id] == true) {
+          return emit(
+            state: DownloadState.failed,
+            totalBytes: totalBytes,
+            downloadedBytes: doneBytes,
+            speedMBps: 0,
+            etag: serverEtag,
+            ar: 'تم إلغاء النقل مع الاحتفاظ بالشرائح السليمة.',
+            en: 'Transfer cancelled; verified chunks remain available.',
+          );
+        }
       }
 
       final batch = chunks
