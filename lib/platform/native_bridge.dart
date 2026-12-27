@@ -325,6 +325,22 @@ class NativePlatformBridge {
     return const [];
   }
 
+  static Future<String?> createDirectory({
+    required String parentPath,
+    required String folderName,
+  }) async {
+    if (!kIsWeb) {
+      try {
+        final created = await _channel.invokeMethod<String>('createDirectory', {
+          'parentPath': parentPath,
+          'folderName': folderName,
+        });
+        if (created != null && created.isNotEmpty) return created;
+      } catch (_) {}
+    }
+    return null;
+  }
+
   static Future<bool> authenticateBiometric({
     required String title,
     required String subtitle,

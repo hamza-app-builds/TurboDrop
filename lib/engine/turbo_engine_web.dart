@@ -8,6 +8,7 @@ TurboEnginePlatform createTurboEnginePlatform() => _WebTurboEngine();
 class _WebTurboEngine implements TurboEnginePlatform {
   final _peers = StreamController<PeerDevice>.broadcast();
   final _files = StreamController<IncomingWebFile>.broadcast();
+  final _inProgress = StreamController<RealTransferProgress>.broadcast();
 
   @override
   Stream<PeerDevice> get onPeerDiscovered => _peers.stream;
@@ -16,22 +17,29 @@ class _WebTurboEngine implements TurboEnginePlatform {
   Stream<IncomingWebFile> get onIncomingWebFile => _files.stream;
 
   @override
+  Stream<RealTransferProgress> get onIncomingProgress => _inProgress.stream;
+
+  @override
   Future<WebDropStatus> startLocalServer({
     required String deviceName,
     required String destinationFolder,
     required SpeedProfile speedProfile,
+    int preferredPort = 53318,
   }) async {
-    return const WebDropStatus(
+    return WebDropStatus(
       isRunning: true,
-      url: 'https://turbodrop.local:53318/web-drop',
+      url: 'https://turbodrop.local:$preferredPort/web-drop',
       localIp: '192.168.1.42',
-      port: 53318,
+      port: preferredPort,
       receivedFilesCount: 0,
     );
   }
 
   @override
   Future<void> updateDestinationFolder(String path) async {}
+
+  @override
+  Future<void> setReceiveMode(bool ready) async {}
 
   @override
   Future<void> setSharedSendQueue(List<String> filePaths) async {}
@@ -43,8 +51,33 @@ class _WebTurboEngine implements TurboEnginePlatform {
   }) async {}
 
   @override
+  Future<List<PeerDevice>> scanLanPeers({required String deviceName}) async =>
+      const [];
+
+  @override
+  Future<PeerDevice?> probePeerByIp(String ip, {int port = 53318}) async =>
+      null;
+
+  @override
+  Future<RealSendResult> sendRealFileToPeer({
+    required PeerDevice peer,
+    required String filePath,
+    required String fileName,
+    required String senderName,
+    required SpeedProfile speedProfile,
+    bool vaultToVault = false,
+    void Function(RealTransferProgress progress)? onProgress,
+  }) async {
+    return const RealSendResult(
+      success: false,
+      errorMessage: 'Use Web Drop Portal in browser mode',
+    );
+  }
+
+  @override
   Future<void> dispose() async {
     await _peers.close();
     await _files.close();
+    await _inProgress.close();
   }
 }

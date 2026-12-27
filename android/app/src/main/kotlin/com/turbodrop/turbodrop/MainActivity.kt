@@ -37,10 +37,33 @@ class MainActivity : FlutterFragmentActivity() {
     private var pendingFolderResult: MethodChannel.Result? = null
     private var pendingPermResult: MethodChannel.Result? = null
     private var pendingFilesResult: MethodChannel.Result? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
+
+    private fun acquireMulticastLock() {
+        try {
+            if (multicastLock == null) {
+                val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                multicastLock = wifi?.createMulticastLock("turbodrop_radar_lock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (multicastLock?.isHeld == false) {
+                multicastLock?.acquire()
+            }
+        } catch (_: Throwable) {}
+    }
+
+    override fun onDestroy() {
+        try {
+            if (multicastLock?.isHeld == true) multicastLock?.release()
+        } catch (_: Throwable) {}
+        super.onDestroy()
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        acquireMulticastLock()
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
@@ -74,6 +97,28 @@ class MainActivity : FlutterFragmentActivity() {
                                 "hasStoragePermission" to hasFullOrMediaPermission()
                             )
                         )
+                    }
+
+                    "createDirectory" -> {
+                        val parentPath = call.argument<String>("parentPath")
+                            ?: Environment.getExternalStorageDirectory().absolutePath
+                        val folderName = (call.argument<String>("folderName") ?: "").trim()
+                        ioExecutor.execute {
+                            val cleanName = folderName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                            if (cleanName.isEmpty()) {
+                                runOnUiThread { result.success(null) }
+                                return@execute
+                            }
+                            try {
+                                val target = File(parentPath, cleanName)
+                                val ok = target.exists() || target.mkdirs()
+                                runOnUiThread {
+                                    result.success(if (ok) target.absolutePath else null)
+                                }
+                            } catch (_: Throwable) {
+                                runOnUiThread { result.success(null) }
+                            }
+                        }
                     }
 
                     "requestStoragePermissions" -> {

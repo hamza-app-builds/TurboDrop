@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'core/l10n.dart';
+import 'core/models.dart';
 import 'core/themes.dart';
 import 'screens/ai_studio_screen.dart';
 import 'screens/home_transfer_screen.dart';
@@ -73,6 +74,7 @@ class _TurboDropShellState extends State<TurboDropShell> {
     final s = c.s;
     final theme = c.themeSpec;
     final isWide = MediaQuery.of(context).size.width >= 820;
+    final topTx = c.activeTopTransfer;
 
     final pages = [
       HomeTransferScreen(controller: c),
@@ -89,6 +91,8 @@ class _TurboDropShellState extends State<TurboDropShell> {
       (Icons.shield_rounded, s.navVault),
       (Icons.tune_rounded, s.navSettings),
     ];
+
+    final mainContent = IndexedStack(index: _tabIndex, children: pages);
 
     return Scaffold(
       appBar: AppBar(
@@ -143,7 +147,10 @@ class _TurboDropShellState extends State<TurboDropShell> {
                   ],
                 ),
                 Text(
-                  s.t('صفر إعلانات • 5GHz Hyper-Turbo', 'Zero Ads • 5GHz Hyper-Turbo'),
+                  s.t(
+                    'صفر إعلانات • 5GHz Hyper-Turbo',
+                    'Zero Ads • 5GHz Hyper-Turbo',
+                  ),
                   style: TextStyle(fontSize: 10, color: theme.textSecondary),
                 ),
               ],
@@ -151,7 +158,6 @@ class _TurboDropShellState extends State<TurboDropShell> {
           ],
         ),
         actions: [
-          // Quick Theme Cycle
           IconButton(
             tooltip: s.t('تبديل الثيم (5 ثيمات)', 'Cycle Theme (5 Themes)'),
             onPressed: () {
@@ -161,7 +167,6 @@ class _TurboDropShellState extends State<TurboDropShell> {
             },
             icon: Icon(Icons.palette_outlined, color: theme.primary),
           ),
-          // Quick AR / EN Switch
           TextButton(
             onPressed: c.toggleLanguage,
             child: Text(
@@ -175,34 +180,137 @@ class _TurboDropShellState extends State<TurboDropShell> {
           const SizedBox(width: 4),
         ],
       ),
-      body: isWide
-          ? Row(
-              children: [
-                NavigationRail(
-                  backgroundColor: theme.surface,
-                  selectedIndex: _tabIndex,
-                  onDestinationSelected: (i) => setState(() => _tabIndex = i),
-                  labelType: NavigationRailLabelType.all,
-                  indicatorColor: theme.primary.withValues(alpha: 0.18),
-                  destinations: [
-                    for (final item in navItems)
-                      NavigationRailDestination(
-                        icon: Icon(item.$1),
-                        label: Text(item.$2),
-                      ),
-                  ],
-                ),
-                Expanded(
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 960),
-                      child: IndexedStack(index: _tabIndex, children: pages),
-                    ),
+      body: Column(
+        children: [
+          // PINNED REAL-TIME TOP TRANSFER PROGRESS BAR (Visible on EVERY tab!)
+          if (topTx != null)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: theme.surfaceElevated,
+                border: Border(
+                  bottom: BorderSide(
+                    color: topTx.failed
+                        ? theme.danger
+                        : topTx.completed
+                        ? theme.success
+                        : theme.primary,
+                    width: 1.5,
                   ),
                 ),
-              ],
-            )
-          : IndexedStack(index: _tabIndex, children: pages),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        topTx.failed
+                            ? Icons.error_outline_rounded
+                            : topTx.completed
+                            ? Icons.check_circle_rounded
+                            : (topTx.isOutgoing
+                                  ? Icons.upload_rounded
+                                  : Icons.download_rounded),
+                        size: 18,
+                        color: topTx.failed
+                            ? theme.danger
+                            : topTx.completed
+                            ? theme.success
+                            : theme.primary,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '${topTx.isOutgoing ? s.t("⬆️ إرسال", "⬆️ Sending") : s.t("⬇️ استقبال", "⬇️ Receiving")}: ${topTx.fileName}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            color: theme.textPrimary,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${(topTx.progress * 100).toStringAsFixed(0)}%',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w900,
+                          color: topTx.completed
+                              ? theme.success
+                              : theme.primary,
+                        ),
+                      ),
+                      if (topTx.completed || topTx.failed)
+                        IconButton(
+                          onPressed: c.dismissTopTransferBar,
+                          icon: Icon(
+                            Icons.close,
+                            size: 16,
+                            color: theme.textSecondary,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(99),
+                    child: LinearProgressIndicator(
+                      value: topTx.progress,
+                      minHeight: 6,
+                      color: topTx.failed
+                          ? theme.danger
+                          : topTx.completed
+                          ? theme.success
+                          : theme.primary,
+                      backgroundColor: theme.background,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${formatBytes(topTx.transferredBytes)} / ${formatBytes(topTx.totalBytes)} • ⚡ ${topTx.speedMBps.toStringAsFixed(1)} MB/s • ${topTx.peerName}',
+                    style: TextStyle(fontSize: 10, color: theme.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+
+          Expanded(
+            child: isWide
+                ? Row(
+                    children: [
+                      NavigationRail(
+                        backgroundColor: theme.surface,
+                        selectedIndex: _tabIndex,
+                        onDestinationSelected: (i) =>
+                            setState(() => _tabIndex = i),
+                        labelType: NavigationRailLabelType.all,
+                        indicatorColor: theme.primary.withValues(alpha: 0.18),
+                        destinations: [
+                          for (final item in navItems)
+                            NavigationRailDestination(
+                              icon: Icon(item.$1),
+                              label: Text(item.$2),
+                            ),
+                        ],
+                      ),
+                      Expanded(
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 960),
+                            child: mainContent,
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                : mainContent,
+          ),
+        ],
+      ),
       bottomNavigationBar: isWide
           ? null
           : NavigationBar(

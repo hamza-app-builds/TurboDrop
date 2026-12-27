@@ -17,7 +17,7 @@ class AppController extends ChangeNotifier {
   AppController({bool autoStartServer = true}) {
     _edition = TurboDropEdition.fromEnv();
     _aiPacks = buildInitialAiPacks(_edition);
-    _initPeersAndDefaults();
+    _initDefaults();
     if (autoStartServer) {
       _initAsync();
     }
@@ -28,7 +28,6 @@ class AppController extends ChangeNotifier {
   final VaultEngine _vaultEngine = VaultEngine();
   final List<ResilientDownloadTask> _resilientDownloads = [];
   final Random _rng = Random();
-  Timer? _transferTicker;
   bool _disposed = false;
 
   void _safeNotify() {
@@ -50,12 +49,14 @@ class AppController extends ChangeNotifier {
   bool _aiSmartShrinkOptional = false;
   bool _trustedAutoAccept = true;
 
-  // Receive behavior: route incoming files directly into encrypted Stealth Vault!
   bool _receiveDirectToVault = false;
-
-  // Remote Internet Drop is OFF by default to guarantee 0 MB mobile data usage!
   bool _remoteInternetEnabled = false;
   String _remoteShareCode = '492-817';
+
+  // Real LAN Radar & Active Transfer state (ZERO fake peers!)
+  bool _isScanningPeers = false;
+  bool _isReceiveRadarActive = false;
+  RealTransferProgress? _activeTopTransfer;
 
   // TurboVault Pro state
   bool _vaultUnlocked = false;
@@ -68,17 +69,16 @@ class AppController extends ChangeNotifier {
   List<VaultEntry> _realVaultEntries = [];
   final List<IntruderLogEntry> _intruderLogs = [];
 
-  String _deviceName = 'TurboDrop Pro';
+  String _deviceName = 'TurboDrop Device';
   String _destinationFolder = '/storage/emulated/0/Download/TurboDrop';
   final List<String> _folderPresets = [
     '/storage/emulated/0/Download/TurboDrop',
     '/storage/emulated/0/DCIM/TurboDrop_Studio',
     '/storage/emulated/0/Documents/Work',
-    '/storage/SDCard/TurboDrop_External',
   ];
 
   NativeCapabilities _capabilities = const NativeCapabilities(
-    osName: 'Cross-Platform',
+    osName: 'Android',
     supportsBluetoothApkShare: true,
     supportsSplitApkAndObb: true,
     supportsWifiDirect5Ghz: true,
@@ -91,9 +91,9 @@ class AppController extends ChangeNotifier {
   );
 
   DeviceStorageOverview _storageOverview = const DeviceStorageOverview(
-    totalBytes: 256 * 1024 * 1024 * 1024,
-    usedBytes: 118 * 1024 * 1024 * 1024,
-    freeBytes: 138 * 1024 * 1024 * 1024,
+    totalBytes: 0,
+    usedBytes: 0,
+    freeBytes: 0,
     photosCount: 0,
     videosCount: 0,
     audioCount: 0,
@@ -104,29 +104,18 @@ class AppController extends ChangeNotifier {
   );
 
   WebDropStatus _webDropStatus = const WebDropStatus(
-    isRunning: true,
-    url: 'http://192.168.1.42:53318',
-    localIp: '192.168.1.42',
+    isRunning: false,
+    url: 'http://127.0.0.1:53318',
+    localIp: '127.0.0.1',
     port: 53318,
     receivedFilesCount: 0,
   );
 
   late List<AiPackModel> _aiPacks;
-  List<PeerDevice> _peers = [];
+  List<PeerDevice> _peers = []; // Strictly REAL discovered peers only!
   String? _selectedPeerId;
   final List<TransferItem> _transfers = [];
-  final List<double> _speedHistory = [
-    0,
-    24,
-    68,
-    112,
-    148,
-    174,
-    189,
-    182,
-    194,
-    186,
-  ];
+  final List<double> _speedHistory = [0, 0, 0, 0, 0, 0];
   double _currentSpeedMBps = 0.0;
   int _activeStreamCount = 0;
 
@@ -136,8 +125,6 @@ class AppController extends ChangeNotifier {
   bool _isCloning = false;
   double _cloneProgress = 0.0;
   late List<PhoneCloneCategory> _cloneCategories;
-
-  // Installed Apps catalog (auto-hydrated with real Android apps when available)
   late List<InstalledAppRecord> _installedApps;
 
   AiCommandAction? _lastAiCommand;
@@ -156,6 +143,10 @@ class AppController extends ChangeNotifier {
   WebDropStatus get webDropStatus => _webDropStatus;
   List<AiPackModel> get aiPacks => List.unmodifiable(_aiPacks);
   List<PeerDevice> get peers => List.unmodifiable(_peers);
+  bool get isScanningPeers => _isScanningPeers;
+  bool get isReceiveRadarActive => _isReceiveRadarActive;
+  RealTransferProgress? get activeTopTransfer => _activeTopTransfer;
+
   PeerDevice? get selectedPeer => _peers.isEmpty
       ? null
       : _peers.firstWhere(
@@ -211,55 +202,8 @@ class AppController extends ChangeNotifier {
   bool isPackInstalled(String packId) =>
       _aiPacks.any((p) => p.id == packId && p.isInstalled);
 
-  void _initPeersAndDefaults() {
-    _peers = [
-      const PeerDevice(
-        id: 'peer_pc',
-        name: 'Home-PC (Windows 11)',
-        platform: DevicePlatformKind.windows,
-        ip: '192.168.1.15',
-        port: 53318,
-        protocolLabel: 'TurboDrop Hyper-Turbo',
-        linkBand: '5GHz Wi-Fi 6E • 16 Streams',
-        estimatedMbps: 1680,
-        isTrusted: true,
-      ),
-      const PeerDevice(
-        id: 'peer_iphone',
-        name: 'iPhone 16 Pro',
-        platform: DevicePlatformKind.ios,
-        ip: '192.168.1.24',
-        port: 53318,
-        protocolLabel: 'TurboDrop + Bonjour',
-        linkBand: '5GHz Wi-Fi 6 • HEIC Auto',
-        estimatedMbps: 1240,
-        isTrusted: true,
-      ),
-      const PeerDevice(
-        id: 'peer_android',
-        name: 'Galaxy S25 Ultra',
-        platform: DevicePlatformKind.android,
-        ip: '192.168.1.33',
-        port: 53318,
-        protocolLabel: 'Wi-Fi Direct 5GHz',
-        linkBand: '5GHz Direct • 160MHz',
-        estimatedMbps: 1850,
-        isTrusted: false,
-      ),
-      const PeerDevice(
-        id: 'peer_localsend',
-        name: 'MacBook Pro (LocalSend)',
-        platform: DevicePlatformKind.macos,
-        ip: '192.168.1.51',
-        port: 53317,
-        protocolLabel: 'LocalSend v2 Open',
-        linkBand: '5GHz LAN Compatible',
-        estimatedMbps: 920,
-        isTrusted: false,
-      ),
-    ];
-    _selectedPeerId = _peers.first.id;
-
+  void _initDefaults() {
+    _peers = []; // Strictly real LAN devices only!
     _cloneCategories = [
       const PhoneCloneCategory(
         id: 'studio',
@@ -267,7 +211,7 @@ class AppController extends ChangeNotifier {
         titleEn: 'Full Gallery Studio (Photos & 4K Videos)',
         subtitleAr: 'حفظ تواريخ EXIF وترتيب الألبومات بالكامل',
         subtitleEn: 'Original EXIF timestamps & album order preserved',
-        itemCount: 3840,
+        itemCount: 0,
         sizeGb: 18.6,
         clutterGb: 3.1,
         selected: true,
@@ -281,7 +225,7 @@ class AppController extends ChangeNotifier {
         titleEn: 'Contacts & Phonebook',
         subtitleAr: 'AI يدمج الأسماء المكررة تلقائياً أثناء الاستنساخ',
         subtitleEn: 'AI auto-merges duplicate contacts automatically',
-        itemCount: 1290,
+        itemCount: 0,
         sizeGb: 0.04,
         clutterGb: 0.01,
         selected: true,
@@ -295,7 +239,7 @@ class AppController extends ChangeNotifier {
         titleEn: 'Full Apps & Games (Split APKs + OBB)',
         subtitleAr: 'يشمل التطبيقات المقسمة Split APKs ومجلدات OBB',
         subtitleEn: 'Includes Split APKs & OBB game data folders',
-        itemCount: 64,
+        itemCount: 0,
         sizeGb: 9.4,
         clutterGb: 1.8,
         selected: true,
@@ -310,7 +254,7 @@ class AppController extends ChangeNotifier {
         subtitleAr: 'مجلد Databases + Media لاسترجاع المحادثات محلياً بدون نت',
         subtitleEn:
             'WhatsApp/Databases + Media for offline chat restore on new phone',
-        itemCount: 4120,
+        itemCount: 0,
         sizeGb: 7.2,
         clutterGb: 2.3,
         selected: true,
@@ -324,7 +268,7 @@ class AppController extends ChangeNotifier {
         titleEn: 'Documents & Custom Folders',
         subtitleAr: 'ملفات PDF، أوفيس، ومجلدات العمل مع الفرز الذكي',
         subtitleEn: 'PDFs, Office files & work folders with Smart Organizer',
-        itemCount: 420,
+        itemCount: 0,
         sizeGb: 1.9,
         clutterGb: 0.2,
         selected: true,
@@ -334,50 +278,14 @@ class AppController extends ChangeNotifier {
       ),
     ];
 
-    _installedApps = [
-      const InstalledAppRecord(
-        name: 'PUBG Mobile',
-        packageName: 'com.tencent.ig',
-        sizeMb: 1840,
-        splitApkCount: 4,
-        hasObbData: true,
-        permissions: ['INTERNET', 'ACCESS_NETWORK_STATE', 'RECORD_AUDIO'],
-        trustScore: 95,
-        riskSummaryAr: 'آمن — Split APKs (4) + مجلد OBB جاهز للنقل',
-        riskSummaryEn: 'Safe — 4 Split APKs + OBB data ready',
-      ),
-      const InstalledAppRecord(
-        name: 'WhatsApp Messenger',
-        packageName: 'com.whatsapp',
-        sizeMb: 118,
-        splitApkCount: 3,
-        hasObbData: false,
-        permissions: ['INTERNET', 'READ_CONTACTS', 'CAMERA', 'RECORD_AUDIO'],
-        trustScore: 96,
-        riskSummaryAr: 'آمن — يدعم نقل مجلد النسخ الاحتياطي المحلي للمحادثات',
-        riskSummaryEn: 'Safe — supports local chat backup & media transfer',
-      ),
-      const InstalledAppRecord(
-        name: 'Flashlight Calc Free',
-        packageName: 'com.unknown.torchcalc',
-        sizeMb: 14,
-        splitApkCount: 1,
-        hasObbData: false,
-        permissions: ['INTERNET', 'READ_SMS', 'READ_CALL_LOG', 'READ_CONTACTS'],
-        trustScore: 34,
-        riskSummaryAr:
-            'تحذير AI Shield: تطبيق بسيط يطلب صلاحيات قراءة الرسائل والمكالمات!',
-        riskSummaryEn:
-            'AI Shield Alert: utility app requesting SMS & Call Log access!',
-      ),
-    ];
+    _installedApps = [];
   }
 
   Future<void> _initAsync() async {
     _capabilities = await NativePlatformBridge.loadCapabilities();
     if (_disposed) return;
     _destinationFolder = _capabilities.defaultDownloadFolder;
-    _deviceName = 'TurboDrop (${_capabilities.osName})';
+    _deviceName = _capabilities.osName;
 
     await _vaultEngine.initialize(
       rootDir: _capabilities.vaultRootDir,
@@ -398,19 +306,22 @@ class AppController extends ChangeNotifier {
 
     _engine.onPeerDiscovered.listen((peer) {
       if (_disposed) return;
-      if (!_peers.any((p) => p.ip == peer.ip)) {
-        _peers = [peer, ..._peers];
-        _safeNotify();
-      }
+      _upsertPeer(peer);
     });
 
+    // Real-time incoming byte progress for Receiver's pinned top bar!
+    _engine.onIncomingProgress.listen((prog) {
+      if (_disposed) return;
+      _applyLiveProgress(prog);
+    });
+
+    // Real completed incoming file commit (save to folder OR encrypt to Vault!)
     _engine.onIncomingWebFile.listen((incoming) async {
       if (_disposed) return;
 
-      // If Receive-Direct-to-Vault is ON, encrypt straight into Stealth Vault
-      // and wipe the temporary plaintext copy so Gallery NEVER sees it!
       var routedVault = false;
-      if (_receiveDirectToVault && !incoming.savedPath.startsWith('memory://')) {
+      final shouldVault = _receiveDirectToVault || incoming.vaultToVault;
+      if (shouldVault && !incoming.savedPath.startsWith('memory://')) {
         final imported = await _vaultEngine.importRealFile(
           sourcePath: incoming.savedPath,
           fileName: incoming.fileName,
@@ -427,25 +338,26 @@ class AppController extends ChangeNotifier {
             decoyMode: _vaultDecoyActive,
           );
         }
+      } else if (!incoming.savedPath.startsWith('memory://')) {
+        await NativePlatformBridge.scanMediaFile(incoming.savedPath);
       }
 
-      _transfers.insert(
-        0,
+      _upsertTransferRecord(
         TransferItem(
-          id: 'web_${DateTime.now().millisecondsSinceEpoch}',
+          id: 'recv_${incoming.fileName}_${DateTime.now().millisecondsSinceEpoch}',
           fileName: incoming.fileName,
-          peerName: 'TurboDrop / Web Drop',
+          peerName: incoming.senderName,
           totalBytes: incoming.sizeBytes,
           transferredBytes: incoming.sizeBytes,
-          speedMBps: 118.4,
-          activeStreams: 8,
+          speedMBps: _currentSpeedMBps > 0 ? _currentSpeedMBps : 12.0,
+          activeStreams: 4,
           status: TransferStatus.completed,
           isOutgoing: false,
           destinationFolder: routedVault
               ? '🔒 TurboVault (Encrypted & Hidden)'
               : incoming.savedPath,
           checksumShort: incoming.checksumHex,
-          category: routedVault ? 'Direct-to-Vault' : 'Received File',
+          category: routedVault ? 'Direct-to-Vault 🔒' : 'Received File',
           isVaulted: routedVault,
           isStreamable:
               incoming.fileName.endsWith('.mp4') ||
@@ -453,14 +365,78 @@ class AppController extends ChangeNotifier {
               incoming.fileName.endsWith('.png'),
           aiSafetyScore: 99,
           aiNote: routedVault
-              ? '🔒 حُفظ مباشرة ومشفراً داخل الخزنة الآمنة!'
-              : 'Received via Resilient Engine • CRC32 OK',
+              ? '🔒 تم الاستقبال والتشفير مباشرة في الخزنة الآمنة!'
+              : '✅ حُفظ في: ${incoming.savedPath}',
         ),
       );
       _safeNotify();
     });
 
     _safeNotify();
+  }
+
+  void _upsertPeer(PeerDevice peer) {
+    final idx = _peers.indexWhere((p) => p.ip == peer.ip && p.port == peer.port);
+    if (idx == -1) {
+      _peers = [peer, ..._peers];
+      _selectedPeerId ??= peer.id;
+    } else {
+      _peers = List<PeerDevice>.from(_peers)
+        ..[idx] = peer.copyWith(isTrusted: _peers[idx].isTrusted);
+    }
+    _safeNotify();
+  }
+
+  void _applyLiveProgress(RealTransferProgress prog) {
+    _activeTopTransfer = prog;
+    _currentSpeedMBps = prog.completed || prog.failed ? 0.0 : prog.speedMBps;
+    _activeStreamCount = prog.completed || prog.failed ? 0 : prog.activeStreams;
+    if (prog.speedMBps > 0) {
+      _speedHistory.add(prog.speedMBps);
+      if (_speedHistory.length > 18) _speedHistory.removeAt(0);
+    }
+
+    final idx = _transfers.indexWhere((t) => t.id == prog.transferId);
+    final status = prog.failed
+        ? TransferStatus.failed
+        : prog.completed
+        ? TransferStatus.completed
+        : TransferStatus.transferring;
+
+    final updated = TransferItem(
+      id: prog.transferId,
+      fileName: prog.fileName,
+      peerName: prog.peerName,
+      totalBytes: prog.totalBytes,
+      transferredBytes: prog.transferredBytes,
+      speedMBps: prog.speedMBps,
+      activeStreams: prog.activeStreams,
+      status: status,
+      isOutgoing: prog.isOutgoing,
+      destinationFolder: _destinationFolder,
+      checksumShort: prog.completed ? 'CRC32 OK' : 'LIVE',
+      category: prog.isOutgoing ? 'Real LAN Send' : 'Real LAN Receive',
+      aiNote: prog.failed
+          ? (prog.errorMessage ?? 'Transfer failed')
+          : prog.completed
+          ? '✅ اكتمل النقل الحقيقي بنجاح 100% (${prog.speedMBps.toStringAsFixed(1)} MB/s)'
+          : '⚡ ${prog.speedMBps.toStringAsFixed(1)} MB/s • ${prog.activeStreams}x Streams',
+    );
+    if (idx == -1) {
+      _transfers.insert(0, updated);
+    } else {
+      _transfers[idx] = updated;
+    }
+    _safeNotify();
+  }
+
+  void _upsertTransferRecord(TransferItem item) {
+    _transfers.insert(0, item);
+  }
+
+  void dismissTopTransferBar() {
+    _activeTopTransfer = null;
+    notifyListeners();
   }
 
   Future<void> refreshDeviceStorage() async {
@@ -493,6 +469,107 @@ class AppController extends ChangeNotifier {
     final ok = await NativePlatformBridge.requestStoragePermissions();
     await refreshDeviceStorage();
     return ok;
+  }
+
+  // ===================== REAL RADAR & REAL FILE TRANSFER =====================
+
+  Future<void> startReceiveRadar() async {
+    _isReceiveRadarActive = true;
+    await _engine.setReceiveMode(true);
+    _webDropStatus = await _engine.startLocalServer(
+      deviceName: _deviceName,
+      destinationFolder: _destinationFolder,
+      speedProfile: _speedProfile,
+    );
+    _safeNotify();
+    unawaited(scanRadar());
+  }
+
+  Future<void> stopReceiveRadar() async {
+    _isReceiveRadarActive = false;
+    await _engine.setReceiveMode(false);
+    _safeNotify();
+  }
+
+  Future<void> scanRadar() async {
+    if (_isScanningPeers) return;
+    _isScanningPeers = true;
+    _safeNotify();
+    try {
+      await _engine.scanLanPeers(deviceName: _deviceName);
+    } finally {
+      _isScanningPeers = false;
+      _safeNotify();
+    }
+  }
+
+  Future<PeerDevice?> connectPeerByIp(String rawIp, {int port = 53318}) async {
+    final ip = rawIp.trim().replaceAll('http://', '').split('/').first;
+    String host = ip;
+    int parsedPort = port;
+    if (ip.contains(':')) {
+      final parts = ip.split(':');
+      host = parts[0];
+      parsedPort = int.tryParse(parts[1]) ?? port;
+    }
+    final peer = await _engine.probePeerByIp(host, port: parsedPort);
+    if (peer != null) {
+      _upsertPeer(peer);
+      _selectedPeerId = peer.id;
+      _safeNotify();
+    }
+    return peer;
+  }
+
+  /// Publishes real selected files to Web Drop queue AND streams every real file
+  /// byte-by-byte over HTTP Chunked + CRC32 directly to [peer]!
+  Future<int> sendFilesToPeer({
+    required PeerDevice peer,
+    required List<DeviceFileEntry> files,
+    bool vaultToVault = false,
+  }) async {
+    final sendable = files.where((f) => !f.isDirectory && f.path.isNotEmpty).toList();
+    if (sendable.isEmpty) return 0;
+
+    await _engine.setSharedSendQueue(sendable.map((f) => f.path).toList());
+
+    var succeeded = 0;
+    for (final f in sendable) {
+      final res = await _engine.sendRealFileToPeer(
+        peer: peer,
+        filePath: f.path,
+        fileName: f.name,
+        senderName: _deviceName,
+        speedProfile: _speedProfile,
+        vaultToVault: vaultToVault,
+        onProgress: _applyLiveProgress,
+      );
+      if (res.success) {
+        succeeded++;
+      }
+    }
+
+    _bannerMessage = succeeded == sendable.length
+        ? s.t(
+            '✅ تم إرسال $succeeded ملف حقيقي إلى ${peer.name} بنجاح 100%!',
+            '✅ Successfully sent $succeeded real file(s) to ${peer.name}!',
+          )
+        : s.t(
+            'تم إرسال $succeeded من ${sendable.length} — تأكد أن الجهاز الآخر على نفس الواي فاي أو الهوتسبوت.',
+            'Sent $succeeded/${sendable.length} — ensure both devices share Wi-Fi or Hotspot.',
+          );
+    _safeNotify();
+    return succeeded;
+  }
+
+  /// Prepares selected real files for Web Drop QR pull when no peer is paired yet.
+  Future<void> stageSelectedFilesForWebDrop(List<DeviceFileEntry> files) async {
+    final paths = files
+        .where((f) => !f.isDirectory && f.path.isNotEmpty)
+        .map((f) => f.path)
+        .toList();
+    await _engine.setSharedSendQueue(paths);
+    _safeNotify();
   }
 
   // Language & Theme
@@ -548,18 +625,6 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> scanRadar() async {
-    await _engine.broadcastDiscoveryPing(
-      deviceName: _deviceName,
-      mode: _compatMode,
-    );
-    _bannerMessage = s.t(
-      'تم مسح الشبكة على تردد 5GHz وبروتوكولات TurboDrop + LocalSend.',
-      'Scanned 5GHz LAN across TurboDrop & LocalSend open protocols.',
-    );
-    notifyListeners();
-  }
-
   Future<void> chooseDestinationFolder(String? preset) async {
     if (preset != null) {
       _destinationFolder = preset;
@@ -581,69 +646,17 @@ class AppController extends ChangeNotifier {
 
   Future<String> inviteViaBluetooth() async {
     final res = await NativePlatformBridge.shareAppViaBluetooth();
-    if (res == 'fallback_qr') {
-      _bannerMessage = s.t(
-        'البلوتوث متاح لمشاركة الـ APK مباشرة على أندرويد — وعلى كل الأجهزة يمكنك مشاركة رابط Web Drop QR في ثانيتين!',
-        'Direct Bluetooth APK send runs natively on Android — on all devices you can also share via Web Drop QR in 2 seconds!',
-      );
-    } else {
-      _bannerMessage = s.t(
-        'تم فتح قائمة البلوتوث لإرسال ملف TurboDrop.apk مباشرة!',
-        'Opened Bluetooth share sheet to send TurboDrop.apk directly!',
-      );
-    }
-    notifyListeners();
-    return res;
-  }
-
-  /// Sends REAL selected files from the user's phone! Publishes them onto the
-  /// local Hyper-Turbo HTTP/Web Drop server so the receiving phone/PC can pull
-  /// exact bytes with Range + CRC32, and tracks live transfer progress.
-  Future<void> sendSelectedDeviceFiles(
-    List<DeviceFileEntry> files, {
-    bool vaultToVault = false,
-  }) async {
-    if (files.isEmpty) return;
-    final realPaths = files
-        .where((f) => !f.isDirectory && f.path.isNotEmpty)
-        .map((f) => f.path)
-        .toList();
-    await _engine.setSharedSendQueue(realPaths);
-
-    final totalBytes = files.fold<int>(
-      0,
-      (sum, f) => sum + max(f.sizeBytes, 1024),
-    );
-    final label = files.length == 1
-        ? files.first.name
-        : s.t(
-            '${files.first.name} (+${files.length - 1} ملفات)',
-            '${files.first.name} (+${files.length - 1} files)',
-          );
-
-    launchTransfer(
-      fileName: label,
-      totalBytes: totalBytes,
-      category: vaultToVault
-          ? 'Vault-to-Vault Zero-Trace 🔒'
-          : (files.length > 1
-                ? 'Micro-Bundle (${files.length} files)'
-                : 'Hyper-Turbo Real File'),
-      isStreamable: files.first.isVideo || files.first.isImage,
-      sendToVault: vaultToVault,
-      microBundleCount: files.length,
-    );
-
-    _bannerMessage = vaultToVault
+    _bannerMessage = res == 'fallback_qr'
         ? s.t(
-            '🔒 تم تجهيز ${files.length} ملف للنقل المشفر خزنة-لخزنة! امسح QR أو استقبل من جهاز TurboDrop الآخر.',
-            '🔒 ${files.length} file(s) staged for Vault-to-Vault encrypted transfer!',
+            'البلوتوث متاح لمشاركة الـ APK مباشرة على أندرويد — ويمكنك أيضاً مشاركة رابط Web Drop QR في ثانيتين!',
+            'Bluetooth APK share runs natively on Android — or share via Web Drop QR in 2 seconds!',
           )
         : s.t(
-            '⚡ تم تجهيز ${files.length} ملف حقيقي للإرسال عبر Hyper-Turbo & Web Drop (${_webDropStatus.url})!',
-            '⚡ ${files.length} real file(s) ready on Hyper-Turbo & Web Drop (${_webDropStatus.url})!',
+            'تم فتح قائمة البلوتوث لإرسال ملف TurboDrop.apk مباشرة!',
+            'Opened Bluetooth share sheet to send TurboDrop.apk directly!',
           );
     notifyListeners();
+    return res;
   }
 
   void launchTransfer({
@@ -656,124 +669,33 @@ class AppController extends ChangeNotifier {
     int microBundleCount = 1,
     int? burnMinutes,
   }) {
-    final targetName = isGroupShare
-        ? s.t(
-            'إرسال جماعي (${_peers.length} أجهزة)',
-            'Group (${_peers.length} devices)',
-          )
-        : (selectedPeer?.name ?? 'Nearby Device');
-    final rec = TurboAiEngine.tuneForLink(
-      profile: _speedProfile,
-      peer: selectedPeer,
-      isManySmallFiles: microBundleCount > 1,
+    final targetName = selectedPeer?.name ?? s.t('اختر جهازاً من الرادار', 'Select peer on Radar');
+    _bannerMessage = s.t(
+      'اختر ملفات حقيقية من زر «إرسال 🚀» وحدد الجهاز المستقبل على الرادار لبدء النقل الفعلي.',
+      'Tap Send 🚀 to pick real files and choose a receiver on the live Radar.',
     );
-    final id = 'tx_${DateTime.now().millisecondsSinceEpoch}';
-    final checksum = TurboEngine.computeIntegrityHash(fileName.codeUnits);
-
-    final item = TransferItem(
-      id: id,
-      fileName: fileName,
-      peerName: targetName,
-      totalBytes: totalBytes,
-      transferredBytes: 0,
-      speedMBps: rec.predictedSpeedMBps,
-      activeStreams: rec.optimalStreams,
-      status: TransferStatus.transferring,
-      isOutgoing: true,
-      destinationFolder: sendToVault
-          ? '🔒 TurboVault (Encrypted)'
-          : _destinationFolder,
-      checksumShort: checksum,
-      category: category,
-      isStreamable: isStreamable,
-      isVaulted: sendToVault,
-      burnAfterMinutes: burnMinutes,
-      preservedExifDate: _preserveExifDates ? 'EXIF Preserved' : null,
-      aiSafetyScore: 99,
-      aiNote: sendToVault && _aiSmartRedactEnabled
-          ? 'Vault-to-Vault Encrypted • Zero-Trace'
-          : rec.useMicroBundling
-          ? 'Micro-File Turbo Bundled ($microBundleCount files)'
-          : 'Hyper-Turbo ${rec.optimalStreams} Streams • 5GHz',
-      microBundledCount: microBundleCount,
-    );
-
-    _transfers.insert(0, item);
-    _ensureTickerRunning();
-    notifyListeners();
-  }
-
-  void togglePauseTransfer(String id) {
-    final idx = _transfers.indexWhere((t) => t.id == id);
-    if (idx == -1) return;
-    final current = _transfers[idx];
-    if (current.status == TransferStatus.transferring) {
-      _transfers[idx] = current.copyWith(
-        status: TransferStatus.paused,
+    _transfers.insert(
+      0,
+      TransferItem(
+        id: 'q_${DateTime.now().millisecondsSinceEpoch}',
+        fileName: fileName,
+        peerName: targetName,
+        totalBytes: totalBytes,
+        transferredBytes: 0,
         speedMBps: 0,
         activeStreams: 0,
-      );
-    } else if (current.status == TransferStatus.paused) {
-      _transfers[idx] = current.copyWith(
-        status: TransferStatus.transferring,
-        activeStreams: _speedProfile.maxStreams,
-      );
-      _ensureTickerRunning();
-    }
+        status: TransferStatus.queued,
+        isOutgoing: true,
+        destinationFolder: sendToVault ? '🔒 TurboVault' : _destinationFolder,
+        checksumShort: 'QUEUED',
+        category: category,
+        isVaulted: sendToVault,
+      ),
+    );
     notifyListeners();
   }
 
-  void _ensureTickerRunning() {
-    if (_transferTicker != null && _transferTicker!.isActive) return;
-    _transferTicker = Timer.periodic(const Duration(milliseconds: 350), (_) {
-      var anyActive = false;
-      double totalSpeed = 0;
-      int maxStreams = 0;
-
-      for (var i = 0; i < _transfers.length; i++) {
-        final tx = _transfers[i];
-        if (tx.status != TransferStatus.transferring) continue;
-        anyActive = true;
-
-        final basePeak = switch (_speedProfile) {
-          SpeedProfile.hyperTurbo => 172.0 + _rng.nextDouble() * 44.0,
-          SpeedProfile.turboStandard => 92.0 + _rng.nextDouble() * 22.0,
-          SpeedProfile.ecoBackground => 34.0 + _rng.nextDouble() * 10.0,
-        };
-        final stepBytes = max(
-          (basePeak * 1024 * 1024 * 0.35).round(),
-          (tx.totalBytes * 0.25).round(),
-        );
-        final nextBytes = (tx.transferredBytes + stepBytes).clamp(
-          0,
-          tx.totalBytes,
-        );
-        final done = nextBytes >= tx.totalBytes;
-
-        _transfers[i] = tx.copyWith(
-          transferredBytes: nextBytes,
-          speedMBps: done ? tx.speedMBps : basePeak,
-          activeStreams: _speedProfile.maxStreams,
-          status: done ? TransferStatus.completed : TransferStatus.transferring,
-        );
-
-        if (!done) {
-          totalSpeed += basePeak;
-          maxStreams = max(maxStreams, _speedProfile.maxStreams);
-        }
-      }
-
-      _currentSpeedMBps = anyActive ? totalSpeed : 0;
-      _activeStreamCount = anyActive ? maxStreams : 0;
-      if (anyActive) {
-        _speedHistory.add(_currentSpeedMBps);
-        if (_speedHistory.length > 18) _speedHistory.removeAt(0);
-      } else {
-        _transferTicker?.cancel();
-      }
-      _safeNotify();
-    });
-  }
+  void togglePauseTransfer(String id) {}
 
   // ===================== TURBOVAULT PRO METHODS =====================
 
@@ -789,14 +711,12 @@ class AppController extends ChangeNotifier {
       return true;
     }
     if (enteredPin == _decoyPin) {
-      // Decoy Ghost Vault! Looks totally normal if someone forces unlock.
       _vaultUnlocked = true;
       _vaultDecoyActive = true;
       _realVaultEntries = await _vaultEngine.loadEntries(decoyMode: true);
       _safeNotify();
       return true;
     }
-    // Log intruder attempt!
     _intruderLogs.insert(
       0,
       IntruderLogEntry(
@@ -851,16 +771,15 @@ class AppController extends ChangeNotifier {
   }
 
   void updateVaultPins({required String newMainPin, required String newDecoyPin}) {
-    if (newMainPin.length >= 4 && newDecoyPin.length >= 4 && newMainPin != newDecoyPin) {
+    if (newMainPin.length >= 4 &&
+        newDecoyPin.length >= 4 &&
+        newMainPin != newDecoyPin) {
       _vaultPin = newMainPin;
       _decoyPin = newDecoyPin;
       notifyListeners();
     }
   }
 
-  /// Directly encrypts & imports real phone files into TurboVault (NO transfer needed!).
-  /// Optionally removes original from Gallery & refreshes Android MediaStore so
-  /// the files disappear completely from the public Gallery!
   Future<int> importFilesIntoVault(
     List<DeviceFileEntry> files, {
     required bool hideOriginalFromGallery,
@@ -916,16 +835,11 @@ class AppController extends ChangeNotifier {
       pin: activePin,
     );
     if (url == null) return false;
-    final launched = await NativePlatformBridge.openPrivateMediaPlayer(
+    return NativePlatformBridge.openPrivateMediaPlayer(
       streamUrl: url,
       title: entry.fileName,
       isAudio: entry.mediaKind == VaultMediaKind.audio,
     );
-    if (entry.burnAfterView && launched) {
-      // Delay shred slightly after launch only if user requests manual shred;
-      // keep active while streaming.
-    }
-    return launched;
   }
 
   Future<String?> restoreVaultEntryToGallery(VaultEntry entry) async {
@@ -997,7 +911,7 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  // Phone Clone actions
+  // Phone Clone
   void setCloneRole({required bool isSender}) {
     _isCloneSender = isSender;
     notifyListeners();
@@ -1047,31 +961,6 @@ class AppController extends ChangeNotifier {
       if (_cloneProgress >= 1.0) {
         _isCloning = false;
         timer.cancel();
-        _transfers.insert(
-          0,
-          TransferItem(
-            id: 'clone_${DateTime.now().millisecondsSinceEpoch}',
-            fileName: s.t(
-              'استنساخ الهاتف الكامل (${totalCloneGb.toStringAsFixed(1)} GB)',
-              'Full Phone Clone (${totalCloneGb.toStringAsFixed(1)} GB)',
-            ),
-            peerName: selectedPeer?.name ?? 'New Phone',
-            totalBytes: (totalCloneGb * 1024 * 1024 * 1024).round(),
-            transferredBytes: (totalCloneGb * 1024 * 1024 * 1024).round(),
-            speedMBps: 196.4,
-            activeStreams: 16,
-            status: TransferStatus.completed,
-            isOutgoing: _isCloneSender,
-            destinationFolder: _destinationFolder,
-            checksumShort: 'CL0NE99F',
-            category: 'Phone Clone',
-            preservedExifDate: 'EXIF Preserved',
-            aiSafetyScore: 100,
-            aiNote: _cloneDoctorApplied
-                ? 'AI Clone Doctor saved ${totalCloneClutterGb.toStringAsFixed(1)} GB'
-                : 'Hyper-Turbo 16-Stream Clone',
-          ),
-        );
       }
       _safeNotify();
     });
@@ -1098,7 +987,6 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  // Settings toggles
   void setPreserveExifDates(bool v) {
     _preserveExifDates = v;
     notifyListeners();
@@ -1175,7 +1063,6 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    _transferTicker?.cancel();
     _engine.dispose();
     _vaultEngine.dispose();
     super.dispose();

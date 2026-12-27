@@ -5,6 +5,7 @@ import '../state/app_controller.dart';
 import '../widgets/qr_matrix.dart';
 import '../widgets/radar_speedometer.dart';
 import 'file_browser_screen.dart';
+import 'transfer_radar_screen.dart';
 
 class HomeTransferScreen extends StatelessWidget {
   const HomeTransferScreen({super.key, required this.controller});
@@ -22,6 +23,17 @@ class HomeTransferScreen extends StatelessWidget {
           controller: controller,
           mode: mode,
           initialTabIndex: initialTab,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openReceiveRadar(BuildContext context) async {
+    await Navigator.of(context).push<Object?>(
+      MaterialPageRoute<Object?>(
+        builder: (_) => TransferRadarScreen(
+          controller: controller,
+          mode: TransferRadarMode.receive,
         ),
       ),
     );
@@ -118,7 +130,7 @@ class HomeTransferScreen extends StatelessWidget {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        s.t('صور • فيديو • تطبيقات • ملفات', 'Photos • Apps • Files'),
+                        s.t('اختر ملفاتك وابحث بالرادار', 'Pick Files & Open Radar'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -134,7 +146,7 @@ class HomeTransferScreen extends StatelessWidget {
             const SizedBox(width: 12),
             Expanded(
               child: GestureDetector(
-                onTap: () => _showSmartReceiveSheet(context),
+                onTap: () => _openReceiveRadar(context),
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 16,

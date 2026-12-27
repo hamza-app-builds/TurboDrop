@@ -28,19 +28,66 @@ class IncomingWebFile {
     required this.sizeBytes,
     required this.savedPath,
     required this.checksumHex,
+    this.senderName = 'Nearby Device',
+    this.vaultToVault = false,
   });
 
   final String fileName;
   final int sizeBytes;
   final String savedPath;
   final String checksumHex;
+  final String senderName;
+  final bool vaultToVault;
 }
 
-/// Real Hyper-Turbo engine facade:
-/// - On Android / iOS / Windows / macOS / Linux (`dart:io`), spins up a real
-///   local HTTP Hyper-Turbo + Web Drop + LocalSend-compatible server and UDP
-///   LAN peer discovery beacon.
-/// - On Web, provides a seamless browser-compatible bridge.
+class RealTransferProgress {
+  const RealTransferProgress({
+    required this.transferId,
+    required this.fileName,
+    required this.peerName,
+    required this.transferredBytes,
+    required this.totalBytes,
+    required this.speedMBps,
+    required this.activeStreams,
+    required this.isOutgoing,
+    required this.completed,
+    this.failed = false,
+    this.errorMessage,
+  });
+
+  final String transferId;
+  final String fileName;
+  final String peerName;
+  final int transferredBytes;
+  final int totalBytes;
+  final double speedMBps;
+  final int activeStreams;
+  final bool isOutgoing;
+  final bool completed;
+  final bool failed;
+  final String? errorMessage;
+
+  double get progress =>
+      totalBytes <= 0 ? 0.0 : (transferredBytes / totalBytes).clamp(0.0, 1.0);
+}
+
+class RealSendResult {
+  const RealSendResult({
+    required this.success,
+    this.bytesSent = 0,
+    this.crc32Hex = '',
+    this.avgSpeedMBps = 0,
+    this.errorMessage,
+  });
+
+  final bool success;
+  final int bytesSent;
+  final String crc32Hex;
+  final double avgSpeedMBps;
+  final String? errorMessage;
+}
+
+/// Real cross-platform Hyper-Turbo P2P & Web Drop engine facade.
 class TurboEngine {
   TurboEngine() : _delegate = impl.createTurboEnginePlatform();
 
@@ -48,21 +95,27 @@ class TurboEngine {
 
   Stream<PeerDevice> get onPeerDiscovered => _delegate.onPeerDiscovered;
   Stream<IncomingWebFile> get onIncomingWebFile => _delegate.onIncomingWebFile;
+  Stream<RealTransferProgress> get onIncomingProgress =>
+      _delegate.onIncomingProgress;
 
   Future<WebDropStatus> startLocalServer({
     required String deviceName,
     required String destinationFolder,
     required SpeedProfile speedProfile,
+    int preferredPort = 53318,
   }) {
     return _delegate.startLocalServer(
       deviceName: deviceName,
       destinationFolder: destinationFolder,
       speedProfile: speedProfile,
+      preferredPort: preferredPort,
     );
   }
 
   Future<void> updateDestinationFolder(String path) =>
       _delegate.updateDestinationFolder(path);
+
+  Future<void> setReceiveMode(bool ready) => _delegate.setReceiveMode(ready);
 
   Future<void> setSharedSendQueue(List<String> filePaths) =>
       _delegate.setSharedSendQueue(filePaths);
@@ -72,7 +125,31 @@ class TurboEngine {
     required CompatMode mode,
   }) => _delegate.broadcastDiscoveryPing(deviceName: deviceName, mode: mode);
 
-  /// Fast streaming 64-bit FNV-1a integrity fingerprint (zero-corruption check).
+  Future<List<PeerDevice>> scanLanPeers({required String deviceName}) =>
+      _delegate.scanLanPeers(deviceName: deviceName);
+
+  Future<PeerDevice?> probePeerByIp(String ip, {int port = 53318}) =>
+      _delegate.probePeerByIp(ip, port: port);
+
+  Future<RealSendResult> sendRealFileToPeer({
+    required PeerDevice peer,
+    required String filePath,
+    required String fileName,
+    required String senderName,
+    required SpeedProfile speedProfile,
+    bool vaultToVault = false,
+    void Function(RealTransferProgress progress)? onProgress,
+  }) => _delegate.sendRealFileToPeer(
+    peer: peer,
+    filePath: filePath,
+    fileName: fileName,
+    senderName: senderName,
+    speedProfile: speedProfile,
+    vaultToVault: vaultToVault,
+    onProgress: onProgress,
+  );
+
+  /// Fast streaming 32-bit FNV-1a integrity fingerprint.
   static String computeIntegrityHash(List<int> bytes) {
     var hash = 0xcbf29ce4;
     for (final b in bytes) {
@@ -82,7 +159,6 @@ class TurboEngine {
     return hash.toRadixString(16).padLeft(8, '0').toUpperCase();
   }
 
-  /// Determines whether on-the-fly adaptive compression will speed up transfer.
   static bool shouldAdaptiveCompress(String fileName) {
     final lower = fileName.toLowerCase();
     const skipExt = [

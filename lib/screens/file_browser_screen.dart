@@ -5,6 +5,7 @@ import '../engine/ai_engine.dart';
 import '../platform/native_bridge.dart';
 import '../state/app_controller.dart';
 import '../widgets/file_thumb.dart';
+import 'transfer_radar_screen.dart';
 
 enum FileBrowserMode { sendFiles, importToVault, pickDestinationFolder }
 
@@ -565,6 +566,73 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
     );
   }
 
+  Future<void> _showCreateFolderDialog() async {
+    final s = widget.controller.s;
+    final theme = widget.controller.themeSpec;
+    final nameCtrl = TextEditingController();
+    final createdName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: theme.surface,
+        title: Text(
+          s.t('➕ إنشاء مجلد جديد للتخزين', '➕ Create New Folder'),
+          style: TextStyle(fontSize: 15, color: theme.textPrimary),
+        ),
+        content: TextField(
+          controller: nameCtrl,
+          autofocus: true,
+          decoration: InputDecoration(
+            hintText: s.t('مثال: ملفاتي_المستلمة', 'e.g. Received_Videos'),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(s.t('إلغاء', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, nameCtrl.text.trim()),
+            child: Text(s.t('إنشاء وفتح', 'Create')),
+          ),
+        ],
+      ),
+    );
+    nameCtrl.dispose();
+    if (createdName == null || createdName.isEmpty) return;
+
+    final createdPath = await NativePlatformBridge.createDirectory(
+      parentPath: _currentDirPath,
+      folderName: createdName,
+    );
+    if (!mounted) return;
+    if (createdPath != null) {
+      await _openDirectory(createdPath);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              s.t(
+                '✅ تم إنشاء المجلد «$createdName» بنجاح!',
+                '✅ Created folder "$createdName"!',
+              ),
+            ),
+          ),
+        );
+      }
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            s.t(
+              '⚠️ تعذر إنشاء المجلد — تأكد من منح صلاحية «الوصول لكل الملفات» بالأعلى.',
+              '⚠️ Could not create folder — grant All Files Access above first.',
+            ),
+          ),
+        ),
+      );
+    }
+  }
+
   Widget _buildDirectoryExplorer(dynamic theme, dynamic s) {
     return Column(
       children: [
@@ -592,6 +660,15 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
                     fontWeight: FontWeight.w700,
                     color: theme.textPrimary,
                   ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              FilledButton.tonalIcon(
+                onPressed: _showCreateFolderDialog,
+                icon: const Icon(Icons.create_new_folder_rounded, size: 16),
+                label: Text(
+                  s.t('مجلد جديد', 'New Folder'),
+                  style: const TextStyle(fontSize: 11),
                 ),
               ),
             ],
@@ -870,30 +947,42 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
               children: [
                 Expanded(
                   child: FilledButton.icon(
-                    onPressed: () async {
-                      await c.sendSelectedDeviceFiles(
-                        _selected.values.toList(),
-                        vaultToVault: false,
+                    onPressed: () {
+                      final picked = _selected.values.toList();
+                      Navigator.of(context).pushReplacement<Object?, Object?>(
+                        MaterialPageRoute<Object?>(
+                          builder: (_) => TransferRadarScreen(
+                            controller: c,
+                            mode: TransferRadarMode.send,
+                            filesToSend: picked,
+                            vaultToVault: false,
+                          ),
+                        ),
                       );
-                      if (mounted) Navigator.pop(context, _selected.length);
                     },
-                    icon: const Icon(Icons.bolt_rounded),
+                    icon: const Icon(Icons.radar_rounded),
                     label: Text(
                       s.t(
-                        'إرسال تربو (${_selected.length}) ⚡',
-                        'Turbo Send (${_selected.length}) ⚡',
+                        'بحث عن مستقبل وإرسال (${_selected.length}) ⚡',
+                        'Find Receiver & Send (${_selected.length}) ⚡',
                       ),
                     ),
                   ),
                 ),
                 const SizedBox(width: 8),
                 OutlinedButton.icon(
-                  onPressed: () async {
-                    await c.sendSelectedDeviceFiles(
-                      _selected.values.toList(),
-                      vaultToVault: true,
+                  onPressed: () {
+                    final picked = _selected.values.toList();
+                    Navigator.of(context).pushReplacement<Object?, Object?>(
+                      MaterialPageRoute<Object?>(
+                        builder: (_) => TransferRadarScreen(
+                          controller: c,
+                          mode: TransferRadarMode.send,
+                          filesToSend: picked,
+                          vaultToVault: true,
+                        ),
+                      ),
                     );
-                    if (mounted) Navigator.pop(context, _selected.length);
                   },
                   icon: Icon(Icons.shield_rounded, color: theme.accent, size: 18),
                   label: Text(
