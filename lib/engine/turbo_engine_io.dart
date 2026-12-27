@@ -1388,7 +1388,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final chunkSize = int.tryParse(req.uri.queryParameters['chunkSize'] ?? '') ?? 0;
       final validId = uploadId.isNotEmpty &&
           uploadId.length <= 96 &&
-          RegExp(r'^[a-zA-Z0-9_-]+
+          uploadId.codeUnits.every((unit) =>
+              (unit >= 48 && unit <= 57) ||
+              (unit >= 65 && unit <= 90) ||
+              (unit >= 97 && unit <= 122) ||
+              unit == 45 ||
+              unit == 95);
       if (!validId || totalBytes < 0 || totalBytes > _maxUploadBytes ||
           totalChunks < 1 || totalChunks > _maxUploadChunks ||
           chunkSize < 1 || chunkSize > _maxChunkBytes ||
