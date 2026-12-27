@@ -68,10 +68,17 @@ class _IoTurboEngine implements TurboEnginePlatform {
   }
 
   bool _isAuthorized(HttpRequest req) {
-    final hdr = (req.headers.value('x-turbo-token') ?? '').trim();
-    final qp = (req.uri.queryParameters['token'] ?? '').trim();
-    final supplied = hdr.isNotEmpty ? hdr : qp;
-    return _constantTimeEquals(supplied, _sessionToken);
+    final headerToken = (req.headers.value('x-turbo-token') ?? '').trim();
+    if (_constantTimeEquals(headerToken, _sessionToken)) return true;
+
+    // The Safari portal must bootstrap from a QR-opened URL because a browser
+    // navigation cannot attach custom headers. Never accept URL tokens on API
+    // routes, where they are more likely to leak into logs and diagnostics.
+    if (req.uri.path == '/ios') {
+      final portalToken = (req.uri.queryParameters['token'] ?? '').trim();
+      return _constantTimeEquals(portalToken, _sessionToken);
+    }
+    return false;
   }
 
   @override
@@ -135,10 +142,15 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
     if (_server == null) {
       _sessionToken = _generateSecureToken();
+      // Mobile transfer listeners bind only to the selected LAN address.
+      // Desktop builds keep wildcard binding for multi-interface PC use.
+      final bindAddress = (Platform.isAndroid || Platform.isIOS)
+          ? (InternetAddress.tryParse(_localIp) ?? InternetAddress.anyIPv4)
+          : InternetAddress.anyIPv4;
       try {
-        _server = await HttpServer.bind(InternetAddress.anyIPv4, preferredPort);
+        _server = await HttpServer.bind(bindAddress, preferredPort);
       } catch (_) {
-        _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+        _server = await HttpServer.bind(bindAddress, 0);
       }
       _port = _server!.port;
       _server!.listen(_handleRequest);
@@ -2016,7 +2028,7 @@ async function sendFromIphone(fileList){
   let anyFileFailed=false;
 
   try{
-    await fetch('/api/turbodrop/session-start?token='+encodeURIComponent(TOKEN),{
+    await fetch('/api/turbodrop/session-start',{
       method:'POST',
       headers:{'Content-Type':'application/json','X-Turbo-Token':TOKEN},
       body:JSON.stringify({sessionId:sessionId,senderName:'🍎 iPhone Safari',files:files.map(f=>({name:f.name,sizeBytes:f.size,category:'iPhone'}))})
