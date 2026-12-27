@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'models.dart';
 
 /// Bi-directional Authenticated QR Pairing Payload shared between Sender & Receiver.
@@ -80,10 +78,12 @@ class TurboQrPayload {
     final ipMatch = RegExp(
       r'^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?$',
     ).firstMatch(trimmed);
-    if (ipMatch != null) {
+    if (ipMatch != null && _isValidIpv4(ipMatch.group(1)!)) {
+      final rawPort = int.tryParse(ipMatch.group(2) ?? '') ?? 53318;
+      if (rawPort < 1 || rawPort > 65535) return null;
       return TurboQrPayload(
         ip: ipMatch.group(1)!,
-        port: int.tryParse(ipMatch.group(2) ?? '') ?? 53318,
+        port: rawPort,
         deviceName: 'TurboDrop Peer',
         role: 'receive',
         speedProfile: SpeedProfile.hyperTurbo,
@@ -104,10 +104,7 @@ class TurboQrPayload {
       if (parsedPort == null || parsedPort < 1 || parsedPort > 65535) {
         return null;
       }
-      final ipAddress = InternetAddress.tryParse(ip);
-      if (ipAddress == null || ipAddress.type != InternetAddressType.IPv4) {
-        return null;
-      }
+      if (!_isValidIpv4(ip)) return null;
       final mode = _decodeSpeed(uri.queryParameters['mode'] ?? '');
       final tok = (uri.queryParameters['tok'] ?? '').trim();
       final ssid = (uri.queryParameters['ssid'] ?? '').trim();
@@ -140,6 +137,19 @@ class TurboQrPayload {
     }
 
     return null;
+  }
+
+
+  static bool _isValidIpv4(String value) {
+    final parts = value.split('.');
+    if (parts.length != 4) return false;
+    for (final part in parts) {
+      final octet = int.tryParse(part);
+      if (octet == null || octet < 0 || octet > 255 || part.isEmpty) {
+        return false;
+      }
+    }
+    return true;
   }
 
   static String _encodeSpeed(SpeedProfile profile) => switch (profile) {
