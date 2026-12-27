@@ -1003,10 +1003,18 @@ class _IoTurboEngine implements TurboEnginePlatform {
       if (!await receiptFile.exists()) return null;
       final receipt = jsonDecode(await receiptFile.readAsString())
           as Map<String, dynamic>;
-      final savedName = _sanitizeName((receipt['savedName'] ?? '').toString());
+      final savedName = (receipt['savedName'] ?? '').toString();
       final sizeBytes = (receipt['sizeBytes'] as num?)?.toInt() ?? -1;
       final expectedCrc = (receipt['crc32'] ?? '').toString().toUpperCase();
-      if (savedName.isEmpty || sizeBytes < 0 || expectedCrc.isEmpty) return null;
+      if (savedName.isEmpty ||
+          savedName == '.' ||
+          savedName == '..' ||
+          savedName.contains('/') ||
+          savedName.contains(String.fromCharCode(92)) ||
+          sizeBytes < 0 ||
+          expectedCrc.isEmpty) {
+        return null;
+      }
       final savedFile = File(
         '${_storageDir().path}${Platform.pathSeparator}$savedName',
       );
