@@ -638,7 +638,7 @@ class _VaultRemoteScreenState extends State<VaultRemoteScreen> {
                                 ),
                               ),
                               IconButton(
-                                tooltip: s.t('تمزيق وحذف نهائي', 'Zero-Overwrite Shred'),
+                                tooltip: s.t('كتابة فوق منطقية بأفضل جهد ثم حذف؛ لا يمكن ضمان المسح الكامل على ذاكرة الفلاش', 'Best-effort logical overwrite then delete; flash storage erasure cannot be guaranteed'),
                                 onPressed: () => c.shredVaultEntry(v),
                                 icon: Icon(
                                   Icons.delete_forever_rounded,
