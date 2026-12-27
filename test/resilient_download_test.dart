@@ -351,6 +351,122 @@ void main() {
   );
 
   test(
+    'ranged response must repeat the HEAD ETag before a chunk is accepted',
+    () async {
+      final zipBytes = buildValidTestZip(128 * 1024);
+      final tempDir = await Directory.systemTemp.createTemp('td_missing_range_etag_test');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        if (req.method == 'HEAD') {
+          req.response.headers.set(HttpHeaders.etagHeader, '"head-etag"');
+          req.response.contentLength = zipBytes.length;
+          req.response.statusCode = HttpStatus.ok;
+          await req.response.close();
+          return;
+        }
+
+        final range = req.headers.value(HttpHeaders.rangeHeader)!;
+        final bounds = range.substring(6).split('-');
+        final start = int.parse(bounds[0]);
+        final end = int.parse(bounds[1]);
+        final bytes = Uint8List.fromList(zipBytes.sublist(start, end + 1));
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$end/${zipBytes.length}',
+        );
+        req.response.headers.set('X-Chunk-CRC32', Crc32.hex(bytes));
+        req.response.contentLength = bytes.length;
+        // Deliberately omit ETag from the range response.
+        req.response.add(bytes);
+        await req.response.close();
+      });
+
+      final result = await ResilientDownloadManager(
+        chunkSizeBytes: 64 * 1024,
+        maxRetriesPerChunk: 1,
+        maxParallelChunks: 1,
+      ).download(
+        id: 'missing-range-etag',
+        url: 'http://127.0.0.1:${server.port}/missing-etag.zip',
+        destinationDir: tempDir.path,
+        fileName: 'missing-etag.zip',
+        expectedShaOrCrc32: Crc32.hex(zipBytes),
+      );
+
+      expect(result.state, DownloadState.failed);
+      final chunkFile = File(
+        '${result.finalPath}.tdpart_chunks${Platform.pathSeparator}chunk_0.bin',
+      );
+      expect(await chunkFile.exists(), isFalse);
+    },
+  );
+
+  test(
+    'range response with an incorrect Content-Range is rejected before writing',
+    () async {
+      final zipBytes = buildValidTestZip(128 * 1024);
+      final tempDir = await Directory.systemTemp.createTemp('td_bad_content_range_test');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        req.response.headers.set(HttpHeaders.etagHeader, '"range-etag"');
+        if (req.method == 'HEAD') {
+          req.response.contentLength = zipBytes.length;
+          req.response.statusCode = HttpStatus.ok;
+          await req.response.close();
+          return;
+        }
+
+        final range = req.headers.value(HttpHeaders.rangeHeader)!;
+        final bounds = range.substring(6).split('-');
+        final start = int.parse(bounds[0]);
+        final end = int.parse(bounds[1]);
+        final bytes = Uint8List.fromList(zipBytes.sublist(start, end + 1));
+        req.response.statusCode = HttpStatus.partialContent;
+        // Wrong start byte: response body must never be written as chunk zero.
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes ${start + 1}-$end/${zipBytes.length}',
+        );
+        req.response.headers.set('X-Chunk-CRC32', Crc32.hex(bytes));
+        req.response.contentLength = bytes.length;
+        req.response.add(bytes);
+        await req.response.close();
+      });
+
+      final result = await ResilientDownloadManager(
+        chunkSizeBytes: 64 * 1024,
+        maxRetriesPerChunk: 1,
+        maxParallelChunks: 1,
+      ).download(
+        id: 'bad-content-range',
+        url: 'http://127.0.0.1:${server.port}/bad-range.zip',
+        destinationDir: tempDir.path,
+        fileName: 'bad-range.zip',
+        expectedShaOrCrc32: Crc32.hex(zipBytes),
+      );
+
+      expect(result.state, DownloadState.failed);
+      final chunkFile = File(
+        '${result.finalPath}.tdpart_chunks${Platform.pathSeparator}chunk_0.bin',
+      );
+      expect(await chunkFile.exists(), isFalse);
+    },
+  );
+
+  test(
     'ArchiveIntegrityValidator rejects truncated ZIP archive missing EOCD',
     () async {
       final zipBytes = buildValidTestZip(32 * 1024);
