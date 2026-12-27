@@ -969,6 +969,61 @@ class _IoTurboEngine implements TurboEnginePlatform {
     }
   }
 
+  Future<Map<String, dynamic>?> _readValidUploadReceipt(String uploadId) async {
+    try {
+      final receiptFile = File(
+        '${_storageDir().path}${Platform.pathSeparator}.td_receipts'
+        '${Platform.pathSeparator}$uploadId.json',
+      );
+      if (!await receiptFile.exists()) return null;
+      final receipt = jsonDecode(await receiptFile.readAsString())
+          as Map<String, dynamic>;
+      final savedName = _sanitizeName((receipt['savedName'] ?? '').toString());
+      final sizeBytes = (receipt['sizeBytes'] as num?)?.toInt() ?? -1;
+      final expectedCrc = (receipt['crc32'] ?? '').toString().toUpperCase();
+      if (savedName.isEmpty || sizeBytes < 0 || expectedCrc.isEmpty) return null;
+      final savedFile = File(
+        '${_storageDir().path}${Platform.pathSeparator}$savedName',
+      );
+      if (!await savedFile.exists() || await savedFile.length() != sizeBytes) {
+        return null;
+      }
+      if (await _streamFileCrc32(savedFile) != expectedCrc) return null;
+      return receipt;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeUploadReceipt({
+    required String uploadId,
+    required File savedFile,
+    required int sizeBytes,
+    required String crc32,
+  }) async {
+    final receiptDir = Directory(
+      '${_storageDir().path}${Platform.pathSeparator}.td_receipts',
+    );
+    await receiptDir.create(recursive: true);
+    final receiptFile = File(
+      '${receiptDir.path}${Platform.pathSeparator}$uploadId.json',
+    );
+    final tempFile = File('${receiptFile.path}.tmp');
+    if (await tempFile.exists()) await tempFile.delete();
+    await tempFile.writeAsString(
+      jsonEncode({
+        'uploadId': uploadId,
+        'savedName': savedFile.uri.pathSegments.last,
+        'sizeBytes': sizeBytes,
+        'crc32': crc32,
+        'completedAt': DateTime.now().toIso8601String(),
+      }),
+      flush: true,
+    );
+    if (await receiptFile.exists()) await receiptFile.delete();
+    await tempFile.rename(receiptFile.path);
+  }
+
   /// Computes full IEEE CRC32 in streaming 256KB blocks (zero OOM on multi-GB files!).
   Future<String> _streamFileCrc32(File file) async {
     var crc = 0;
@@ -1304,6 +1359,19 @@ class _IoTurboEngine implements TurboEnginePlatform {
         await req.response.close();
         return;
       }
+      final receipt = await _readValidUploadReceipt(uploadId);
+      if (receipt != null) {
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({
+          'ok': true,
+          'completed': true,
+          'fileName': receipt['savedName'],
+          'sizeBytes': receipt['sizeBytes'],
+          'crc32': receipt['crc32'],
+        }));
+        await req.response.close();
+        return;
+      }
       final stageDir = Directory(
         '${_storageDir().path}${Platform.pathSeparator}.td_stage_$uploadId',
       );
@@ -1544,6 +1612,25 @@ class _IoTurboEngine implements TurboEnginePlatform {
       }
 
       final dir = _storageDir();
+      final receipt = await _readValidUploadReceipt(uploadId);
+      final requestedCrc = (decoded['expectedCrc32'] ?? '').toString().toUpperCase();
+      if (receipt != null &&
+          receipt['savedName'] == fileName &&
+          (expectedTotalBytes == null || receipt['sizeBytes'] == expectedTotalBytes) &&
+          (requestedCrc.isEmpty || receipt['crc32'] == requestedCrc)) {
+        req.response.statusCode = HttpStatus.ok;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({
+          'ok': true,
+          'savedPath': '${dir.path}${Platform.pathSeparator}${receipt['savedName']}',
+          'fileName': receipt['savedName'],
+          'sizeBytes': receipt['sizeBytes'],
+          'crc32': receipt['crc32'],
+          'alreadyCommitted': true,
+        }));
+        await req.response.close();
+        return;
+      }
       final stageDir = Directory(
         '${dir.path}${Platform.pathSeparator}.td_stage_$uploadId',
       );
@@ -1634,6 +1721,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
       }
 
       final finalFile = await _availableDestinationFile(dir, fileName);
+      await _writeUploadReceipt(
+        uploadId: uploadId,
+        savedFile: partFile,
+        sizeBytes: totalLen,
+        crc32: fullCrc,
+      );
       await partFile.rename(finalFile.path);
       try {
         await stageDir.delete(recursive: true);
