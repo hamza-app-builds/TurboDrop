@@ -277,3 +277,9 @@ been completed.
 
 - Removed a duplicate `flutter/foundation.dart` import introduced while switching the image preview to the released path-based OCR API.
 - The service uses the published 0.6.0 API, enforces the 20 MiB bound, and removes temporary files in a `finally` block for byte-backed selections.
+
+
+## Windows OCR build scope — 2026-12-27
+
+- The published `tesseract_ocr 0.6.0` package metadata lists Android, iOS, Linux, macOS and Web, but not Windows. The app deliberately hides the OCR action on Windows, so the Windows CI job does not install an unused Tesseract package or set a Windows native prefix.
+- Linux keeps its system Tesseract/Leptonica development dependencies because the published package includes a Linux native implementation. Android/iOS remain the supported in-app OCR targets in this release.

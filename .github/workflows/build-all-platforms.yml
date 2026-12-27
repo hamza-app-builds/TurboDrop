@@ -104,12 +104,8 @@ jobs:
     name: Windows PC Build
     needs: verify
     runs-on: windows-latest
-    env:
-      TESSERACT_ROOT: 'C:\Program Files\Tesseract-OCR'
     steps:
       - uses: actions/checkout@v4
-      - name: Install Tesseract native build dependency
-        run: choco install tesseract --yes --no-progress
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
