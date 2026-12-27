@@ -95,7 +95,30 @@ void main() {
       expect(filesBody.contains('shared_photo.jpg'), isTrue);
       expect(filesBody.contains('private_tax_return.pdf'), isFalse);
 
-      // 6. Authenticated /ios?token=... serves Apple-style Arabic iPhone Bridge!
+      // 6. Download tickets are short-lived, one-use, and never expose the session token.
+      req = await client.postUrl(Uri.parse('$base/api/turbodrop/download-ticket'));
+      req.headers.set('X-Turbo-Token', status.sessionToken);
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode({'name': 'shared_photo.jpg'}));
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.created);
+      final grant = jsonDecode(await utf8.decoder.bind(res).join())
+          as Map<String, dynamic>;
+      final ticketUrl = Uri.parse('$base${grant['url']}');
+      expect(ticketUrl.queryParameters.containsKey('token'), isFalse);
+
+      req = await client.getUrl(ticketUrl);
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.ok);
+      expect(await res.fold<List<int>>(<int>[], (all, bytes) => all..addAll(bytes)),
+          [1, 2, 3, 4, 5, 6, 7, 8]);
+
+      req = await client.getUrl(ticketUrl);
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.unauthorized);
+      await res.drain<void>();
+
+      // 7. Authenticated /ios?token=... serves Apple-style Arabic iPhone Bridge!
       req = await client.getUrl(
         Uri.parse('$base/ios?token=${status.sessionToken}'),
       );

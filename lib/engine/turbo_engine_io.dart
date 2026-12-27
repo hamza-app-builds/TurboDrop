@@ -52,6 +52,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
   final Map<String, Map<int, int>> _incomingChunkLengths = {};
   final Set<String> _activeIncomingUploads = {};
   final Map<String, DateTime> _incomingUploadTouchedAt = {};
+  final Map<String, ({String fileName, DateTime expiresAt})> _downloadTickets = {};
 
   String _generateSecureToken() => List.generate(
     16,
@@ -77,6 +78,13 @@ class _IoTurboEngine implements TurboEnginePlatform {
     if (req.uri.path == '/ios') {
       final portalToken = (req.uri.queryParameters['token'] ?? '').trim();
       return _constantTimeEquals(portalToken, _sessionToken);
+    }
+    if (req.uri.path == '/api/turbodrop/download') {
+      final ticket = (req.uri.queryParameters['ticket'] ?? '').trim();
+      final grant = _downloadTickets[ticket];
+      return ticket.isNotEmpty &&
+          grant != null &&
+          DateTime.now().isBefore(grant.expiresAt);
     }
     return false;
   }
@@ -1293,6 +1301,39 @@ class _IoTurboEngine implements TurboEnginePlatform {
       return;
     }
 
+    if (path == '/api/turbodrop/download-ticket' && req.method == 'POST') {
+      try {
+        final body = await utf8.decoder.bind(req).join();
+        final decoded = jsonDecode(body) as Map<String, dynamic>;
+        final fileName = _sanitizeName((decoded['name'] ?? '').toString());
+        if (fileName.isEmpty || !_sharedSendFiles.containsKey(fileName)) {
+          req.response.statusCode = HttpStatus.notFound;
+          req.response.write(jsonEncode({'ok': false, 'error': 'Shared file not found'}));
+          await req.response.close();
+          return;
+        }
+        final now = DateTime.now();
+        _downloadTickets.removeWhere((_, grant) => !now.isBefore(grant.expiresAt));
+        final ticket = _generateSecureToken();
+        _downloadTickets[ticket] = (
+          fileName: fileName,
+          expiresAt: now.add(const Duration(seconds: 60)),
+        );
+        req.response.statusCode = HttpStatus.created;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({
+          'ok': true,
+          'url': '/api/turbodrop/download?ticket=$ticket',
+          'expiresInSeconds': 60,
+        }));
+      } catch (_) {
+        req.response.statusCode = HttpStatus.badRequest;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Invalid download ticket request'}));
+      }
+      await req.response.close();
+      return;
+    }
+
     if (path == '/api/turbodrop/auth' && req.method == 'GET') {
       req.response.headers.contentType = ContentType.json;
       req.response.write(jsonEncode({
@@ -1379,7 +1420,14 @@ class _IoTurboEngine implements TurboEnginePlatform {
     // 5. True Streaming Download (Range + Full Stream, ZERO full-file RAM buffering!)
     if (path == '/api/turbodrop/download' &&
         (req.method == 'GET' || req.method == 'HEAD')) {
-      final rawName = req.uri.queryParameters['name'] ?? '';
+      final ticket = (req.uri.queryParameters['ticket'] ?? '').trim();
+      final grant = ticket.isEmpty ? null : _downloadTickets.remove(ticket);
+      if (ticket.isNotEmpty &&
+          (grant == null || !DateTime.now().isBefore(grant.expiresAt))) {
+        await _sendUnauthorized(req);
+        return;
+      }
+      final rawName = grant?.fileName ?? (req.uri.queryParameters['name'] ?? '');
       final safeName = _sanitizeName(rawName);
       final queuedPath = _sharedSendFiles[safeName];
       if (safeName.isEmpty || queuedPath == null) {
@@ -2108,7 +2156,7 @@ async function sendFromIphone(fileList){
         if(failed)throw failed.reason||new Error('فشل جزء من النقل');
       }
 
-      const cr=await fetch('/api/turbodrop/commit-upload?token='+encodeURIComponent(TOKEN),{
+      const cr=await fetch('/api/turbodrop/commit-upload',{
         method:'POST',
         headers:{'Content-Type':'application/json','X-Turbo-Token':TOKEN},
         body:JSON.stringify({
@@ -2130,16 +2178,40 @@ async function sendFromIphone(fileList){
     :'✅ اكتمل نقل جميع الملفات مع التحقق من سلامتها.';
 }
 
+async function downloadSharedFile(name){
+  const grantResponse=await fetch('/api/turbodrop/download-ticket',{
+    method:'POST',
+    headers:{'Content-Type':'application/json','X-Turbo-Token':TOKEN},
+    body:JSON.stringify({name:name})
+  });
+  if(!grantResponse.ok)throw new Error('تعذر إنشاء رابط تنزيل آمن');
+  const grant=await grantResponse.json();
+  if(!grant.url)throw new Error('رابط التنزيل غير صالح');
+  const anchor=document.createElement('a');
+  anchor.href=grant.url;
+  anchor.download=name;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+}
 async function loadFiles(){
   const el = document.getElementById('fileList');
   try{
-    const r = await fetch('/api/turbodrop/files?token='+encodeURIComponent(TOKEN),{headers:{'X-Turbo-Token':TOKEN}});
+    const r = await fetch('/api/turbodrop/files',{headers:{'X-Turbo-Token':TOKEN}});
     const d = await r.json();
     if(!d.files || !d.files.length){
       el.innerHTML = '<p class="hint">لا توجد ملفات محددة للإرسال من الأندرويد حالياً — اختر ملفات من الأندرويد ثم اضغط تحديث.</p>';
       return;
     }
-    el.innerHTML = d.files.map(f=>'<div class="file-row"><div><div class="fname">'+escapeHtml(f.name)+'</div><div class="fmeta">'+fmt(f.sizeBytes)+'</div></div><a class="dl-btn" href="/api/turbodrop/download?token='+encodeURIComponent(TOKEN)+'&name='+encodeURIComponent(f.name)+'" download>حفظ ⬇️</a></div>').join('');
+    el.innerHTML = d.files.map(f=>'<div class="file-row"><div><div class="fname">'+escapeHtml(f.name)+'</div><div class="fmeta">'+fmt(f.sizeBytes)+'</div></div><button class="dl-btn" type="button" data-download-name="'+escapeHtml(f.name)+'">حفظ ⬇️</button></div>').join('');
+    el.querySelectorAll('[data-download-name]').forEach(button=>{
+      button.addEventListener('click',async()=>{
+        button.disabled=true;
+        try{await downloadSharedFile(button.getAttribute('data-download-name')||'');}
+        catch(_){button.textContent='فشل التنزيل';}
+        finally{button.disabled=false;}
+      });
+    });
   }catch(e){
     el.innerHTML = '<p class="hint">⚠️ تعذّر الاتصال — تأكد من اتصالك بنفس الهوتسبوت أو الواي فاي.</p>';
   }
