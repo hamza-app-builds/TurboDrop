@@ -25,6 +25,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
   final Random _secureRng = Random.secure();
   final Set<String> _pausedTransfers = {};
+  final Map<String, ResilientDownloadManager> _activeDownloadManagers = {};
 
   final _peerController = StreamController<PeerDevice>.broadcast();
   final _fileController = StreamController<IncomingWebFile>.broadcast();
@@ -89,10 +90,13 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
   @override
   void setTransferPaused(String transferId, bool paused) {
+    final manager = _activeDownloadManagers[transferId];
     if (paused) {
       _pausedTransfers.add(transferId);
+      manager?.pause(transferId);
     } else {
       _pausedTransfers.remove(transferId);
+      manager?.resume(transferId);
     }
   }
 
@@ -464,6 +468,10 @@ class _IoTurboEngine implements TurboEnginePlatform {
         linkBand: ready ? '5GHz Ready to Receive' : '5GHz Direct LAN',
         estimatedMbps: 1200,
         sessionToken: peerToken,
+        maxParallelStreams: max(
+          1,
+          min((json['maxParallelStreams'] as num?)?.toInt() ?? 8, 32),
+        ),
       );
     } catch (_) {
       return null;
@@ -538,10 +546,10 @@ class _IoTurboEngine implements TurboEnginePlatform {
     final stat = await file.stat();
     final totalBytes = stat.size;
     final chunkSize = min(speedProfile.chunkSizeKb * 1024, _maxChunkBytes);
-    final concurrency = min(speedProfile.maxStreams, 32);
+    final concurrency = min(speedProfile.maxStreams, min(peer.maxParallelStreams, 32));
     final totalChunks = max(1, (totalBytes / chunkSize).ceil());
     final identity = utf8.encode(
-      '${peer.ip}:${peer.port}|${peer.sessionToken}|$fileName|$totalBytes|${stat.modified.microsecondsSinceEpoch}',
+      '$senderName|${peer.name}|$fileName|$totalBytes|${stat.modified.microsecondsSinceEpoch}',
     );
     final transferDigest = await Sha256().hash(identity);
     final uploadId = 'tx_${transferDigest.bytes.take(16).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
@@ -822,7 +830,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       await targetDir.create(recursive: true);
     }
 
-    final concurrency = min(speedProfile.maxStreams, 32);
+    final concurrency = min(speedProfile.maxStreams, min(peer.maxParallelStreams, 32));
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 12)
       ..maxConnectionsPerHost = concurrency + 2;
@@ -907,17 +915,24 @@ class _IoTurboEngine implements TurboEnginePlatform {
           _incomingProgressController.add(progress);
         }
 
-        final snapshot = await manager.download(
-          id: transferId,
-          url: downloadUri.toString(),
-          destinationDir: targetDir.path,
-          fileName: safeName,
-          expectedShaOrCrc32: expectedCrc.isEmpty ? null : expectedCrc,
-          requestHeaders: {
-            if (peer.sessionToken.isNotEmpty) 'X-Turbo-Token': peer.sessionToken,
-          },
-          onProgress: emitSnapshot,
-        );
+        _activeDownloadManagers[transferId] = manager;
+        late final ResilientDownloadSnapshot snapshot;
+        try {
+          snapshot = await manager.download(
+            id: transferId,
+            url: downloadUri.toString(),
+            destinationDir: targetDir.path,
+            fileName: safeName,
+            expectedShaOrCrc32: expectedCrc.isEmpty ? null : expectedCrc,
+            requestHeaders: {
+              if (peer.sessionToken.isNotEmpty) 'X-Turbo-Token': peer.sessionToken,
+            },
+            onProgress: emitSnapshot,
+          );
+        } finally {
+          _activeDownloadManagers.remove(transferId);
+          _pausedTransfers.remove(transferId);
+        }
 
         if (snapshot.state != DownloadState.completed) {
           // Keep verified chunk files and manifest. A later retry resumes only
