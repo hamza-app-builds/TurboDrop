@@ -1600,10 +1600,10 @@ class AppController extends ChangeNotifier {
   Future<void> _loadTransferPreferences() async {
     try {
       final preferences = SharedPreferencesAsync();
-      final savedPriority = preferences.getString(
+      final savedPriority = await preferences.getString(
         _transferPriorityPreferenceKey,
       );
-      final savedLanes = preferences.getString(_laneSelectionPreferenceKey);
+      final savedLanes = await preferences.getString(_laneSelectionPreferenceKey);
 
       _transferPriority = TransferPriority.values.firstWhere(
         (value) => value.name == savedPriority,
