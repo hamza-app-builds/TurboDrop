@@ -21,7 +21,7 @@ class DocumentReaderScreen extends StatelessWidget {
       title: fileName,
       showZoom: true,
       showSearch: true,
-      showSummary: true,
+      showSummary: false,
       showOutline: true,
       showShare: true,
       showPrint: true,
@@ -47,6 +47,8 @@ const supportedDocumentExtensions = <String>{
   'csv',
   'txt',
   'md',
+  'tsv',
+  'log',
 };
 
 bool canOpenInBuiltInDocumentReader(String fileName) {
