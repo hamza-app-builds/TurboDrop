@@ -735,6 +735,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           'totalChunks': totalChunks,
           'totalBytes': totalBytes,
           'expectedCrc32': expectedFileCrc,
+          'parallelStreams': concurrency,
           'vaultToVault': vaultToVault,
         }),
       );
@@ -1297,7 +1298,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       return;
     }
 
-    // 6. Authenticated Chunked Upload Receiver with 8 MB hard chunk size cap!
+    // 6. Authenticated chunk receiver with a strict 4 MiB per-chunk cap.
     if (path == '/api/turbodrop/upload-chunk' && req.method == 'POST') {
       final uploadId = _sanitizeName(
         req.headers.value('x-turbo-upload-id') ??
@@ -1567,6 +1568,25 @@ class _IoTurboEngine implements TurboEnginePlatform {
         return;
       }
 
+      final fullCrc = crcState
+          .toRadixString(16)
+          .padLeft(8, '0')
+          .toUpperCase();
+      final expectedCrc = (decoded['expectedCrc32'] ?? '').toString().toUpperCase();
+      if (expectedCrc.isNotEmpty && expectedCrc != fullCrc) {
+        await partFile.delete();
+        req.response.statusCode = HttpStatus.conflict;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({
+          'ok': false,
+          'error': 'Full-file CRC32 mismatch; staged chunks are retained for retry',
+          'expectedCrc32': expectedCrc,
+          'actualCrc32': fullCrc,
+        }));
+        await req.response.close();
+        return;
+      }
+
       final archiveValid = await ArchiveIntegrityValidator.verifyFileIntegrity(
         partFile,
         expectedSize: totalLen,
@@ -1590,10 +1610,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
         await stageDir.delete(recursive: true);
       } catch (_) {}
 
-      final fullCrc = crcState
-          .toRadixString(16)
-          .padLeft(8, '0')
-          .toUpperCase();
       _receivedCount++;
 
       final watch = _incomingWatchByUpload.remove(uploadId);
@@ -1612,7 +1628,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           transferredBytes: totalLen,
           totalBytes: totalLen,
           speedMBps: avgSpeed,
-          activeStreams: 8,
+          activeStreams: min((decoded['parallelStreams'] as num?)?.toInt() ?? 24, 32),
           isOutgoing: false,
           completed: true,
         ),
