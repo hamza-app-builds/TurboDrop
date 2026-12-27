@@ -18,7 +18,7 @@ void main() {
 
     final result = await controller.handleScannedQrPayload(
       qr,
-      isSendMode: false,
+      isSendMode: true,
     );
 
     expect(result.success, isFalse);
