@@ -21,6 +21,8 @@ class ImagePreviewScreen extends StatelessWidget {
         ? Image.file(
             File(filePath!),
             fit: BoxFit.contain,
+            cacheWidth: 2400,
+            cacheHeight: 2400,
             errorBuilder: (_, _, _) => const Center(
               child: Text('تعذر عرض الصورة. جرّب فتحها بتطبيق خارجي.'),
             ),
@@ -28,6 +30,8 @@ class ImagePreviewScreen extends StatelessWidget {
         : Image.memory(
             bytes!,
             fit: BoxFit.contain,
+            cacheWidth: 2400,
+            cacheHeight: 2400,
             errorBuilder: (_, _, _) => const Center(
               child: Text('تعذر فك ترميز الصورة أو أن صيغتها غير مدعومة.'),
             ),
