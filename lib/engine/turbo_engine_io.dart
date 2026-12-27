@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:cryptography/cryptography.dart';
+
 import '../core/models.dart';
 import 'resilient_download_manager.dart';
 import 'turbo_engine.dart';
@@ -513,8 +515,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
     }
   }
 
-  /// Sends REAL bytes of a file in parallel authenticated lanes matching [speedProfile.maxStreams]
-  /// (8x Hyper-Turbo, 4x Standard, 1x Eco) with per-chunk IEEE CRC32 & real Pause/Resume!
+  /// Sends file bytes over up to 24 independent HTTP lanes. Upload IDs are stable
+  /// for an unchanged source/peer pair so interrupted transfers can resume.
   @override
   Future<RealSendResult> sendRealFileToPeer({
     required PeerDevice peer,
@@ -533,13 +535,19 @@ class _IoTurboEngine implements TurboEnginePlatform {
       );
     }
 
-    final totalBytes = await file.length();
-    final chunkSize = speedProfile.chunkSizeKb * 1024;
-    final concurrency = speedProfile.maxStreams;
-
+    final stat = await file.stat();
+    final totalBytes = stat.size;
+    final chunkSize = min(speedProfile.chunkSizeKb * 1024, _maxChunkBytes);
+    final concurrency = min(speedProfile.maxStreams, 32);
     final totalChunks = max(1, (totalBytes / chunkSize).ceil());
-    final uploadId =
-        'tx_${DateTime.now().millisecondsSinceEpoch}_${_secureRng.nextInt(9999)}';
+    final identity = utf8.encode(
+      '${peer.ip}:${peer.port}|${peer.sessionToken}|$fileName|$totalBytes|${stat.modified.microsecondsSinceEpoch}',
+    );
+    final transferDigest = await Sha256().hash(identity);
+    final uploadId = 'tx_${transferDigest.bytes.take(16).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
+    // Full-file checksum is streamed from disk (constant memory) and is checked
+    // again by the receiver before the final atomic rename.
+    final expectedFileCrc = await _streamFileCrc32(file);
     final sw = Stopwatch()..start();
     var sentBytes = 0;
 
@@ -562,6 +570,31 @@ class _IoTurboEngine implements TurboEnginePlatform {
       ..maxConnectionsPerHost = concurrency + 2;
 
     try {
+      // Ask the receiver which chunks are already durably stored. This makes a
+      // retry (including after an app restart on the sender) skip intact chunks.
+      final statusUri = Uri.parse(
+        'http://${peer.ip}:${peer.port}/api/turbodrop/upload-status'
+        '?uploadId=$uploadId&totalBytes=$totalBytes&totalChunks=$totalChunks&chunkSize=$chunkSize',
+      );
+      final statusReq = await client.getUrl(statusUri);
+      if (peer.sessionToken.isNotEmpty) {
+        statusReq.headers.set('X-Turbo-Token', peer.sessionToken);
+      }
+      final statusRes = await statusReq.close().timeout(const Duration(seconds: 12));
+      final statusBody = await utf8.decoder.bind(statusRes).join();
+      final receivedChecksums = <String, String>{};
+      if (statusRes.statusCode == HttpStatus.ok) {
+        final statusJson = jsonDecode(statusBody) as Map<String, dynamic>;
+        final rawChecksums = statusJson['chunks'];
+        if (rawChecksums is Map) {
+          for (final entry in rawChecksums.entries) {
+            receivedChecksums[entry.key.toString()] = entry.value.toString().toUpperCase();
+          }
+        }
+      } else if (statusRes.statusCode != HttpStatus.notFound) {
+        throw HttpException('Could not resume upload: HTTP ${statusRes.statusCode}');
+      }
+
       for (var baseIdx = 0; baseIdx < totalChunks; baseIdx += concurrency) {
         // Real Pause / Resume check between batches!
         await _waitWhilePaused(uploadId, () {
@@ -599,10 +632,15 @@ class _IoTurboEngine implements TurboEnginePlatform {
             }
 
             final crc = Crc32.hex(slice);
+            // Receiver already has this exact chunk; do not waste bandwidth.
+            if (receivedChecksums['$chunkIdx'] == crc) {
+              sentBytes += slice.length;
+              return;
+            }
             var uploaded = false;
             Object? lastErr;
 
-            for (var attempt = 1; attempt <= 5; attempt++) {
+            for (var attempt = 1; attempt <= 10; attempt++) {
               try {
                 final uri = Uri.parse(
                   'http://${peer.ip}:${peer.port}/api/turbodrop/upload-chunk'
@@ -616,6 +654,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
                 req.headers.set('X-Turbo-Chunk-Index', '$chunkIdx');
                 req.headers.set('X-Turbo-Total-Chunks', '$totalChunks');
                 req.headers.set('X-Turbo-Total-Bytes', '$totalBytes');
+                req.headers.set('X-Turbo-Parallel-Streams', '$concurrency');
                 req.headers.set(
                   'X-Turbo-File-Name',
                   Uri.encodeComponent(fileName),
@@ -640,7 +679,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
               } catch (e) {
                 lastErr = e;
               }
-              await Future<void>.delayed(Duration(milliseconds: 250 * attempt));
+              final backoffMs = min(8000, 250 * (1 << min(attempt - 1, 5)));
+              await Future<void>.delayed(Duration(milliseconds: backoffMs));
             }
 
             if (!uploaded) {
@@ -686,6 +726,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           'senderName': senderName,
           'totalChunks': totalChunks,
           'totalBytes': totalBytes,
+          'expectedCrc32': expectedFileCrc,
           'vaultToVault': vaultToVault,
         }),
       );
@@ -781,9 +822,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       await targetDir.create(recursive: true);
     }
 
-    final chunkSize = speedProfile.chunkSizeKb * 1024;
-    final concurrency = speedProfile.maxStreams;
-
+    final concurrency = min(speedProfile.maxStreams, 32);
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 12)
       ..maxConnectionsPerHost = concurrency + 2;
@@ -797,9 +836,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       if (peer.sessionToken.isNotEmpty) {
         listReq.headers.set('X-Turbo-Token', peer.sessionToken);
       }
-      final listRes = await listReq.close().timeout(
-        const Duration(seconds: 10),
-      );
+      final listRes = await listReq.close().timeout(const Duration(seconds: 10));
       if (listRes.statusCode != HttpStatus.ok) {
         await listRes.drain<void>();
         return 0;
@@ -810,202 +847,102 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
       final manifest = rawFiles
           .whereType<Map<dynamic, dynamic>>()
-          .map(
-            (entry) => SessionManifestFile(
-              fileName: _sanitizeName((entry['name'] ?? '').toString()),
-              sizeBytes: (entry['sizeBytes'] as num?)?.toInt() ?? 0,
-              category: 'Incoming',
-            ),
-          )
+          .map((entry) => SessionManifestFile(
+                fileName: _sanitizeName((entry['name'] ?? '').toString()),
+                sizeBytes: (entry['sizeBytes'] as num?)?.toInt() ?? 0,
+                category: 'Incoming',
+              ))
           .where((m) => m.fileName.isNotEmpty)
           .toList();
-      if (manifest.isNotEmpty) {
-        onManifestLoaded?.call(manifest);
-      }
+      if (manifest.isNotEmpty) onManifestLoaded?.call(manifest);
+
+      final manager = ResilientDownloadManager(
+        chunkSizeBytes: min(speedProfile.chunkSizeKb * 1024, _maxChunkBytes),
+        maxRetriesPerChunk: 10,
+        retryBaseDelay: const Duration(milliseconds: 350),
+        maxParallelChunks: concurrency,
+      );
 
       for (final entry in rawFiles.whereType<Map<dynamic, dynamic>>()) {
-        final rawName = (entry['name'] ?? '').toString();
-        final safeName = _sanitizeName(rawName);
+        final safeName = _sanitizeName((entry['name'] ?? '').toString());
         final totalBytes = (entry['sizeBytes'] as num?)?.toInt() ?? 0;
-        final etag = entry['etag']?.toString();
-        if (safeName.isEmpty) continue;
+        final etag = (entry['etag'] ?? '').toString();
+        final expectedCrc = (entry['crc32'] ?? '').toString();
+        if (safeName.isEmpty || totalBytes < 0 || totalBytes > _maxUploadBytes) {
+          continue;
+        }
 
-        final transferId =
-            'pull_${DateTime.now().millisecondsSinceEpoch}_${_secureRng.nextInt(9999)}';
-        // Unique staging path prevents two same-name transfers racing on one .tdpart file.
-        final partFile = File(
-          '${targetDir.path}${Platform.pathSeparator}.$safeName.$transferId.tdpart',
+        final identity = utf8.encode(
+          '${peer.ip}:${peer.port}|${safeName}|$totalBytes|$etag',
         );
-        final sw = Stopwatch()..start();
-        var downloaded = 0;
+        final digest = await Sha256().hash(identity);
+        final transferId =
+            'pull_${digest.bytes.take(16).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
+        final downloadUri = Uri.parse(
+          'http://${peer.ip}:${peer.port}/api/turbodrop/download'
+          '?name=${Uri.encodeQueryComponent(safeName)}',
+        );
 
-        void emitProgress({
-          required bool completed,
-          bool paused = false,
-          bool failed = false,
-          String? errorMessage,
-        }) {
-          final sec = max(sw.elapsedMilliseconds / 1000.0, 0.05);
-          final speed = (downloaded / (1024 * 1024)) / sec;
-          final p = RealTransferProgress(
+        void emitSnapshot(ResilientDownloadSnapshot snapshot) {
+          final isCompleted = snapshot.state == DownloadState.completed;
+          final isPaused = snapshot.state == DownloadState.paused;
+          final isFailed = snapshot.state == DownloadState.failed;
+          final progress = RealTransferProgress(
             transferId: transferId,
             fileName: safeName,
             peerName: peer.name,
-            transferredBytes: min(downloaded, totalBytes),
+            transferredBytes: min(snapshot.downloadedBytes, totalBytes),
             totalBytes: totalBytes,
-            speedMBps: (failed || paused) ? 0 : speed,
-            activeStreams: (completed || failed || paused) ? 0 : concurrency,
+            speedMBps: snapshot.speedMBps,
+            activeStreams: (isCompleted || isPaused || isFailed)
+                ? 0
+                : (snapshot.state == DownloadState.downloading ? concurrency : 0),
             isOutgoing: false,
-            completed: completed,
-            paused: paused,
-            failed: failed,
-            errorMessage: errorMessage,
+            completed: isCompleted,
+            paused: isPaused,
+            failed: isFailed,
+            errorMessage: snapshot.errorDetail,
           );
-          onProgress?.call(p);
-          _incomingProgressController.add(p);
+          onProgress?.call(progress);
+          _incomingProgressController.add(progress);
         }
 
-        emitProgress(completed: false);
+        final snapshot = await manager.download(
+          id: transferId,
+          url: downloadUri.toString(),
+          destinationDir: targetDir.path,
+          fileName: safeName,
+          expectedShaOrCrc32: expectedCrc.isEmpty ? null : expectedCrc,
+          requestHeaders: {
+            if (peer.sessionToken.isNotEmpty) 'X-Turbo-Token': peer.sessionToken,
+          },
+          onProgress: emitSnapshot,
+        );
 
-        try {
-          if (totalBytes == 0) {
-            await partFile.writeAsBytes(const [], flush: true);
-          } else {
-            final totalChunks = max(1, (totalBytes / chunkSize).ceil());
-            // Pre-allocate exact target file size for parallel random-access writes!
-            final preRaf = await partFile.open(mode: FileMode.write);
-            try {
-              await preRaf.truncate(totalBytes);
-            } finally {
-              await preRaf.close();
-            }
-
-            for (var base = 0; base < totalChunks; base += concurrency) {
-              await _waitWhilePaused(
-                transferId,
-                () => emitProgress(completed: false, paused: true),
-              );
-
-              final batchCount = min(concurrency, totalChunks - base);
-              final batchFutures = <Future<void>>[];
-
-              for (var k = 0; k < batchCount; k++) {
-                final chunkIdx = base + k;
-                final start = chunkIdx * chunkSize;
-                final end = min(start + chunkSize - 1, totalBytes - 1);
-
-                batchFutures.add(() async {
-                  List<int>? verifiedChunk;
-                  Object? lastErr;
-
-                  for (var attempt = 1; attempt <= 5; attempt++) {
-                    try {
-                      final dlUri = Uri.parse(
-                        'http://${peer.ip}:${peer.port}/api/turbodrop/download'
-                        '?name=${Uri.encodeQueryComponent(safeName)}',
-                      );
-                      final req = await client.getUrl(dlUri);
-                      if (peer.sessionToken.isNotEmpty) {
-                        req.headers.set('X-Turbo-Token', peer.sessionToken);
-                      }
-                      req.headers.set(
-                        HttpHeaders.rangeHeader,
-                        'bytes=$start-$end',
-                      );
-                      if (etag != null && etag.isNotEmpty) {
-                        req.headers.set('If-Range', etag);
-                      }
-                      final res = await req.close().timeout(
-                        const Duration(seconds: 25),
-                      );
-                      if (res.statusCode != HttpStatus.partialContent &&
-                          res.statusCode != HttpStatus.ok) {
-                        await res.drain<void>();
-                        lastErr = 'HTTP ${res.statusCode}';
-                      } else {
-                        final bytes = <int>[];
-                        await for (final part in res) {
-                          bytes.addAll(part);
-                        }
-                        final expectedCrc =
-                            (res.headers.value('x-chunk-crc32') ??
-                                    res.headers.value('x-file-crc32') ??
-                                    '')
-                                .toUpperCase();
-                        final actualCrc = Crc32.hex(bytes);
-                        if (expectedCrc.isNotEmpty &&
-                            expectedCrc != actualCrc) {
-                          lastErr = 'CRC32 mismatch at byte $start';
-                        } else {
-                          verifiedChunk = bytes;
-                          break;
-                        }
-                      }
-                    } catch (e) {
-                      lastErr = e;
-                    }
-                    await Future<void>.delayed(
-                      Duration(milliseconds: 220 * attempt),
-                    );
-                  }
-
-                  if (verifiedChunk == null) {
-                    throw HttpException(
-                      'Failed pulling chunk $chunkIdx: $lastErr',
-                    );
-                  }
-
-                  final writeRaf = await partFile.open(
-                    mode: FileMode.writeOnlyAppend,
-                  );
-                  try {
-                    await writeRaf.setPosition(start);
-                    await writeRaf.writeFrom(verifiedChunk);
-                  } finally {
-                    await writeRaf.close();
-                  }
-
-                  downloaded += verifiedChunk.length;
-                  emitProgress(completed: false);
-                }());
-              }
-              await Future.wait(batchFutures);
-            }
-          }
-
-          final safeFinalFile = await _availableDestinationFile(targetDir, safeName);
-          await partFile.rename(safeFinalFile.path);
-
-          final crcHex = await _streamFileCrc32(safeFinalFile);
-          final finalLen = await safeFinalFile.length();
-          _receivedCount++;
-          pulledCount++;
-
-          emitProgress(completed: true);
-          _fileController.add(
-            IncomingWebFile(
-              fileName: safeFinalFile.uri.pathSegments.last,
-              sizeBytes: finalLen,
-              savedPath: safeFinalFile.path,
-              checksumHex: crcHex,
-              senderName: peer.name,
-              vaultToVault: vaultToVault,
-            ),
-          );
-        } catch (e) {
-          if (await partFile.exists()) {
-            try {
-              await partFile.delete();
-            } catch (_) {}
-          }
-          emitProgress(
-            completed: false,
-            failed: true,
-            errorMessage: e.toString(),
-          );
-        } finally {
-          _pausedTransfers.remove(transferId);
+        if (snapshot.state != DownloadState.completed) {
+          // Keep verified chunk files and manifest. A later retry resumes only
+          // missing or damaged ranges; never delete a user's partial progress.
+          continue;
         }
+
+        final savedFile = File(snapshot.finalPath);
+        if (!await savedFile.exists()) continue;
+        final finalLen = await savedFile.length();
+        _receivedCount++;
+        pulledCount++;
+        final crcHex = snapshot.crc32Hex.isNotEmpty
+            ? snapshot.crc32Hex
+            : await _streamFileCrc32(savedFile);
+        _fileController.add(
+          IncomingWebFile(
+            fileName: savedFile.uri.pathSegments.last,
+            sizeBytes: finalLen,
+            savedPath: savedFile.path,
+            checksumHex: crcHex,
+            senderName: peer.name,
+            vaultToVault: vaultToVault,
+          ),
+        );
       }
       return pulledCount;
     } catch (_) {
@@ -1111,7 +1048,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           // Receive Radar open; when Receive screen is closed, QR token is required!
           if (_readyToReceive) 'pairingToken': _sessionToken,
           'queuedFilesCount': _sharedSendFiles.length,
-          'maxParallelStreams': 8,
+          'maxParallelStreams': 24,
           'iphoneBridgeReady': true,
         }),
       );
@@ -1205,6 +1142,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
             'name': entry.key,
             'sizeBytes': stat.size,
             'etag': '"td-${stat.size}-${stat.modified.millisecondsSinceEpoch}"',
+            'crc32': await _streamFileCrc32(f),
           });
         }
       }
@@ -1300,6 +1238,596 @@ class _IoTurboEngine implements TurboEnginePlatform {
       req.response.statusCode = HttpStatus.ok;
       req.response.headers.contentLength = totalLen;
       await req.response.addStream(file.openRead());
+      await req.response.close();
+      return;
+    }
+
+    // Resume handshake: return only chunk digests that are fully present on disk.
+    if (path == '/api/turbodrop/upload-status' && req.method == 'GET') {
+      final uploadId = req.uri.queryParameters['uploadId'] ?? '';
+      final totalBytes = int.tryParse(req.uri.queryParameters['totalBytes'] ?? '') ?? -1;
+      final totalChunks = int.tryParse(req.uri.queryParameters['totalChunks'] ?? '') ?? 0;
+      final chunkSize = int.tryParse(req.uri.queryParameters['chunkSize'] ?? '') ?? 0;
+      if (!RegExp(r'^tx_[a-f0-9]{32}    if (path == '/api/turbodrop/upload-chunk' && req.method == 'POST') {
+      final uploadId = _sanitizeName(
+        req.headers.value('x-turbo-upload-id') ??
+            req.uri.queryParameters['uploadId'] ??
+            '',
+      );
+      final totalChunksHeader = int.tryParse(
+        req.headers.value('x-turbo-total-chunks') ?? '',
+      ) ?? 0;
+      if (uploadId.isEmpty || uploadId.length > 96 ||
+          !RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(uploadId) ||
+          totalChunksHeader < 1 || totalChunksHeader > _maxUploadChunks) {
+        req.response.statusCode = HttpStatus.badRequest;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Invalid upload metadata'}));
+        await req.response.close();
+        return;
+      }
+      final chunkIdx =
+          int.tryParse(
+            req.headers.value('x-turbo-chunk-index') ??
+                req.uri.queryParameters['chunk'] ??
+                '0',
+          ) ??
+          0;
+      final totalBytes =
+          int.tryParse(req.headers.value('x-turbo-total-bytes') ?? '0') ?? 0;
+      if (totalBytes < 0 || totalBytes > _maxUploadBytes ||
+          chunkIdx < 0 || chunkIdx >= totalChunksHeader) {
+        req.response.statusCode = HttpStatus.requestEntityTooLarge;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Upload size or chunk index is outside the allowed limit'}));
+        await req.response.close();
+        return;
+      }
+      final now = DateTime.now();
+      final expiredUploads = _incomingUploadTouchedAt.entries
+          .where((entry) => now.difference(entry.value) > const Duration(minutes: 15))
+          .map((entry) => entry.key)
+          .toList();
+      for (final expiredId in expiredUploads) {
+        _activeIncomingUploads.remove(expiredId);
+        _incomingUploadTouchedAt.remove(expiredId);
+        _incomingBytesByUpload.remove(expiredId);
+        _incomingWatchByUpload.remove(expiredId);
+        _incomingChunkLengths.remove(expiredId);
+        final expiredDir = Directory(
+          '${_storageDir().path}${Platform.pathSeparator}.td_stage_$expiredId',
+        );
+        if (await expiredDir.exists()) {
+          try { await expiredDir.delete(recursive: true); } catch (_) {}
+        }
+      }
+      if (req.contentLength > _maxChunkBytes) {
+        req.response.statusCode = HttpStatus.requestEntityTooLarge;
+        await req.response.close();
+        return;
+      }
+      if (!_activeIncomingUploads.contains(uploadId) &&
+          _activeIncomingUploads.length >= _maxConcurrentUploads) {
+        req.response.statusCode = HttpStatus.tooManyRequests;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Too many active uploads'}));
+        await req.response.close();
+        return;
+      }
+      _activeIncomingUploads.add(uploadId);
+      _incomingUploadTouchedAt[uploadId] = now;
+      final fileNameHeader = req.headers.value('x-turbo-file-name');
+      final fileName = _sanitizeName(
+        fileNameHeader != null
+            ? Uri.decodeComponent(fileNameHeader)
+            : 'Incoming_File',
+      );
+      if (fileName.isEmpty || fileName.length > 240) {
+        req.response.statusCode = HttpStatus.badRequest;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Invalid filename'}));
+        await req.response.close();
+        return;
+      }
+      final senderHeader = req.headers.value('x-turbo-sender-name');
+      final senderName = senderHeader != null
+          ? Uri.decodeComponent(senderHeader)
+          : 'Nearby Device';
+      final expectedCrc =
+          (req.headers.value('x-chunk-crc32') ??
+                  req.uri.queryParameters['crc32'] ??
+                  '')
+              .toUpperCase();
+
+      final chunks = BytesBuilder(copy: false);
+      var byteCount = 0;
+      var exceeded = false;
+      await for (final data in req) {
+        byteCount += data.length;
+        if (byteCount > _maxChunkBytes) {
+          exceeded = true;
+          break;
+        }
+        chunks.add(data);
+      }
+
+      if (exceeded) {
+        req.response.statusCode = HttpStatus.requestEntityTooLarge;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(
+          jsonEncode({'ok': false, 'error': 'Chunk exceeds 4 MB safety limit'}),
+        );
+        await req.response.close();
+        return;
+      }
+
+      final bytes = chunks.takeBytes();
+      final actualCrc = Crc32.hex(bytes);
+      if (expectedCrc.isNotEmpty && expectedCrc != actualCrc) {
+        req.response.statusCode = HttpStatus.conflict;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(
+          jsonEncode({
+            'ok': false,
+            'error': 'CRC32 mismatch on chunk $chunkIdx',
+          }),
+        );
+        await req.response.close();
+        return;
+      }
+
+      final dir = _storageDir();
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      final stageDir = Directory(
+        '${dir.path}${Platform.pathSeparator}.td_stage_$uploadId',
+      );
+      if (!await stageDir.exists() ||
+          !_activeIncomingUploads.contains(uploadId)) {
+        await stageDir.create(recursive: true);
+      }
+      final chunkFile = File(
+        '${stageDir.path}${Platform.pathSeparator}chunk_${chunkIdx.toString().padLeft(6, '0')}.part',
+      );
+      final previousLength = await chunkFile.exists()
+          ? await chunkFile.length()
+          : 0;
+      final chunkLengths = _incomingChunkLengths.putIfAbsent(uploadId, () => {});
+      final knownPreviousLength = chunkLengths[chunkIdx] ?? previousLength;
+      final receivedNow = (_incomingBytesByUpload[uploadId] ?? 0) -
+          knownPreviousLength + bytes.length;
+      if (receivedNow > _maxUploadBytes ||
+          (totalBytes > 0 && receivedNow > totalBytes)) {
+        req.response.statusCode = HttpStatus.requestEntityTooLarge;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Upload exceeds declared size limit'}));
+        await req.response.close();
+        return;
+      }
+      await chunkFile.writeAsBytes(bytes, flush: true);
+      chunkLengths[chunkIdx] = bytes.length;
+      _incomingUploadTouchedAt[uploadId] = DateTime.now();
+      _incomingBytesByUpload[uploadId] = receivedNow;
+      final watch = _incomingWatchByUpload.putIfAbsent(
+        uploadId,
+        () => Stopwatch()..start(),
+      );
+      final sec = max(watch.elapsedMilliseconds / 1000.0, 0.05);
+      final speed = (receivedNow / (1024 * 1024)) / sec;
+
+      _incomingProgressController.add(
+        RealTransferProgress(
+          transferId: uploadId,
+          fileName: _sanitizeName(fileName),
+          peerName: senderName,
+          transferredBytes: totalBytes > 0
+              ? min(receivedNow, totalBytes)
+              : receivedNow,
+          totalBytes: totalBytes > 0 ? totalBytes : receivedNow,
+          speedMBps: speed,
+          activeStreams: min(int.tryParse(req.headers.value('x-turbo-parallel-streams') ?? '') ?? 24, 32),
+          isOutgoing: false,
+          completed: false,
+        ),
+      );
+
+      req.response.statusCode = HttpStatus.ok;
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(
+        jsonEncode({'ok': true, 'chunk': chunkIdx, 'crc32': actualCrc}),
+      );
+      await req.response.close();
+      return;
+    }
+
+    // 7. Streaming Atomic Commit (assembles chunks via stream -> zero OOM!)
+    if (path == '/api/turbodrop/commit-upload' && req.method == 'POST') {
+      final body = await utf8.decoder.bind(req).join();
+      final decoded = jsonDecode(body) as Map<String, dynamic>;
+      final uploadId = _sanitizeName((decoded['uploadId'] ?? '').toString());
+      final fileName = _sanitizeName((decoded['fileName'] ?? '').toString());
+      if (uploadId.isEmpty || uploadId.length > 96 ||
+          !RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(uploadId) ||
+          fileName.isEmpty || fileName.length > 240) {
+        req.response.statusCode = HttpStatus.badRequest;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Invalid upload ID or filename'}));
+        await req.response.close();
+        return;
+      }
+      final senderName = (decoded['senderName'] ?? 'Nearby Device').toString();
+      final vaultToVault = decoded['vaultToVault'] == true;
+      final totalChunks = (decoded['totalChunks'] as num?)?.toInt() ?? 0;
+      final expectedTotalBytes = (decoded['totalBytes'] as num?)?.toInt();
+      if (totalChunks < 1 || totalChunks > _maxUploadChunks ||
+          (expectedTotalBytes != null &&
+              (expectedTotalBytes < 0 || expectedTotalBytes > _maxUploadBytes))) {
+        req.response.statusCode = HttpStatus.badRequest;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Invalid commit size metadata'}));
+        await req.response.close();
+        return;
+      }
+
+      final dir = _storageDir();
+      final stageDir = Directory(
+        '${dir.path}${Platform.pathSeparator}.td_stage_$uploadId',
+      );
+      if (!await stageDir.exists()) {
+        req.response.statusCode = HttpStatus.badRequest;
+        req.response.write(
+          jsonEncode({'ok': false, 'error': 'Missing staged chunks'}),
+        );
+        await req.response.close();
+        return;
+      }
+
+      final partFile = File(
+        '${dir.path}${Platform.pathSeparator}.$uploadId.tdpart',
+      );
+      final sink = partFile.openWrite(mode: FileMode.write);
+      var totalLen = 0;
+      var crcState = 0;
+      try {
+        for (var i = 0; i < totalChunks; i++) {
+          final cf = File(
+            '${stageDir.path}${Platform.pathSeparator}chunk_${i.toString().padLeft(6, '0')}.part',
+          );
+          if (!await cf.exists()) {
+            await sink.close();
+            await partFile.delete();
+            req.response.statusCode = HttpStatus.conflict;
+            req.response.write(
+              jsonEncode({'ok': false, 'error': 'Missing chunk $i'}),
+            );
+            await req.response.close();
+            return;
+          }
+          await for (final buf in cf.openRead()) {
+            crcState = Crc32.compute(buf, crcState);
+            totalLen += buf.length;
+            sink.add(buf);
+          }
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
+
+      if (totalLen > _maxUploadBytes ||
+          (expectedTotalBytes != null && totalLen != expectedTotalBytes)) {
+        await partFile.delete();
+        req.response.statusCode = HttpStatus.requestEntityTooLarge;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Upload exceeds 10 GiB limit'}));
+        await req.response.close();
+        return;
+      }
+
+      final fullCrc = crcState
+          .toRadixString(16)
+          .padLeft(8, '0')
+          .toUpperCase();
+      final expectedCrc = (decoded['expectedCrc32'] ?? '').toString().toUpperCase();
+      if (expectedCrc.isNotEmpty && expectedCrc != fullCrc) {
+        await partFile.delete();
+        req.response.statusCode = HttpStatus.conflict;
+        req.response.write(jsonEncode({
+          'ok': false,
+          'error': 'Full-file CRC32 mismatch; staged chunks are retained for retry',
+          'expectedCrc32': expectedCrc,
+          'actualCrc32': fullCrc,
+        }));
+        await req.response.close();
+        return;
+      }
+
+      final archiveValid = await ArchiveIntegrityValidator.verifyFileIntegrity(
+        partFile,
+        expectedSize: totalLen,
+      );
+      if (!archiveValid) {
+        await partFile.delete();
+        req.response.statusCode = HttpStatus.unprocessableEntity;
+        req.response.write(
+          jsonEncode({
+            'ok': false,
+            'error': 'Archive ZIP/APK structural integrity check failed',
+          }),
+        );
+        await req.response.close();
+        return;
+      }
+
+      final finalFile = await _availableDestinationFile(dir, fileName);
+      await partFile.rename(finalFile.path);
+      try {
+        await stageDir.delete(recursive: true);
+      } catch (_) {}
+
+      _receivedCount++;
+
+      final watch = _incomingWatchByUpload.remove(uploadId);
+      _incomingBytesByUpload.remove(uploadId);
+      _incomingChunkLengths.remove(uploadId);
+      _activeIncomingUploads.remove(uploadId);
+      _incomingUploadTouchedAt.remove(uploadId);
+      final sec = max((watch?.elapsedMilliseconds ?? 100) / 1000.0, 0.05);
+      final avgSpeed = (totalLen / (1024 * 1024)) / sec;
+
+      _incomingProgressController.add(
+        RealTransferProgress(
+          transferId: uploadId,
+          fileName: fileName,
+          peerName: senderName,
+          transferredBytes: totalLen,
+          totalBytes: totalLen,
+          speedMBps: avgSpeed,
+          activeStreams: 8,
+          isOutgoing: false,
+          completed: true,
+        ),
+      );
+
+      _fileController.add(
+        IncomingWebFile(
+          fileName: finalFile.uri.pathSegments.last,
+          sizeBytes: totalLen,
+          savedPath: finalFile.path,
+          checksumHex: fullCrc,
+          senderName: senderName,
+          vaultToVault: vaultToVault,
+        ),
+      );
+
+      req.response.statusCode = HttpStatus.ok;
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(
+        jsonEncode({
+          'ok': true,
+          'savedPath': finalFile.path,
+          'fileName': finalFile.uri.pathSegments.last,
+          'sizeBytes': totalLen,
+          'crc32': fullCrc,
+        }),
+      );
+      await req.response.close();
+      return;
+    }
+
+    req.response.statusCode = HttpStatus.notFound;
+    await req.response.close();
+  }
+
+  /// Apple-style Mobile-First Bidirectional iPhone Safari & Web Bridge Portal:
+  /// - Works directly inside iPhone Safari (ZERO App Store install, 0 MB 4G data!)
+  /// - Authenticated by per-session cryptographic token (`TOKEN`)
+  /// - Supports sending multiple iPhone Photos, 4K Videos, Audio & Files -> Android
+  ///   (triggers Android's SHAREit-style Live Transfer Screen via `/session-start`!)
+  /// - Supports downloading Android's shared files directly to iPhone Photos/Files!
+  String _buildIphoneAndWebDropPortalHtml(String deviceName, String token) {
+    final safeName = htmlEscape.convert(deviceName);
+    final safeToken = htmlEscape.convert(token);
+    return '''<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
+<title>TurboDrop 🍎 iPhone ↔ Android</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;background:#070B16;color:#F8FAFC;margin:0;padding:18px 14px 40px}
+  .wrap{max-width:560px;margin:0 auto}
+  .hero{background:linear-gradient(135deg,#0EA5E9 0%,#6366F1 55%,#A855F7 100%);border-radius:24px;padding:20px;margin-bottom:16px;box-shadow:0 12px 32px rgba(14,165,233,.28)}
+  .hero h1{margin:0 0 6px;font-size:21px;font-weight:900}
+  .hero p{margin:0;font-size:13px;opacity:.92;line-height:1.5}
+  .badge{display:inline-block;background:rgba(255,255,255,.2);padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;margin-top:10px}
+  .card{background:#11182C;border:1px solid #223055;border-radius:22px;padding:18px;margin-bottom:14px}
+  .card h2{margin:0 0 8px;font-size:16px;font-weight:800;color:#38BDF8}
+  .hint{margin:0 0 12px;font-size:12px;color:#94A3B8;line-height:1.5}
+  .pick-btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;padding:16px;border-radius:16px;border:none;background:linear-gradient(135deg,#00F0FF,#3B82F6);color:#040814;font-size:15px;font-weight:900;cursor:pointer}
+  .sub-btn{width:100%;margin-top:10px;padding:12px;border-radius:14px;border:1px solid #38BDF8;background:rgba(56,189,248,.12);color:#38BDF8;font-size:13px;font-weight:800;cursor:pointer}
+  input[type=file]{display:none}
+  .bar-bg{height:10px;background:#070B16;border-radius:99px;overflow:hidden;margin:12px 0 6px}
+  .bar{height:100%;width:0;background:linear-gradient(90deg,#00F0FF,#22C55E);transition:width .15s}
+  .status{font-size:12.5px;font-weight:700;color:#38BDF8;min-height:18px}
+  .file-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px;background:#0B1222;border:1px solid #1E293B;border-radius:14px;margin-top:8px}
+  .fname{font-size:13px;font-weight:800;word-break:break-all}
+  .fmeta{font-size:11px;color:#94A3B8;margin-top:2px}
+  .dl-btn{background:#22C55E;color:#04110A;border:none;border-radius:12px;padding:9px 14px;font-weight:900;font-size:12px;text-decoration:none;white-space:nowrap}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <h1>⚡ TurboDrop • بوابة الآيفون 🍎</h1>
+    <p>متصل محلياً بجهاز: <b>$safeName</b><br>نقل فائق السرعة بين iPhone و Android بدون إنترنت وبدون استهلاك باقة.</p>
+    <span class="badge">🔒 جلسة مؤمّنة برمز مصادقة خاص • 0 MB Data</span>
+  </div>
+
+  <div class="card">
+    <h2>📤 إرسال من الآيفون إلى الأندرويد</h2>
+    <p class="hint">اختر صوراً، فيديوهات 4K، أو ملفات من مكتبة الصور أو تطبيق «الملفات» — ستظهر فوراً على شاشة النقل في الأندرويد!</p>
+    <input type="file" id="iphonePicker" multiple accept="*/*" onchange="sendFromIphone(this.files)"/>
+    <button class="pick-btn" onclick="document.getElementById('iphonePicker').click()">📷 اختر صور أو فيديوهات أو ملفات للإرسال</button>
+    <div class="bar-bg"><div id="upBar" class="bar"></div></div>
+    <div id="upStatus" class="status">جاهز لاستقبال ملفاتك من الآيفون...</div>
+    <div id="upQueue"></div>
+  </div>
+
+  <div class="card">
+    <h2>📥 استقبال ملفات من الأندرويد</h2>
+    <p class="hint">أي ملفات حدّدها جهاز الأندرويد تظهر هنا تلقائياً — اضغط «حفظ» لتنزيلها مباشرة على الآيفون.</p>
+    <div id="fileList">جاري تحميل القائمة...</div>
+    <button class="sub-btn" onclick="loadFiles()">🔄 تحديث قائمة ملفات الأندرويد</button>
+  </div>
+</div>
+
+<script>
+const TOKEN = '$safeToken';
+const CHUNK_SIZE = 512 * 1024;
+const CRC_TABLE = (()=>{const t=new Uint32Array(256);for(let i=0;i<256;i++){let c=i;for(let k=0;k<8;k++)c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);t[i]=c>>>0;}return t;})();
+function crc32Hex(u8){let c=0xFFFFFFFF;for(let i=0;i<u8.length;i++)c=CRC_TABLE[(c^u8[i])&0xFF]^(c>>>8);return((c^0xFFFFFFFF)>>>0).toString(16).padStart(8,'0').toUpperCase();}
+function fmt(b){if(b<1024)return b+' B';if(b<1048576)return (b/1024).toFixed(1)+' KB';return (b/1048576).toFixed(2)+' MB';}
+function escapeHtml(v){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+
+async function sendFromIphone(fileList){
+  const files = Array.from(fileList || []);
+  if(!files.length) return;
+  const sessionId = 'ios_' + Date.now();
+  const totalBatchBytes = files.reduce((s,f)=>s+f.size, 0);
+  let sentBatchBytes = 0;
+  let anyFileFailed = false;
+
+  // Notify Android to immediately open SHAREit-style Live Transfer Screen!
+  try{
+    await fetch('/api/turbodrop/session-start?token='+encodeURIComponent(TOKEN),{
+      method:'POST',
+      headers:{'Content-Type':'application/json','X-Turbo-Token':TOKEN},
+      body:JSON.stringify({
+        sessionId,
+        senderName:'🍎 iPhone Safari',
+        files:files.map(f=>({name:f.name,sizeBytes:f.size,category:'iPhone'}))
+      })
+    });
+  }catch(_){}
+
+  const qEl = document.getElementById('upQueue');
+  qEl.innerHTML = files.map((f,idx)=>'<div class="file-row"><div><div class="fname">'+escapeHtml(f.name)+'</div><div class="fmeta" id="st_'+idx+'">⏳ '+fmt(f.size)+'</div></div></div>').join('');
+
+  for(let fi=0; fi<files.length; fi++){
+    const file = files[fi];
+    const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+    const uploadId = sessionId + '_' + fi;
+    document.getElementById('st_'+fi).textContent = '⚡ جاري الإرسال...';
+
+    for(let ci=0; ci<totalChunks; ci++){
+      const slice = new Uint8Array(await file.slice(ci*CHUNK_SIZE, Math.min(file.size,(ci+1)*CHUNK_SIZE)).arrayBuffer());
+      const crc = crc32Hex(slice);
+      let ok = false;
+      for(let attempt=1; attempt<=4; attempt++){
+        try{
+          const r = await fetch('/api/turbodrop/upload-chunk?token='+encodeURIComponent(TOKEN)+'&uploadId='+uploadId+'&chunk='+ci+'&crc32='+crc,{
+            method:'POST',
+            headers:{
+              'X-Turbo-Token':TOKEN,
+              'X-Turbo-Upload-Id':uploadId,
+              'X-Turbo-Chunk-Index':String(ci),
+              'X-Turbo-Total-Chunks':String(totalChunks),
+              'X-Turbo-Total-Bytes':String(file.size),
+              'X-Turbo-File-Name':encodeURIComponent(file.name),
+              'X-Turbo-Sender-Name':encodeURIComponent('🍎 iPhone'),
+              'X-Chunk-CRC32':crc
+            },
+            body:slice
+          });
+          if(r.ok){ ok=true; break; }
+        }catch(_){}
+        await new Promise(res=>setTimeout(res, 250*attempt));
+      }
+      if(!ok){
+        document.getElementById('st_'+fi).textContent = '❌ تعذّر الإرسال — تأكد من بقاء شاشة Safari مفتوحة';
+        anyFileFailed = true;
+        continue;
+      }
+      sentBatchBytes += slice.length;
+      const pct = totalBatchBytes > 0 ? Math.min(100, Math.round((sentBatchBytes/totalBatchBytes)*100)) : 100;
+      document.getElementById('upBar').style.width = pct + '%';
+      document.getElementById('upStatus').textContent = '⚡ جاري الإرسال ('+(fi+1)+'/'+files.length+'): ' + pct + '%';
+    }
+
+    const cr = await fetch('/api/turbodrop/commit-upload?token='+encodeURIComponent(TOKEN),{
+      method:'POST',
+      headers:{'Content-Type':'application/json','X-Turbo-Token':TOKEN},
+      body:JSON.stringify({uploadId,fileName:file.name,senderName:'🍎 iPhone',totalChunks,totalBytes:file.size})
+    });
+    const cj = await cr.json();
+    if(cj.ok){
+      document.getElementById('st_'+fi).textContent = '✅ تم الإرسال ('+fmt(file.size)+')';
+    }else{
+      anyFileFailed = true;
+      document.getElementById('st_'+fi).textContent = '❌ '+escapeHtml(cj.error || 'فشل اعتماد الملف');
+    }
+  }
+  document.getElementById('upStatus').textContent = anyFileFailed
+    ? '⚠️ انتهت المحاولة مع وجود ملفات لم تكتمل. راجع حالة كل ملف.'
+    : '✅ اكتمل إرسال جميع الملفات ('+files.length+') بنجاح.';
+}
+
+async function loadFiles(){
+  const el = document.getElementById('fileList');
+  try{
+    const r = await fetch('/api/turbodrop/files?token='+encodeURIComponent(TOKEN),{headers:{'X-Turbo-Token':TOKEN}});
+    const d = await r.json();
+    if(!d.files || !d.files.length){
+      el.innerHTML = '<p class="hint">لا توجد ملفات محددة للإرسال من الأندرويد حالياً — اختر ملفات من الأندرويد ثم اضغط تحديث.</p>';
+      return;
+    }
+    el.innerHTML = d.files.map(f=>'<div class="file-row"><div><div class="fname">'+escapeHtml(f.name)+'</div><div class="fmeta">'+fmt(f.sizeBytes)+'</div></div><a class="dl-btn" href="/api/turbodrop/download?token='+encodeURIComponent(TOKEN)+'&name='+encodeURIComponent(f.name)+'" download>حفظ ⬇️</a></div>').join('');
+  }catch(e){
+    el.innerHTML = '<p class="hint">⚠️ تعذّر الاتصال — تأكد من اتصالك بنفس الهوتسبوت أو الواي فاي.</p>';
+  }
+}
+loadFiles();
+setInterval(loadFiles, 5000);
+</script>
+</body>
+</html>''';
+  }
+
+  @override
+  Future<void> dispose() async {
+    _beaconTimer?.cancel();
+    await _server?.close(force: true);
+    _udpSocket?.close();
+    await _peerController.close();
+    await _fileController.close();
+    await _incomingProgressController.close();
+    await _sessionController.close();
+  }
+}
+).hasMatch(uploadId) ||
+          totalBytes < 0 || totalBytes > _maxUploadBytes ||
+          totalChunks < 1 || totalChunks > _maxUploadChunks ||
+          chunkSize < 1 || chunkSize > _maxChunkBytes ||
+          totalChunks != max(1, (totalBytes / chunkSize).ceil())) {
+        req.response.statusCode = HttpStatus.badRequest;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Invalid resume metadata'}));
+        await req.response.close();
+        return;
+      }
+      final stageDir = Directory(
+        '${_storageDir().path}${Platform.pathSeparator}.td_stage_$uploadId',
+      );
+      final checksums = <String, String>{};
+      if (await stageDir.exists()) {
+        for (var i = 0; i < totalChunks; i++) {
+          final chunkFile = File(
+            '${stageDir.path}${Platform.pathSeparator}chunk_${i.toString().padLeft(6, '0')}.part',
+          );
+          if (!await chunkFile.exists()) continue;
+          final expectedLength = totalBytes == 0
+              ? 0
+              : min(chunkSize, totalBytes - i * chunkSize);
+          if (await chunkFile.length() != expectedLength) continue;
+          checksums['$i'] = await _streamFileCrc32(chunkFile);
+        }
+      }
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode({'ok': true, 'chunks': checksums}));
       await req.response.close();
       return;
     }
@@ -1478,7 +2006,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
               : receivedNow,
           totalBytes: totalBytes > 0 ? totalBytes : receivedNow,
           speedMBps: speed,
-          activeStreams: 8,
+          activeStreams: min(int.tryParse(req.headers.value('x-turbo-parallel-streams') ?? '') ?? 24, 32),
           isOutgoing: false,
           completed: false,
         ),
