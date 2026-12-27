@@ -44,6 +44,16 @@ abstract class TurboEnginePlatform {
     void Function(RealTransferProgress progress)? onProgress,
   });
 
+  /// Pulls all queued files staged on a Sender peer (used when the Receiver
+  /// scans the Sender's QR code for bi-directional pairing!).
+  Future<int> pullQueuedFilesFromPeer({
+    required PeerDevice peer,
+    required String destinationFolder,
+    required SpeedProfile speedProfile,
+    bool vaultToVault = false,
+    void Function(RealTransferProgress progress)? onProgress,
+  });
+
   Future<void> dispose();
 }
 
@@ -117,6 +127,15 @@ class _StubEngine implements TurboEnginePlatform {
       errorMessage: 'Native socket I/O unavailable on this platform',
     );
   }
+
+  @override
+  Future<int> pullQueuedFilesFromPeer({
+    required PeerDevice peer,
+    required String destinationFolder,
+    required SpeedProfile speedProfile,
+    bool vaultToVault = false,
+    void Function(RealTransferProgress progress)? onProgress,
+  }) async => 0;
 
   @override
   Future<void> dispose() async {

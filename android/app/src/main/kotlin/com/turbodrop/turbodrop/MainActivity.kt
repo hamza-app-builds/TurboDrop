@@ -2,15 +2,27 @@ package com.turbodrop.turbodrop
 
 import android.Manifest
 import android.app.Activity
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.location.LocationManager
 import android.media.MediaScannerConnection
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.net.wifi.WifiManager
+import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.Settings
@@ -20,10 +32,17 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.integration.android.IntentIntegrator
+import com.google.zxing.qrcode.QRCodeWriter
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterFragmentActivity() {
@@ -32,13 +51,25 @@ class MainActivity : FlutterFragmentActivity() {
         private const val REQ_PICK_FOLDER = 9401
         private const val REQ_STORAGE_PERMS = 9402
         private const val REQ_PICK_FILES = 9403
+        private const val REQ_TRANSFER_PERMS = 9404
+        private const val REQ_ENABLE_BT = 9405
     }
 
     private var pendingFolderResult: MethodChannel.Result? = null
     private var pendingPermResult: MethodChannel.Result? = null
     private var pendingFilesResult: MethodChannel.Result? = null
+    private var pendingTransferPermResult: MethodChannel.Result? = null
+    private var pendingBtResult: MethodChannel.Result? = null
+    private var pendingQrResult: MethodChannel.Result? = null
+
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
+    private var hotspotSsid: String = ""
+    private var hotspotPass: String = ""
+    private var activeHotspotCallback: ConnectivityManager.NetworkCallback? = null
+
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private fun acquireMulticastLock() {
         try {
@@ -54,7 +85,22 @@ class MainActivity : FlutterFragmentActivity() {
         } catch (_: Throwable) {}
     }
 
+    private fun releaseHotspot() {
+        try {
+            hotspotReservation?.close()
+        } catch (_: Throwable) {}
+        hotspotReservation = null
+        hotspotSsid = ""
+        hotspotPass = ""
+    }
+
     override fun onDestroy() {
+        releaseHotspot()
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            activeHotspotCallback?.let { cm?.unregisterNetworkCallback(it) }
+            cm?.bindProcessToNetwork(null)
+        } catch (_: Throwable) {}
         try {
             if (multicastLock?.isHeld == true) multicastLock?.release()
         } catch (_: Throwable) {}
@@ -99,6 +145,141 @@ class MainActivity : FlutterFragmentActivity() {
                         )
                     }
 
+                    // ===================== AUTO-READINESS & HARDWARE ACTIVATION =====================
+                    "getHardwareReadiness" -> {
+                        result.success(readHardwareReadiness())
+                    }
+
+                    "requestTransferPermissions" -> {
+                        val needed = mutableListOf<String>()
+                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                            needed.add(Manifest.permission.CAMERA)
+                        }
+                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                            needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            needed.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                                needed.add(Manifest.permission.BLUETOOTH_CONNECT)
+                            }
+                            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
+                                needed.add(Manifest.permission.BLUETOOTH_SCAN)
+                            }
+                        }
+                        if (needed.isEmpty()) {
+                            result.success(true)
+                        } else {
+                            pendingTransferPermResult = result
+                            ActivityCompat.requestPermissions(this, needed.toTypedArray(), REQ_TRANSFER_PERMS)
+                        }
+                    }
+
+                    "enableWifi" -> {
+                        try {
+                            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                            if (wifi?.isWifiEnabled == true) {
+                                result.success(true)
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                startActivity(Intent(Settings.Panel.ACTION_WIFI))
+                                result.success(true)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                wifi?.isWifiEnabled = true
+                                result.success(true)
+                            }
+                        } catch (_: Throwable) {
+                            try {
+                                startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                            } catch (_: Throwable) {}
+                            result.success(false)
+                        }
+                    }
+
+                    "enableBluetooth" -> {
+                        try {
+                            val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                            val adapter = bm?.adapter
+                            if (adapter == null) {
+                                result.success(false)
+                            } else if (adapter.isEnabled) {
+                                result.success(true)
+                            } else {
+                                pendingBtResult = result
+                                @Suppress("DEPRECATION")
+                                startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), REQ_ENABLE_BT)
+                            }
+                        } catch (_: Throwable) {
+                            try {
+                                startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                            } catch (_: Throwable) {}
+                            result.success(false)
+                        }
+                    }
+
+                    "enableLocation" -> {
+                        try {
+                            if (isLocationServiceEnabled()) {
+                                result.success(true)
+                            } else {
+                                startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                                result.success(false)
+                            }
+                        } catch (_: Throwable) {
+                            result.success(false)
+                        }
+                    }
+
+                    "startLocalHotspot" -> {
+                        startProgrammaticLocalHotspot(result)
+                    }
+
+                    "stopLocalHotspot" -> {
+                        releaseHotspot()
+                        result.success(true)
+                    }
+
+                    "connectToHotspot" -> {
+                        val ssid = call.argument<String>("ssid") ?: ""
+                        val pass = call.argument<String>("password") ?: ""
+                        connectToWifiHotspot(ssid, pass, result)
+                    }
+
+                    // ===================== REAL ISO-18004 QR GENERATOR & CAMERA SCANNER =====================
+                    "generateQrPng" -> {
+                        val data = call.argument<String>("data") ?: ""
+                        val size = (call.argument<Int>("size") ?: 480).coerceIn(160, 1024)
+                        ioExecutor.execute {
+                            val bytes = renderQrPngBytes(data, size)
+                            runOnUiThread { result.success(bytes) }
+                        }
+                    }
+
+                    "scanQrCode" -> {
+                        val prompt = call.argument<String>("prompt")
+                            ?: "وجّه الكاميرا نحو باركود TurboDrop للربط الفوري"
+                        pendingQrResult = result
+                        try {
+                            val integrator = IntentIntegrator(this).apply {
+                                setCaptureActivity(QrCaptureActivity::class.java)
+                                setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+                                setPrompt(prompt)
+                                setBeepEnabled(true)
+                                setOrientationLocked(true)
+                                setBarcodeImageEnabled(false)
+                            }
+                            integrator.initiateScan()
+                        } catch (_: Throwable) {
+                            pendingQrResult = null
+                            result.success(null)
+                        }
+                    }
+
+                    // ===================== REAL STORAGE, FOLDERS, MEDIA & VAULT =====================
                     "createDirectory" -> {
                         val parentPath = call.argument<String>("parentPath")
                             ?: Environment.getExternalStorageDirectory().absolutePath
@@ -129,7 +310,6 @@ class MainActivity : FlutterFragmentActivity() {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                             !Environment.isExternalStorageManager()
                         ) {
-                            // Also request runtime media permissions so MediaStore works immediately.
                             requestRuntimeMediaPermissions()
                             try {
                                 val intent = Intent(
@@ -234,9 +414,7 @@ class MainActivity : FlutterFragmentActivity() {
                             var deleted = false
                             try {
                                 val f = File(path)
-                                if (f.exists()) {
-                                    deleted = f.delete()
-                                }
+                                if (f.exists()) deleted = f.delete()
                                 contentResolver.delete(
                                     MediaStore.Files.getContentUri("external"),
                                     "${MediaStore.MediaColumns.DATA}=?",
@@ -320,6 +498,242 @@ class MainActivity : FlutterFragmentActivity() {
             }
     }
 
+    private fun isLocationServiceEnabled(): Boolean {
+        return try {
+            val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                lm.isLocationEnabled
+            } else {
+                lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                    lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun hasTransferPermissions(): Boolean {
+        val cam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val loc = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val nearby = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        return cam && (loc || nearby)
+    }
+
+    private fun readHardwareReadiness(): Map<String, Any> {
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val wifiOn = try { wifi?.isWifiEnabled == true } catch (_: Throwable) { false }
+        val btOn = try {
+            (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter?.isEnabled == true
+        } catch (_: Throwable) { false }
+        val locOn = isLocationServiceEnabled()
+        val permsOk = hasTransferPermissions()
+        val activeIp = resolveBestLocalIp()
+
+        return mapOf(
+            "wifiEnabled" to wifiOn,
+            "bluetoothEnabled" to btOn,
+            "locationEnabled" to locOn,
+            "permissionsGranted" to permsOk,
+            "hotspotActive" to (hotspotReservation != null && hotspotSsid.isNotEmpty()),
+            "hotspotSsid" to hotspotSsid,
+            "hotspotPassword" to hotspotPass,
+            "localIp" to activeIp
+        )
+    }
+
+    private fun resolveBestLocalIp(): String {
+        var hotspotCandidate: String? = null
+        var wifiCandidate: String? = null
+        var fallback = "192.168.43.1"
+        val isHotspotOn = hotspotReservation != null
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return fallback
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val ifName = (iface.name ?: "").lowercase()
+                val looksLikeAp = ifName.contains("ap") ||
+                    ifName.contains("swlan") ||
+                    ifName.contains("softap") ||
+                    ifName.contains("p2p")
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        if (ip.startsWith("169.254.")) continue
+                        if (isHotspotOn && (looksLikeAp ||
+                                ip.startsWith("192.168.43.") ||
+                                ip.startsWith("192.168.49.") ||
+                                ip.startsWith("192.168.137."))) {
+                            hotspotCandidate = ip
+                        } else if (ip.startsWith("192.168.")) {
+                            if (wifiCandidate == null) wifiCandidate = ip
+                        } else if (ip.startsWith("10.")) {
+                            fallback = ip
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {}
+        return hotspotCandidate ?: wifiCandidate ?: fallback
+    }
+
+    private fun startProgrammaticLocalHotspot(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            result.success(mapOf("active" to false, "error" to "Requires Android 8+"))
+            return
+        }
+        if (hotspotReservation != null && hotspotSsid.isNotEmpty()) {
+            result.success(
+                mapOf(
+                    "active" to true,
+                    "ssid" to hotspotSsid,
+                    "password" to hotspotPass,
+                    "ip" to resolveBestLocalIp()
+                )
+            )
+            return
+        }
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        if (wifi == null) {
+            result.success(mapOf("active" to false, "error" to "Wi-Fi unavailable"))
+            return
+        }
+        try {
+            @Suppress("MissingPermission")
+            wifi.startLocalOnlyHotspot(
+                object : WifiManager.LocalOnlyHotspotCallback() {
+                    override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation?) {
+                        super.onStarted(reservation)
+                        hotspotReservation = reservation
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            val cfg = reservation?.softApConfiguration
+                            hotspotSsid = cfg?.ssid ?: ""
+                            hotspotPass = cfg?.passphrase ?: ""
+                        } else {
+                            @Suppress("DEPRECATION")
+                            val cfg = reservation?.wifiConfiguration
+                            @Suppress("DEPRECATION")
+                            hotspotSsid = cfg?.SSID ?: ""
+                            @Suppress("DEPRECATION")
+                            hotspotPass = cfg?.preSharedKey ?: ""
+                        }
+                        // Give Android 450ms to assign the softap IPv4 interface address.
+                        mainHandler.postDelayed({
+                            result.success(
+                                mapOf(
+                                    "active" to true,
+                                    "ssid" to hotspotSsid,
+                                    "password" to hotspotPass,
+                                    "ip" to resolveBestLocalIp()
+                                )
+                            )
+                        }, 450)
+                    }
+
+                    override fun onFailed(reason: Int) {
+                        super.onFailed(reason)
+                        result.success(
+                            mapOf(
+                                "active" to false,
+                                "error" to "Hotspot error code $reason (enable Location & Permissions)"
+                            )
+                        )
+                    }
+                },
+                mainHandler
+            )
+        } catch (t: Throwable) {
+            result.success(mapOf("active" to false, "error" to (t.message ?: "Hotspot failed")))
+        }
+    }
+
+    /**
+     * Automatically connects this phone to the sender/receiver's offline
+     * LocalOnlyHotspot via Android 10+ WifiNetworkSpecifier AND binds process
+     * sockets to that Wi-Fi network so transfers NEVER route over 4G mobile data!
+     */
+    private fun connectToWifiHotspot(
+        ssid: String,
+        pass: String,
+        result: MethodChannel.Result
+    ) {
+        if (ssid.isBlank() || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            result.success(false)
+            return
+        }
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm == null) {
+            result.success(false)
+            return
+        }
+        try {
+            activeHotspotCallback?.let {
+                try { cm.unregisterNetworkCallback(it) } catch (_: Throwable) {}
+            }
+            val specBuilder = WifiNetworkSpecifier.Builder().setSsid(ssid)
+            if (pass.isNotEmpty()) {
+                specBuilder.setWpa2Passphrase(pass)
+            }
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .setNetworkSpecifier(specBuilder.build())
+                .build()
+
+            var responded = false
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    super.onAvailable(network)
+                    cm.bindProcessToNetwork(network)
+                    if (!responded) {
+                        responded = true
+                        runOnUiThread { result.success(true) }
+                    }
+                }
+
+                override fun onUnavailable() {
+                    super.onUnavailable()
+                    if (!responded) {
+                        responded = true
+                        runOnUiThread { result.success(false) }
+                    }
+                }
+            }
+            activeHotspotCallback = cb
+            cm.requestNetwork(request, cb, 25000)
+        } catch (_: Throwable) {
+            result.success(false)
+        }
+    }
+
+    private fun renderQrPngBytes(data: String, size: Int): ByteArray? {
+        return try {
+            val hints = mapOf(
+                EncodeHintType.MARGIN to 1,
+                EncodeHintType.CHARACTER_SET to "UTF-8"
+            )
+            val matrix = QRCodeWriter().encode(data, BarcodeFormat.QR_CODE, size, size, hints)
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565)
+            for (y in 0 until size) {
+                for (x in 0 until size) {
+                    bmp.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
+                }
+            }
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            bmp.recycle()
+            out.toByteArray()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun canUseBiometrics(): Boolean {
         return try {
             val bm = BiometricManager.from(this)
@@ -354,9 +768,7 @@ class MainActivity : FlutterFragmentActivity() {
                     result.success(false)
                 }
 
-                override fun onAuthenticationFailed() {
-                    // User can retry inside system prompt.
-                }
+                override fun onAuthenticationFailed() {}
             }
         )
         val info = BiometricPrompt.PromptInfo.Builder()
@@ -505,9 +917,7 @@ class MainActivity : FlutterFragmentActivity() {
                     count++
                 }
             }
-        } catch (_: Throwable) {
-            // Fall back smoothly if permission has not been granted yet.
-        }
+        } catch (_: Throwable) {}
         return results
     }
 
@@ -522,9 +932,7 @@ class MainActivity : FlutterFragmentActivity() {
                 val apkFile = File(app.sourceDir)
                 val splitDirs = app.splitPublicSourceDirs ?: emptyArray()
                 var totalSize = apkFile.length()
-                for (sp in splitDirs) {
-                    totalSize += File(sp).length()
-                }
+                for (sp in splitDirs) totalSize += File(sp).length()
                 val obbDir = File(obbRoot, app.packageName)
                 val hasObb = obbDir.exists() && (obbDir.listFiles()?.isNotEmpty() == true)
                 val perms = try {
@@ -587,13 +995,28 @@ class MainActivity : FlutterFragmentActivity() {
         if (requestCode == REQ_STORAGE_PERMS) {
             pendingPermResult?.success(hasFullOrMediaPermission())
             pendingPermResult = null
+        } else if (requestCode == REQ_TRANSFER_PERMS) {
+            pendingTransferPermResult?.success(hasTransferPermissions())
+            pendingTransferPermResult = null
         }
     }
 
-    @Deprecated("Handled for SAF folder and document picking")
+    @Deprecated("Handled for QR scanner, Bluetooth enable, and SAF picking")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        // Intercept ZXing QR scanner result first!
+        val scanResult = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
+        if (scanResult != null && pendingQrResult != null) {
+            val res = pendingQrResult
+            pendingQrResult = null
+            res?.success(scanResult.contents)
+            return
+        }
+
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_PICK_FOLDER) {
+        if (requestCode == REQ_ENABLE_BT) {
+            pendingBtResult?.success(resultCode == Activity.RESULT_OK)
+            pendingBtResult = null
+        } else if (requestCode == REQ_PICK_FOLDER) {
             val res = pendingFolderResult
             pendingFolderResult = null
             if (resultCode == Activity.RESULT_OK && data?.data != null) {

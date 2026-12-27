@@ -6,12 +6,27 @@ import 'package:flutter/foundation.dart';
 import '../core/edition.dart';
 import '../core/l10n.dart';
 import '../core/models.dart';
+import '../core/qr_payload.dart';
 import '../core/themes.dart';
 import '../engine/ai_engine.dart';
 import '../engine/download_service.dart';
 import '../engine/turbo_engine.dart';
 import '../engine/vault_engine.dart';
 import '../platform/native_bridge.dart';
+
+class QrPairingOutcome {
+  const QrPairingOutcome({
+    required this.success,
+    required this.message,
+    this.peer,
+    this.transferredCount = 0,
+  });
+
+  final bool success;
+  final String message;
+  final PeerDevice? peer;
+  final int transferredCount;
+}
 
 class AppController extends ChangeNotifier {
   AppController({bool autoStartServer = true}) {
@@ -53,10 +68,22 @@ class AppController extends ChangeNotifier {
   bool _remoteInternetEnabled = false;
   String _remoteShareCode = '492-817';
 
-  // Real LAN Radar & Active Transfer state (ZERO fake peers!)
+  // Real LAN Radar, Auto-Activation Readiness & Active Transfer state (ZERO fake peers!)
   bool _isScanningPeers = false;
   bool _isReceiveRadarActive = false;
+  bool _isActivatingHardware = false;
+  String? _activationStatus;
   RealTransferProgress? _activeTopTransfer;
+  HardwareReadiness _hardwareReadiness = const HardwareReadiness(
+    wifiEnabled: false,
+    bluetoothEnabled: false,
+    locationEnabled: false,
+    permissionsGranted: false,
+    hotspotActive: false,
+    hotspotSsid: '',
+    hotspotPassword: '',
+    localIp: '',
+  );
 
   // TurboVault Pro state
   bool _vaultUnlocked = false;
@@ -145,7 +172,16 @@ class AppController extends ChangeNotifier {
   List<PeerDevice> get peers => List.unmodifiable(_peers);
   bool get isScanningPeers => _isScanningPeers;
   bool get isReceiveRadarActive => _isReceiveRadarActive;
+  bool get isActivatingHardware => _isActivatingHardware;
+  String? get activationStatus => _activationStatus;
+  HardwareReadiness get hardwareReadiness => _hardwareReadiness;
   RealTransferProgress? get activeTopTransfer => _activeTopTransfer;
+
+  String get effectiveLocalIp =>
+      _hardwareReadiness.localIp.isNotEmpty &&
+          _hardwareReadiness.localIp != '127.0.0.1'
+      ? _hardwareReadiness.localIp
+      : _webDropStatus.localIp;
 
   PeerDevice? get selectedPeer => _peers.isEmpty
       ? null
@@ -562,7 +598,7 @@ class AppController extends ChangeNotifier {
     return succeeded;
   }
 
-  /// Prepares selected real files for Web Drop QR pull when no peer is paired yet.
+  /// Prepares selected real files for Web Drop / Receiver QR pull.
   Future<void> stageSelectedFilesForWebDrop(List<DeviceFileEntry> files) async {
     final paths = files
         .where((f) => !f.isDirectory && f.path.isNotEmpty)
@@ -570,6 +606,363 @@ class AppController extends ChangeNotifier {
         .toList();
     await _engine.setSharedSendQueue(paths);
     _safeNotify();
+  }
+
+  // ===================== AUTO-ACTIVATION, HOTSPOT & BI-DIRECTIONAL QR =====================
+
+  String buildPairingQrData({
+    required bool isSendMode,
+    bool vaultToVault = false,
+  }) {
+    return TurboQrPayload(
+      ip: effectiveLocalIp,
+      port: _webDropStatus.port,
+      deviceName: _deviceName,
+      role: isSendMode ? 'send' : 'receive',
+      speedProfile: _speedProfile,
+      hotspotSsid: _hardwareReadiness.hotspotActive
+          ? _hardwareReadiness.hotspotSsid
+          : '',
+      hotspotPassword: _hardwareReadiness.hotspotActive
+          ? _hardwareReadiness.hotspotPassword
+          : '',
+      vaultToVault: vaultToVault || (!isSendMode && _receiveDirectToVault),
+    ).encode();
+  }
+
+  Future<HardwareReadiness> refreshHardwareReadiness() async {
+    _hardwareReadiness = await NativePlatformBridge.getHardwareReadiness();
+    _safeNotify();
+    return _hardwareReadiness;
+  }
+
+  Future<bool> activateTransferPermissions() async {
+    _activationStatus = s.t(
+      'جاري طلب أذونات الكاميرا والموقع والأجهزة القريبة...',
+      'Requesting Camera, Location & Nearby permissions...',
+    );
+    _safeNotify();
+    final ok = await NativePlatformBridge.requestTransferPermissions();
+    await refreshHardwareReadiness();
+    _activationStatus = ok
+        ? s.t('✅ تم منح جميع أذونات النقل والكاميرا!', '✅ Permissions granted!')
+        : s.t(
+            '⚠️ يرجى الموافقة على أذونات الكاميرا والموقع',
+            '⚠️ Please grant Camera & Location permissions',
+          );
+    _safeNotify();
+    return ok;
+  }
+
+  Future<void> activateWifi() async {
+    _activationStatus = s.t('جاري تفعيل الواي فاي...', 'Enabling Wi-Fi...');
+    _safeNotify();
+    await NativePlatformBridge.enableWifi();
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    await refreshHardwareReadiness();
+    _safeNotify();
+  }
+
+  Future<void> activateBluetooth() async {
+    _activationStatus = s.t('جاري تفعيل البلوتوث...', 'Enabling Bluetooth...');
+    _safeNotify();
+    await NativePlatformBridge.enableBluetooth();
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    await refreshHardwareReadiness();
+    _safeNotify();
+  }
+
+  Future<void> activateLocation() async {
+    _activationStatus = s.t(
+      'جاري فتح إعدادات الموقع (GPS) لاكتشاف الأجهزة والهوتسبوت...',
+      'Opening Location (GPS) required for Hotspot & Nearby discovery...',
+    );
+    _safeNotify();
+    await NativePlatformBridge.enableLocation();
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    await refreshHardwareReadiness();
+    _safeNotify();
+  }
+
+  Future<HotspotInfo> toggleLocalHotspot() async {
+    if (_hardwareReadiness.hotspotActive) {
+      await NativePlatformBridge.stopLocalHotspot();
+      await refreshHardwareReadiness();
+      _activationStatus = s.t(
+        'تم إيقاف نقطة الاتصال المباشرة (Hotspot)',
+        'Direct Local Hotspot stopped',
+      );
+      _safeNotify();
+      return const HotspotInfo(active: false);
+    }
+
+    _isActivatingHardware = true;
+    _activationStatus = s.t(
+      '📡 جاري تشغيل هوتسبوت سريع تلقائي (بدون استهلاك باقة)...',
+      '📡 Starting zero-data Direct Hotspot...',
+    );
+    _safeNotify();
+
+    try {
+      var r = await refreshHardwareReadiness();
+      if (!r.permissionsGranted) {
+        await NativePlatformBridge.requestTransferPermissions();
+        r = await refreshHardwareReadiness();
+      }
+      if (!r.locationEnabled) {
+        await NativePlatformBridge.enableLocation();
+      }
+      final info = await NativePlatformBridge.startLocalHotspot();
+      await refreshHardwareReadiness();
+      if (info.active) {
+        _webDropStatus = await _engine.startLocalServer(
+          deviceName: _deviceName,
+          destinationFolder: _destinationFolder,
+          speedProfile: _speedProfile,
+        );
+        _activationStatus = s.t(
+          '✅ تم تشغيل الهوتسبوت تلقائياً: ${info.ssid} — وجّه الجهاز الآخر لمسح الباركود!',
+          '✅ Hotspot active: ${info.ssid} — scan the QR on the other phone!',
+        );
+      } else {
+        _activationStatus = s.t(
+          '⚠️ تعذّر تشغيل الهوتسبوت (${info.error ?? "فعّل الموقع والأذونات أولاً"})',
+          '⚠️ Hotspot could not start (${info.error ?? "enable Location & Permissions"})',
+        );
+      }
+      return info;
+    } finally {
+      _isActivatingHardware = false;
+      _safeNotify();
+    }
+  }
+
+  /// Runs all pre-connection activations sequentially step-by-step on one tap:
+  /// 1) Camera/Location/Nearby Permissions -> 2) Location GPS -> 3) Bluetooth
+  /// -> 4) Wi-Fi -> 5) Optional LocalOnlyHotspot!
+  Future<HardwareReadiness> runSequentialAutoActivation({
+    bool startHotspot = false,
+  }) async {
+    if (_isActivatingHardware) return _hardwareReadiness;
+    _isActivatingHardware = true;
+    _safeNotify();
+
+    try {
+      var r = await refreshHardwareReadiness();
+
+      if (!r.permissionsGranted) {
+        _activationStatus = s.t(
+          '1/4 جاري تفعيل أذونات الكاميرا والأجهزة القريبة...',
+          '1/4 Enabling Camera & Nearby permissions...',
+        );
+        _safeNotify();
+        await NativePlatformBridge.requestTransferPermissions();
+        r = await refreshHardwareReadiness();
+      }
+
+      if (!r.bluetoothEnabled) {
+        _activationStatus = s.t(
+          '2/4 جاري تفعيل البلوتوث تلقائياً...',
+          '2/4 Enabling Bluetooth automatically...',
+        );
+        _safeNotify();
+        await NativePlatformBridge.enableBluetooth();
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        r = await refreshHardwareReadiness();
+      }
+
+      if (!r.wifiEnabled && !r.hotspotActive) {
+        _activationStatus = s.t(
+          '3/4 جاري تفعيل الواي فاي...',
+          '3/4 Enabling Wi-Fi...',
+        );
+        _safeNotify();
+        await NativePlatformBridge.enableWifi();
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+        r = await refreshHardwareReadiness();
+      }
+
+      if (!r.locationEnabled) {
+        _activationStatus = s.t(
+          '4/4 يرجى تفعيل الموقع (GPS) المطلوب من أندرويد للربط السريع...',
+          '4/4 Please enable Location (GPS) required by Android for direct pairing...',
+        );
+        _safeNotify();
+        await NativePlatformBridge.enableLocation();
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        r = await refreshHardwareReadiness();
+      }
+
+      if (startHotspot && !r.hotspotActive) {
+        _activationStatus = s.t(
+          '📡 جاري تشغيل الهوتسبوت المباشر تلقائياً...',
+          '📡 Starting Direct Hotspot automatically...',
+        );
+        _safeNotify();
+        await NativePlatformBridge.startLocalHotspot();
+        r = await refreshHardwareReadiness();
+      }
+
+      // Refresh local server binding & IP after network changes.
+      _webDropStatus = await _engine.startLocalServer(
+        deviceName: _deviceName,
+        destinationFolder: _destinationFolder,
+        speedProfile: _speedProfile,
+      );
+      r = await refreshHardwareReadiness();
+
+      _activationStatus = r.isReadyForPairing
+          ? s.t(
+              '✅ جميع التفعيلات جاهزة! المصادقة بالباركود والكاميرا مفتوحة الآن.',
+              '✅ All activations ready! QR & Camera authentication is now unlocked.',
+            )
+          : s.t(
+              'اضغط على أي عنصر غير مفعّل لإكماله، ثم امسح الباركود أو اعرضه.',
+              'Tap any pending toggle to finish, then scan or show QR.',
+            );
+      return r;
+    } finally {
+      _isActivatingHardware = false;
+      _safeNotify();
+    }
+  }
+
+  /// Pulls staged files directly from a Sender peer (used when Receiver scans Sender QR).
+  Future<int> pullQueuedFilesFromPeer(
+    PeerDevice senderPeer, {
+    bool vaultToVault = false,
+  }) async {
+    final pulled = await _engine.pullQueuedFilesFromPeer(
+      peer: senderPeer,
+      destinationFolder: _destinationFolder,
+      speedProfile: _speedProfile,
+      vaultToVault: vaultToVault || _receiveDirectToVault,
+      onProgress: _applyLiveProgress,
+    );
+    _bannerMessage = pulled > 0
+        ? s.t(
+            '✅ تم استقبال $pulled ملف حقيقي من ${senderPeer.name} بنجاح 100%!',
+            '✅ Pulled $pulled real file(s) from ${senderPeer.name}!',
+          )
+        : s.t(
+            '✅ تم الاقتران بجهاز ${senderPeer.name} — في انتظار بدء الإرسال.',
+            '✅ Paired with ${senderPeer.name} — waiting for files.',
+          );
+    _safeNotify();
+    return pulled;
+  }
+
+  /// Handles any scanned QR code bi-directionally:
+  /// - Auto-connects to the peer's LocalOnlyHotspot (binding sockets to Wi-Fi so 0 MB mobile data is used)
+  /// - Pairs with the peer IP:port
+  /// - If Sender scans Receiver QR -> pushes [filesToSend] immediately!
+  /// - If Receiver scans Sender QR -> pulls sender's staged files immediately!
+  Future<QrPairingOutcome> handleScannedQrPayload(
+    String rawQr, {
+    required bool isSendMode,
+    List<DeviceFileEntry> filesToSend = const [],
+    bool vaultToVault = false,
+  }) async {
+    final payload = TurboQrPayload.tryParse(rawQr);
+    if (payload == null) {
+      return QrPairingOutcome(
+        success: false,
+        message: s.t(
+          '❌ هذا الباركود ليس باركود TurboDrop صالحاً.',
+          '❌ Invalid TurboDrop QR code.',
+        ),
+      );
+    }
+
+    // If Receiver scans Sender's QR, synchronize Receiver to Sender's chosen speed mode.
+    if (!isSendMode) {
+      setSpeedProfile(payload.speedProfile);
+    }
+
+    if (payload.hasHotspotCredentials) {
+      _activationStatus = s.t(
+        '📡 جاري الاتصال التلقائي بشبكة ${payload.hotspotSsid}...',
+        '📡 Auto-joining Hotspot ${payload.hotspotSsid}...',
+      );
+      _safeNotify();
+      final joined = await NativePlatformBridge.connectToHotspot(
+        ssid: payload.hotspotSsid,
+        password: payload.hotspotPassword,
+      );
+      if (joined) {
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+      }
+    }
+
+    // Probe peer with quick retries while Wi-Fi/Hotspot route settles.
+    PeerDevice? peer;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      peer = await connectPeerByIp(payload.ip, port: payload.port);
+      if (peer != null) break;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+
+    if (peer == null) {
+      return QrPairingOutcome(
+        success: false,
+        message: s.t(
+          '⚠️ تعذّر الوصول إلى ${payload.deviceName} (${payload.ip}) — تأكد أن الجهازين على نفس الواي فاي أو فعّل الهوتسبوت المباشر.',
+          '⚠️ Could not reach ${payload.deviceName} (${payload.ip}) — share Wi-Fi or enable Direct Hotspot.',
+        ),
+      );
+    }
+
+    if (isSendMode && filesToSend.isNotEmpty) {
+      final sent = await sendFilesToPeer(
+        peer: peer,
+        files: filesToSend,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: sent > 0,
+        peer: peer,
+        transferredCount: sent,
+        message: sent == filesToSend.length
+            ? s.t(
+                '✅ تمت المصادقة وإرسال $sent ملف حقيقي إلى ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & sent $sent real file(s) to ${peer.name}!',
+              )
+            : s.t(
+                '⚠️ تم الاقتران بـ ${peer.name} وإرسال $sent من ${filesToSend.length} ملف.',
+                '⚠️ Paired with ${peer.name}; sent $sent/${filesToSend.length} file(s).',
+              ),
+      );
+    }
+
+    if (!isSendMode && payload.isSenderQr) {
+      final pulled = await pullQueuedFilesFromPeer(
+        peer,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: true,
+        peer: peer,
+        transferredCount: pulled,
+        message: pulled > 0
+            ? s.t(
+                '✅ تمت المصادقة واستقبال $pulled ملف حقيقي من ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & received $pulled real file(s) from ${peer.name}!',
+              )
+            : s.t(
+                '✅ تمت المصادقة والاقتران بـ ${peer.name} بنجاح! جاهز للاستقبال.',
+                '✅ Authenticated & paired with ${peer.name}! Ready to receive.',
+              ),
+      );
+    }
+
+    return QrPairingOutcome(
+      success: true,
+      peer: peer,
+      message: s.t(
+        '✅ تمت المصادقة والاقتران بـ ${peer.name} (${peer.ip}) بنجاح!',
+        '✅ Authenticated & paired with ${peer.name} (${peer.ip})!',
+      ),
+    );
   }
 
   // Language & Theme

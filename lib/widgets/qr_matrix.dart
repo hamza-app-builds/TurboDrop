@@ -1,12 +1,19 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 
-/// Deterministic, crisp QR-style matrix widget rendered in pure Flutter
-/// with zero third-party native dependencies.
-class QrMatrixView extends StatelessWidget {
+import '../platform/native_bridge.dart';
+
+/// Real ISO-18004 scannable QR Code widget:
+/// - On Android, renders crisp ZXing-encoded PNG bytes via [NativePlatformBridge.generateQrPng]
+///   so any camera/QR scanner (and TurboDrop's built-in scanner) reads it instantly!
+/// - On Web or unit tests where native ZXing is unavailable, gracefully falls back to
+///   a deterministic pure-Flutter visual matrix.
+class QrMatrixView extends StatefulWidget {
   const QrMatrixView({
     super.key,
     required this.data,
-    this.size = 160,
+    this.size = 180,
     this.foregroundColor = Colors.black,
     this.backgroundColor = Colors.white,
   });
@@ -17,18 +24,71 @@ class QrMatrixView extends StatelessWidget {
   final Color backgroundColor;
 
   @override
+  State<QrMatrixView> createState() => _QrMatrixViewState();
+}
+
+class _QrMatrixViewState extends State<QrMatrixView> {
+  Uint8List? _qrPngBytes;
+  String _renderedData = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRealQr();
+  }
+
+  @override
+  void didUpdateWidget(covariant QrMatrixView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.data != widget.data) {
+      _loadRealQr();
+    }
+  }
+
+  Future<void> _loadRealQr() async {
+    final target = widget.data;
+    if (target.isEmpty || target == _renderedData) return;
+    final bytes = await NativePlatformBridge.generateQrPng(
+      target,
+      size: (widget.size * 2.5).round().clamp(320, 720),
+    );
+    if (!mounted || widget.data != target) return;
+    setState(() {
+      _renderedData = target;
+      _qrPngBytes = bytes;
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Container(
-      width: size,
-      height: size,
+      width: widget.size,
+      height: widget.size,
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: backgroundColor,
-        borderRadius: BorderRadius.circular(16),
+        color: widget.backgroundColor,
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x24000000),
+            blurRadius: 12,
+            offset: Offset(0, 4),
+          ),
+        ],
       ),
-      child: CustomPaint(
-        painter: _QrMatrixPainter(data: data, color: foregroundColor),
-      ),
+      child: _qrPngBytes != null
+          ? Image.memory(
+              _qrPngBytes!,
+              fit: BoxFit.contain,
+              filterQuality: FilterQuality.none,
+              gaplessPlayback: true,
+            )
+          : CustomPaint(
+              painter: _QrMatrixPainter(
+                data: widget.data,
+                color: widget.foregroundColor,
+              ),
+            ),
     );
   }
 }

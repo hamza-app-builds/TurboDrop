@@ -149,6 +149,20 @@ class TurboEngine {
     onProgress: onProgress,
   );
 
+  Future<int> pullQueuedFilesFromPeer({
+    required PeerDevice peer,
+    required String destinationFolder,
+    required SpeedProfile speedProfile,
+    bool vaultToVault = false,
+    void Function(RealTransferProgress progress)? onProgress,
+  }) => _delegate.pullQueuedFilesFromPeer(
+    peer: peer,
+    destinationFolder: destinationFolder,
+    speedProfile: speedProfile,
+    vaultToVault: vaultToVault,
+    onProgress: onProgress,
+  );
+
   /// Fast streaming 32-bit FNV-1a integrity fingerprint.
   static String computeIntegrityHash(List<int> bytes) {
     var hash = 0xcbf29ce4;

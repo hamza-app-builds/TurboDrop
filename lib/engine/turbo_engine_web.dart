@@ -75,6 +75,15 @@ class _WebTurboEngine implements TurboEnginePlatform {
   }
 
   @override
+  Future<int> pullQueuedFilesFromPeer({
+    required PeerDevice peer,
+    required String destinationFolder,
+    required SpeedProfile speedProfile,
+    bool vaultToVault = false,
+    void Function(RealTransferProgress progress)? onProgress,
+  }) async => 0;
+
+  @override
   Future<void> dispose() async {
     await _peers.close();
     await _files.close();

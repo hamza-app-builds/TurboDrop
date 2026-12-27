@@ -438,4 +438,199 @@ class NativePlatformBridge {
     }
     return true;
   }
+
+  // ===================== AUTO-READINESS, HOTSPOT & REAL QR =====================
+
+  static Future<HardwareReadiness> getHardwareReadiness() async {
+    if (!kIsWeb) {
+      try {
+        final map = await _channel.invokeMapMethod<String, dynamic>(
+          'getHardwareReadiness',
+        );
+        if (map != null) {
+          return HardwareReadiness(
+            wifiEnabled: map['wifiEnabled'] == true,
+            bluetoothEnabled: map['bluetoothEnabled'] == true,
+            locationEnabled: map['locationEnabled'] == true,
+            permissionsGranted: map['permissionsGranted'] == true,
+            hotspotActive: map['hotspotActive'] == true,
+            hotspotSsid: (map['hotspotSsid'] ?? '').toString(),
+            hotspotPassword: (map['hotspotPassword'] ?? '').toString(),
+            localIp: (map['localIp'] ?? '').toString(),
+          );
+        }
+      } catch (_) {}
+    }
+    return const HardwareReadiness(
+      wifiEnabled: true,
+      bluetoothEnabled: true,
+      locationEnabled: true,
+      permissionsGranted: true,
+      hotspotActive: false,
+      hotspotSsid: '',
+      hotspotPassword: '',
+      localIp: '',
+    );
+  }
+
+  static Future<bool> requestTransferPermissions() async {
+    if (!kIsWeb) {
+      try {
+        final ok = await _channel.invokeMethod<bool>(
+          'requestTransferPermissions',
+        );
+        return ok == true;
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  static Future<bool> enableWifi() async {
+    if (!kIsWeb) {
+      try {
+        final ok = await _channel.invokeMethod<bool>('enableWifi');
+        return ok == true;
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  static Future<bool> enableBluetooth() async {
+    if (!kIsWeb) {
+      try {
+        final ok = await _channel.invokeMethod<bool>('enableBluetooth');
+        return ok == true;
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  static Future<bool> enableLocation() async {
+    if (!kIsWeb) {
+      try {
+        final ok = await _channel.invokeMethod<bool>('enableLocation');
+        return ok == true;
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  static Future<HotspotInfo> startLocalHotspot() async {
+    if (!kIsWeb) {
+      try {
+        final map = await _channel.invokeMapMethod<String, dynamic>(
+          'startLocalHotspot',
+        );
+        if (map != null) {
+          return HotspotInfo(
+            active: map['active'] == true,
+            ssid: (map['ssid'] ?? '').toString(),
+            password: (map['password'] ?? '').toString(),
+            ip: (map['ip'] ?? '').toString(),
+            error: map['error']?.toString(),
+          );
+        }
+      } catch (e) {
+        return HotspotInfo(active: false, error: e.toString());
+      }
+    }
+    return const HotspotInfo(active: false, error: 'Unsupported on web');
+  }
+
+  static Future<void> stopLocalHotspot() async {
+    if (!kIsWeb) {
+      try {
+        await _channel.invokeMethod<bool>('stopLocalHotspot');
+      } catch (_) {}
+    }
+  }
+
+  static Future<bool> connectToHotspot({
+    required String ssid,
+    required String password,
+  }) async {
+    if (!kIsWeb) {
+      try {
+        final ok = await _channel.invokeMethod<bool>('connectToHotspot', {
+          'ssid': ssid,
+          'password': password,
+        });
+        return ok == true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  static Future<Uint8List?> generateQrPng(
+    String data, {
+    int size = 480,
+  }) async {
+    if (!kIsWeb && data.isNotEmpty) {
+      try {
+        final bytes = await _channel.invokeMethod<Uint8List>('generateQrPng', {
+          'data': data,
+          'size': size,
+        });
+        if (bytes != null && bytes.isNotEmpty) return bytes;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  static Future<String?> scanQrCode({
+    String prompt = 'وجّه الكاميرا نحو باركود TurboDrop للربط الفوري',
+  }) async {
+    if (!kIsWeb) {
+      try {
+        final res = await _channel.invokeMethod<String>('scanQrCode', {
+          'prompt': prompt,
+        });
+        if (res != null && res.trim().isNotEmpty) return res.trim();
+      } catch (_) {}
+    }
+    return null;
+  }
 }
+
+class HardwareReadiness {
+  const HardwareReadiness({
+    required this.wifiEnabled,
+    required this.bluetoothEnabled,
+    required this.locationEnabled,
+    required this.permissionsGranted,
+    required this.hotspotActive,
+    required this.hotspotSsid,
+    required this.hotspotPassword,
+    required this.localIp,
+  });
+
+  final bool wifiEnabled;
+  final bool bluetoothEnabled;
+  final bool locationEnabled;
+  final bool permissionsGranted;
+  final bool hotspotActive;
+  final String hotspotSsid;
+  final String hotspotPassword;
+  final String localIp;
+
+  /// Core essentials needed before QR camera scan or Hotspot pairing succeeds.
+  bool get isReadyForPairing =>
+      permissionsGranted && (wifiEnabled || hotspotActive) && locationEnabled;
+}
+
+class HotspotInfo {
+  const HotspotInfo({
+    required this.active,
+    this.ssid = '',
+    this.password = '',
+    this.ip = '',
+    this.error,
+  });
+
+  final bool active;
+  final String ssid;
+  final String password;
+  final String ip;
+  final String? error;
+}
+

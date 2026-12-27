@@ -217,6 +217,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
   @override
   Future<void> setSharedSendQueue(List<String> filePaths) async {
+    _sharedSendFiles.clear();
     for (final p in filePaths) {
       final f = File(p);
       if (await f.exists()) {
@@ -607,6 +608,215 @@ class _IoTurboEngine implements TurboEnginePlatform {
     }
   }
 
+  /// Pulls all files currently queued on a Sender peer over HTTP Range chunks
+  /// with per-chunk IEEE CRC32 verification and live progress callbacks.
+  /// Used when the Receiver scans the Sender's QR code!
+  @override
+  Future<int> pullQueuedFilesFromPeer({
+    required PeerDevice peer,
+    required String destinationFolder,
+    required SpeedProfile speedProfile,
+    bool vaultToVault = false,
+    void Function(RealTransferProgress progress)? onProgress,
+  }) async {
+    final targetDir = Directory(
+      destinationFolder.isEmpty ? _storageDir().path : destinationFolder,
+    );
+    if (!await targetDir.exists()) {
+      await targetDir.create(recursive: true);
+    }
+
+    final chunkSize = switch (speedProfile) {
+      SpeedProfile.hyperTurbo => 1024 * 1024,
+      SpeedProfile.turboStandard => 512 * 1024,
+      SpeedProfile.ecoBackground => 256 * 1024,
+    };
+    final activeStreams = switch (speedProfile) {
+      SpeedProfile.hyperTurbo => 4,
+      SpeedProfile.turboStandard => 2,
+      SpeedProfile.ecoBackground => 1,
+    };
+
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 12);
+    var pulledCount = 0;
+
+    try {
+      final listUri = Uri.parse(
+        'http://${peer.ip}:${peer.port}/api/turbodrop/files?queuedOnly=1',
+      );
+      final listReq = await client.getUrl(listUri);
+      final listRes = await listReq.close().timeout(
+        const Duration(seconds: 10),
+      );
+      if (listRes.statusCode != HttpStatus.ok) {
+        await listRes.drain<void>();
+        return 0;
+      }
+      final body = await utf8.decoder.bind(listRes).join();
+      final decoded = jsonDecode(body) as Map<String, dynamic>;
+      final rawFiles = (decoded['files'] as List<dynamic>?) ?? const [];
+
+      for (final entry in rawFiles.whereType<Map<dynamic, dynamic>>()) {
+        final rawName = (entry['name'] ?? '').toString();
+        final safeName = _sanitizeName(rawName);
+        final totalBytes = (entry['sizeBytes'] as num?)?.toInt() ?? 0;
+        final etag = entry['etag']?.toString();
+        if (safeName.isEmpty) continue;
+
+        final transferId =
+            'pull_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(9999)}';
+        final partFile = File(
+          '${targetDir.path}${Platform.pathSeparator}$safeName.tdpart',
+        );
+        final finalFile = File(
+          '${targetDir.path}${Platform.pathSeparator}$safeName',
+        );
+        final sw = Stopwatch()..start();
+        var downloaded = 0;
+
+        void emitProgress({
+          required bool completed,
+          bool failed = false,
+          String? errorMessage,
+        }) {
+          final sec = max(sw.elapsedMilliseconds / 1000.0, 0.05);
+          final speed = (downloaded / (1024 * 1024)) / sec;
+          final p = RealTransferProgress(
+            transferId: transferId,
+            fileName: safeName,
+            peerName: peer.name,
+            transferredBytes: downloaded,
+            totalBytes: totalBytes,
+            speedMBps: failed ? 0 : speed,
+            activeStreams: (completed || failed) ? 0 : activeStreams,
+            isOutgoing: false,
+            completed: completed,
+            failed: failed,
+            errorMessage: errorMessage,
+          );
+          onProgress?.call(p);
+          _incomingProgressController.add(p);
+        }
+
+        emitProgress(completed: false);
+
+        try {
+          final sink = partFile.openWrite();
+          try {
+            if (totalBytes == 0) {
+              // Empty file — write 0 bytes cleanly.
+            } else {
+              var offset = 0;
+              while (offset < totalBytes) {
+                final end = min(offset + chunkSize - 1, totalBytes - 1);
+                List<int>? verifiedChunk;
+                Object? lastErr;
+
+                for (var attempt = 1; attempt <= 5; attempt++) {
+                  try {
+                    final dlUri = Uri.parse(
+                      'http://${peer.ip}:${peer.port}/api/turbodrop/download'
+                      '?name=${Uri.encodeQueryComponent(safeName)}',
+                    );
+                    final req = await client.getUrl(dlUri);
+                    req.headers.set(
+                      HttpHeaders.rangeHeader,
+                      'bytes=$offset-$end',
+                    );
+                    if (etag != null && etag.isNotEmpty) {
+                      req.headers.set('If-Range', etag);
+                    }
+                    final res = await req.close().timeout(
+                      const Duration(seconds: 25),
+                    );
+                    if (res.statusCode != HttpStatus.partialContent &&
+                        res.statusCode != HttpStatus.ok) {
+                      await res.drain<void>();
+                      lastErr = 'HTTP ${res.statusCode}';
+                    } else {
+                      final bytes = <int>[];
+                      await for (final part in res) {
+                        bytes.addAll(part);
+                      }
+                      final expectedCrc = (res.headers.value('x-chunk-crc32') ??
+                              res.headers.value('x-file-crc32') ??
+                              '')
+                          .toUpperCase();
+                      final actualCrc = Crc32.hex(bytes);
+                      if (expectedCrc.isNotEmpty && expectedCrc != actualCrc) {
+                        lastErr = 'CRC32 mismatch at byte $offset';
+                      } else {
+                        verifiedChunk = bytes;
+                        break;
+                      }
+                    }
+                  } catch (e) {
+                    lastErr = e;
+                  }
+                  await Future<void>.delayed(
+                    Duration(milliseconds: 220 * attempt),
+                  );
+                }
+
+                if (verifiedChunk == null) {
+                  throw HttpException(
+                    'Failed pulling chunk at $offset: $lastErr',
+                  );
+                }
+                sink.add(verifiedChunk);
+                offset += verifiedChunk.length;
+                downloaded = offset;
+                emitProgress(completed: false);
+              }
+            }
+          } finally {
+            await sink.flush();
+            await sink.close();
+          }
+
+          if (await finalFile.exists()) {
+            await finalFile.delete();
+          }
+          await partFile.rename(finalFile.path);
+
+          final fullBytes = await finalFile.readAsBytes();
+          final crcHex = Crc32.hex(fullBytes);
+          _receivedCount++;
+          pulledCount++;
+
+          emitProgress(completed: true);
+          _fileController.add(
+            IncomingWebFile(
+              fileName: safeName,
+              sizeBytes: fullBytes.length,
+              savedPath: finalFile.path,
+              checksumHex: crcHex,
+              senderName: peer.name,
+              vaultToVault: vaultToVault,
+            ),
+          );
+        } catch (e) {
+          if (await partFile.exists()) {
+            try {
+              await partFile.delete();
+            } catch (_) {}
+          }
+          emitProgress(
+            completed: false,
+            failed: true,
+            errorMessage: e.toString(),
+          );
+        }
+      }
+      return pulledCount;
+    } catch (_) {
+      return pulledCount;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Directory _storageDir() => Directory(
     _destinationFolder.isEmpty
         ? Directory.systemTemp.path
@@ -650,10 +860,11 @@ class _IoTurboEngine implements TurboEnginePlatform {
       req.response.write(
         jsonEncode({
           'app': 'TurboDrop',
-          'version': '2.1.0',
+          'version': '2.2.0',
           'deviceName': _deviceName,
           'platform': Platform.operatingSystem,
           'readyToReceive': _readyToReceive,
+          'queuedFilesCount': _sharedSendFiles.length,
           'hyperTurboMaxStreams': 16,
           'resilientDownloadManager': true,
           'destinationFolder': _destinationFolder,
@@ -683,6 +894,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     }
 
     if (path == '/api/turbodrop/files' && req.method == 'GET') {
+      final queuedOnly = req.uri.queryParameters['queuedOnly'] == '1';
       final list = <Map<String, dynamic>>[];
       final seen = <String>{};
       for (final entry in _sharedSendFiles.entries) {
@@ -697,20 +909,23 @@ class _IoTurboEngine implements TurboEnginePlatform {
           });
         }
       }
-      final dir = _storageDir();
-      if (await dir.exists()) {
-        await for (final entity in dir.list()) {
-          if (entity is File &&
-              !entity.path.endsWith('.tdpart') &&
-              !entity.path.endsWith('.tdmeta.json')) {
-            final name = entity.uri.pathSegments.last;
-            if (seen.contains(name)) continue;
-            final stat = await entity.stat();
-            list.add({
-              'name': name,
-              'sizeBytes': stat.size,
-              'etag': '"td-${stat.size}-${stat.modified.millisecondsSinceEpoch}"',
-            });
+      if (!queuedOnly) {
+        final dir = _storageDir();
+        if (await dir.exists()) {
+          await for (final entity in dir.list()) {
+            if (entity is File &&
+                !entity.path.endsWith('.tdpart') &&
+                !entity.path.endsWith('.tdmeta.json')) {
+              final name = entity.uri.pathSegments.last;
+              if (seen.contains(name)) continue;
+              final stat = await entity.stat();
+              list.add({
+                'name': name,
+                'sizeBytes': stat.size,
+                'etag':
+                    '"td-${stat.size}-${stat.modified.millisecondsSinceEpoch}"',
+              });
+            }
           }
         }
       }
