@@ -1,9 +1,12 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-class ImagePreviewScreen extends StatelessWidget {
+import '../engine/arabic_ocr_service.dart';
+
+class ImagePreviewScreen extends StatefulWidget {
   const ImagePreviewScreen({
     super.key,
     required this.fileName,
@@ -16,10 +19,77 @@ class ImagePreviewScreen extends StatelessWidget {
   final Uint8List? bytes;
 
   @override
+  State<ImagePreviewScreen> createState() => _ImagePreviewScreenState();
+}
+
+class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
+  bool _recognizing = false;
+
+  Future<void> _extractArabicText() async {
+    if (_recognizing) return;
+    setState(() => _recognizing = true);
+    try {
+      final bytes = widget.bytes ??
+          await File(widget.filePath!).readAsBytes();
+      final text = await ArabicOcrService.extractArabicText(bytes);
+      if (!mounted) return;
+      final result = text.trim();
+      if (result.isEmpty) {
+        _showMessage('لم يتم العثور على نص واضح في الصورة.');
+        return;
+      }
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('النص المستخرج'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
+              child: SelectableText(
+                result,
+                textDirection: TextDirection.rtl,
+                textAlign: TextAlign.right,
+              ),
+            ),
+          ),
+          actions: [
+            TextButton.icon(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: result));
+                if (dialogContext.mounted) {
+                  Navigator.of(dialogContext).pop();
+                }
+                _showMessage('تم نسخ النص.');
+              },
+              icon: const Icon(Icons.copy_rounded),
+              label: const Text('نسخ النص'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('إغلاق'),
+            ),
+          ],
+        ),
+      );
+    } catch (error) {
+      _showMessage('تعذر استخراج النص العربي: $error');
+    } finally {
+      if (mounted) setState(() => _recognizing = false);
+    }
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final image = filePath != null
+    final image = widget.filePath != null
         ? Image.file(
-            File(filePath!),
+            File(widget.filePath!),
             fit: BoxFit.contain,
             cacheWidth: 2400,
             cacheHeight: 2400,
@@ -28,7 +98,7 @@ class ImagePreviewScreen extends StatelessWidget {
             ),
           )
         : Image.memory(
-            bytes!,
+            widget.bytes!,
             fit: BoxFit.contain,
             cacheWidth: 2400,
             cacheHeight: 2400,
@@ -39,7 +109,24 @@ class ImagePreviewScreen extends StatelessWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(fileName, maxLines: 1, overflow: TextOverflow.ellipsis),
+        title: Text(
+          widget.fileName,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'استخراج النص العربي',
+            onPressed: _recognizing ? null : _extractArabicText,
+            icon: _recognizing
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.text_snippet_outlined),
+          ),
+        ],
       ),
       body: ColoredBox(
         color: Colors.black,
