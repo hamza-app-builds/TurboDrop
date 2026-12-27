@@ -650,7 +650,7 @@ class ResilientDownloadManager {
                 int.tryParse(rangeMatch.group(3)!) != totalBytes) {
               await res.drain<void>();
               throw HttpException(
-                'Invalid Content-Range for chunk undefined: $contentRange',
+                'Invalid Content-Range for chunk ${c.index}: $contentRange',
               );
             }
 
