@@ -1599,7 +1599,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> _loadTransferPreferences() async {
     try {
-      final preferences = await SharedPreferences.getInstance();
+      final preferences = SharedPreferencesAsync();
       final savedPriority = preferences.getString(
         _transferPriorityPreferenceKey,
       );
