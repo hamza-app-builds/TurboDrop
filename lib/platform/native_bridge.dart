@@ -182,6 +182,23 @@ class NativePlatformBridge {
     );
   }
 
+  /// Keeps Android LAN transfer alive while the activity is backgrounded.
+  /// Android owns the ongoing notification and foreground-service lifecycle.
+  static Future<bool> setTransferForegroundService({
+    required bool enabled,
+  }) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+    try {
+      return await _channel.invokeMethod<bool>(
+            'setTransferForegroundService',
+            {'enabled': enabled},
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<bool> requestStoragePermissions() async {
     if (!kIsWeb) {
       try {

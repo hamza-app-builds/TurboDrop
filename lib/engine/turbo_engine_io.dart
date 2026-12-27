@@ -10,6 +10,7 @@ import '../core/models.dart';
 import 'resilient_download_manager.dart';
 import 'turbo_engine.dart';
 import 'turbo_engine_stub.dart';
+import '../platform/native_bridge.dart';
 
 TurboEnginePlatform createTurboEnginePlatform() => _IoTurboEngine();
 
@@ -162,6 +163,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
       }
       _port = _server!.port;
       _server!.listen(_handleRequest);
+    }
+    if (Platform.isAndroid) {
+      await NativePlatformBridge.setTransferForegroundService(enabled: true);
     }
 
     await _startUdpDiscovery();
@@ -2226,6 +2230,9 @@ setInterval(loadFiles, 5000);
   @override
   Future<void> dispose() async {
     _beaconTimer?.cancel();
+    if (Platform.isAndroid) {
+      await NativePlatformBridge.setTransferForegroundService(enabled: false);
+    }
     await _server?.close(force: true);
     _udpSocket?.close();
     await _peerController.close();
