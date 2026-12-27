@@ -12,7 +12,7 @@ import 'turbo_engine_stub.dart';
 TurboEnginePlatform createTurboEnginePlatform() => _IoTurboEngine();
 
 class _IoTurboEngine implements TurboEnginePlatform {
-  static const int _maxChunkBytes = 8 * 1024 * 1024; // 8 MB hard cap per chunk
+  static const int _maxChunkBytes = 4 * 1024 * 1024; // 4 MB hard cap per chunk
   static const int _maxUploadBytes = 10 * 1024 * 1024 * 1024;
   static const int _maxUploadChunks = 20480;
   static const int _maxConcurrentUploads = 3;
@@ -1408,7 +1408,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
         req.response.statusCode = HttpStatus.requestEntityTooLarge;
         req.response.headers.contentType = ContentType.json;
         req.response.write(
-          jsonEncode({'ok': false, 'error': 'Chunk exceeds 8 MB safety limit'}),
+          jsonEncode({'ok': false, 'error': 'Chunk exceeds 4 MB safety limit'}),
         );
         await req.response.close();
         return;
