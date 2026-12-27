@@ -1323,8 +1323,8 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               'Hyper-Turbo (Maximum Overdrive)',
             ),
             subtitle: s.t(
-              '8x مسارات متوازية حقيقية • أولوية 5GHz • شرائح 1MB بأقصى سرعة فعلية',
-              '8x real parallel lanes • 5GHz priority • 1MB chunks max speed',
+              '24 مسار نقل متوازي فعلي • شرائح 1MB • استكمال آمن مع فحص سلامة كل شريحة',
+              '24 real parallel lanes • 1MB chunks • verified chunks and safe resume',
             ),
             accent: theme.primary,
             onTap: () => c.setSpeedProfile(SpeedProfile.hyperTurbo),
@@ -1339,8 +1339,8 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               'Turbo Standard (Balanced)',
             ),
             subtitle: s.t(
-              '4x مسارات متوازية حقيقية • شرائح 512KB سرعة عالية وثبات ممتاز',
-              '4x real parallel lanes • 512KB chunks for high speed & stability',
+              '16 مسار نقل متوازي فعلي • شرائح 768KB • توازن بين السرعة والثبات',
+              '16 real parallel lanes • 768KB chunks for balanced speed and stability',
             ),
             accent: theme.accent,
             onTap: () => c.setSpeedProfile(SpeedProfile.turboStandard),
@@ -1355,8 +1355,8 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               'Eco Background (Cool & Battery Safe)',
             ),
             subtitle: s.t(
-              '1x مسار هادئ • شرائح 256KB مثالي للملفات الطويلة وتقليل الحرارة',
-              '1x steady lane • 256KB chunks with minimal battery & heat',
+              'مساران اقتصاديان • شرائح 256KB • حمل أقل على البطارية والحرارة',
+              '2 efficient lanes • 256KB chunks to reduce battery and thermal load',
             ),
             accent: theme.success,
             onTap: () => c.setSpeedProfile(SpeedProfile.ecoBackground),
