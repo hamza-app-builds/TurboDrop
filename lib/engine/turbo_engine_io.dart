@@ -238,8 +238,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
                   ip: senderIp,
                   port: port,
                   protocolLabel: protocol,
-                  linkBand: ready ? '5GHz Ready to Receive' : '5GHz LAN Direct',
-                  estimatedMbps: 1200,
+                  linkBand: ready ? 'LAN Ready to Receive' : 'LAN Direct',
+                  estimatedMbps: 0,
                 ),
               );
 
@@ -467,8 +467,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
         protocolLabel: ready
             ? 'TurboDrop • مستعد للاستقبال ✅'
             : 'TurboDrop LAN Connected',
-        linkBand: ready ? '5GHz Ready to Receive' : '5GHz Direct LAN',
-        estimatedMbps: 1200,
+        linkBand: ready ? 'LAN Ready to Receive' : 'LAN Direct',
+        estimatedMbps: 0,
         sessionToken: peerToken,
         maxParallelStreams: max(
           1,
