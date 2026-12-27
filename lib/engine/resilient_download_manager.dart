@@ -315,6 +315,9 @@ class ResilientDownloadManager {
       int totalBytes = -1;
       String? serverEtag;
       bool supportsRange = false;
+      // Keep query parameters (including signed URL tokens) in the resource
+      // identity; fragments are not sent in HTTP requests.
+      final sourceIdentity = uri.replace(fragment: '').toString();
 
       for (var attempt = 0; attempt < maxRetriesPerChunk; attempt++) {
         try {
@@ -351,12 +354,20 @@ class ResilientDownloadManager {
                 jsonDecode(await metaFile.readAsString())
                     as Map<String, dynamic>;
             final savedTotal = saved['totalBytes'] as int?;
+            final savedSource = saved['sourceIdentity']?.toString();
             final savedEtag = saved['etag']?.toString();
-            final etagMatches =
-                serverEtag == null ||
-                savedEtag == null ||
+            final sourceMatches = savedSource == sourceIdentity;
+            // Missing validators and legacy manifests are never safe resume
+            // points, even when the reported file size happens to match.
+            final validatorMatches =
+                serverEtag != null &&
+                serverEtag.isNotEmpty &&
+                savedEtag != null &&
+                savedEtag.isNotEmpty &&
                 savedEtag == serverEtag;
-            if (savedTotal == totalBytes && etagMatches) {
+            if (savedTotal == totalBytes &&
+                sourceMatches &&
+                validatorMatches) {
               chunks = (saved['chunks'] as List<dynamic>)
                   .map(
                     (e) => ChunkCheckpoint.fromJson(e as Map<String, dynamic>),
@@ -389,7 +400,7 @@ class ResilientDownloadManager {
               ),
             );
           }
-          await _saveManifest(metaFile, totalBytes, serverEtag, chunks);
+          await _saveManifest(metaFile, totalBytes, serverEtag, sourceIdentity, chunks);
         }
 
         return await _runChunkedDownload(
@@ -401,6 +412,7 @@ class ResilientDownloadManager {
           finalFile: finalFile,
           totalBytes: totalBytes,
           serverEtag: serverEtag,
+          sourceIdentity: sourceIdentity,
           chunks: chunks,
           expectedChecksum: expectedShaOrCrc32,
           requestHeaders: requestHeaders,
@@ -447,6 +459,7 @@ class ResilientDownloadManager {
     required File finalFile,
     required int totalBytes,
     required String? serverEtag,
+    required String sourceIdentity,
     required List<ChunkCheckpoint> chunks,
     required String? expectedChecksum,
     required Map<String, String> requestHeaders,
@@ -536,7 +549,7 @@ class ResilientDownloadManager {
         if (await chunkFile.exists()) await chunkFile.delete();
       }
     }
-    await _saveManifest(metaFile, totalBytes, serverEtag, chunks);
+    await _saveManifest(metaFile, totalBytes, serverEtag, sourceIdentity, chunks);
 
     // Fetch independent ranges concurrently. Each chunk is written to its own
     // staging file, fsynced, CRC-checked, then checkpointed before it is counted.
@@ -546,7 +559,7 @@ class ResilientDownloadManager {
     Future<void> persistManifest() {
       final snapshot = List<ChunkCheckpoint>.from(chunks);
       manifestQueue = manifestQueue.then(
-        (_) => _saveManifest(metaFile, totalBytes, serverEtag, snapshot),
+        (_) => _saveManifest(metaFile, totalBytes, serverEtag, sourceIdentity, snapshot),
       );
       return manifestQueue;
     }
@@ -620,24 +633,36 @@ class ResilientDownloadManager {
             }
 
             final res = await req.close();
-            if (res.statusCode == HttpStatus.ok && c.startByte > 0) {
-              await res.drain<void>();
-              throw const HttpException(
-                'Server returned 200 instead of 206 (ETag changed mid-download)',
-              );
-            }
-            if (res.statusCode != HttpStatus.partialContent &&
-                res.statusCode != HttpStatus.ok) {
+            if (res.statusCode != HttpStatus.partialContent) {
               await res.drain<void>();
               throw HttpException('Unexpected HTTP ${res.statusCode}');
             }
 
-            final responseEtag = res.headers.value(HttpHeaders.etagHeader);
-            if (serverEtag != null &&
-                responseEtag != null &&
-                responseEtag != serverEtag) {
+            final contentRange =
+                res.headers.value(HttpHeaders.contentRangeHeader);
+            final rangeMatch = contentRange == null
+                ? null
+                : RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
+                    .firstMatch(contentRange);
+            if (rangeMatch == null ||
+                int.tryParse(rangeMatch.group(1)!) != c.startByte ||
+                int.tryParse(rangeMatch.group(2)!) != c.endByte ||
+                int.tryParse(rangeMatch.group(3)!) != totalBytes) {
               await res.drain<void>();
-              throw const HttpException('ETag changed during ranged transfer');
+              throw HttpException(
+                'Invalid Content-Range for chunk undefined: $contentRange',
+              );
+            }
+
+            final responseEtag =
+                res.headers.value(HttpHeaders.etagHeader) ??
+                res.headers.value(HttpHeaders.lastModifiedHeader);
+            if (serverEtag != null &&
+                (responseEtag == null || responseEtag != serverEtag)) {
+              await res.drain<void>();
+              throw const HttpException(
+                'Missing or changed resource validator during ranged transfer',
+              );
             }
             final serverChunkCrc =
                 res.headers.value('x-chunk-crc32')?.toUpperCase();
@@ -879,12 +904,14 @@ class ResilientDownloadManager {
     File metaFile,
     int totalBytes,
     String? etag,
+    String sourceIdentity,
     List<ChunkCheckpoint> chunks,
   ) async {
     await metaFile.writeAsString(
       jsonEncode({
         'totalBytes': totalBytes,
         'etag': etag,
+        'sourceIdentity': sourceIdentity,
         'updatedAt': DateTime.now().toIso8601String(),
         'chunks': chunks.map((c) => c.toJson()).toList(),
       }),
