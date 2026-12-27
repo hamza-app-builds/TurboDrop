@@ -38,7 +38,7 @@
 - [الوثيقة الشاملة للمشروع](docs/TURBODROP_BLUEPRINT.md)
 - [مواصفات AI Face-Pick وحماية الإنترنت أثناء النقل](docs/AI_FACE_PICK_AND_NETWORK_QOS.md)
 - [خطة تنفيذ جميع الميزات وقبولها وحالة التنفيذ](docs/TURBODROP_ALL_FEATURES_IMPLEMENTATION.md)
-- File Center: built-in PDF/Office/CSV/text/Markdown reader, ZIP creation, and ZIP/RAR/7z/TAR-family extraction on native platforms. RAR creation is not offered; web archive save integration remains pending.
+- File Center: built-in PDF/Office/CSV/text/Markdown reader, zoomable JPG/JPEG/PNG/WebP/GIF/BMP image preview, ZIP creation, and ZIP/RAR/7z/TAR-family extraction on native platforms. RAR creation is not offered; web archive save integration remains pending.
 
 ## 🛠️ البناء والاختبار
 
