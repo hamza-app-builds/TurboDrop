@@ -95,6 +95,10 @@ void main() {
       final iosHtml = await utf8.decoder.bind(res).join();
       expect(iosHtml.contains('TurboDrop'), isTrue);
       expect(iosHtml.contains('iPhone'), isTrue);
+      expect(iosHtml.contains('MAX_STREAMS = 24'), isTrue);
+      expect(iosHtml.contains('/api/turbodrop/upload-status'), isTrue);
+      expect(iosHtml.contains('Promise.allSettled'), isTrue);
+      expect(iosHtml.contains('expectedCrc32'), isTrue);
 
       // Authenticated upload endpoint rejects a chunk larger than its hard cap.
       req = await client.postUrl(
@@ -210,6 +214,22 @@ void main() {
         '${receiverNewFolder.path}/real_family_photo (1).jpg',
       );
       expect(await collisionSafeFile.exists(), isTrue);
+      expect(await collisionSafeFile.readAsBytes(), equals(secondPayload));
+
+      // Lost commit acknowledgements are idempotent: retrying the same transfer
+      // must return the saved receipt rather than create a third copy.
+      final repeatedResult = await sender.sendRealFileToPeer(
+        peer: discoveredPeer,
+        filePath: secondSrcFile.path,
+        fileName: 'real_family_photo.jpg',
+        senderName: 'Sender Phone A',
+        speedProfile: SpeedProfile.hyperTurbo,
+      );
+      expect(repeatedResult.success, isTrue, reason: repeatedResult.errorMessage);
+      expect(
+        await File('${receiverNewFolder.path}/real_family_photo (2).jpg').exists(),
+        isFalse,
+      );
       expect(await collisionSafeFile.readAsBytes(), equals(secondPayload));
     },
   );
