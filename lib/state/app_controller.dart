@@ -1440,7 +1440,19 @@ class AppController extends ChangeNotifier {
     }
 
     if (payload.sessionToken.length < 32 ||
-        !RegExp(r'^[a-fA-F0-9]{32,} & shows live connecting feedback!
+        !RegExp(r'^[a-fA-F0-9]{32,}$').hasMatch(payload.sessionToken)) {
+      final message = s.t(
+        '❌ رمز الاقتران غير صالح أو غير موجود. افتح شاشة QR من الجهاز الآخر وامسح الرمز الجديد.',
+        '❌ Missing or invalid pairing token. Open the other device QR screen and scan its current code.',
+      );
+      return QrPairingOutcome(success: false, message: message);
+    }
+
+    if (!isSendMode) {
+      setSpeedProfile(payload.speedProfile);
+    }
+
+    // Ensure ActiveTransferSession exists & shows live connecting feedback!
     if (_activeSession == null) {
       beginSessionForUi(
         isOutgoing: isSendMode,
