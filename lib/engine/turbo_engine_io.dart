@@ -834,9 +834,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
         final partFile = File(
           '${targetDir.path}${Platform.pathSeparator}$safeName.tdpart',
         );
-        final finalFile = File(
-          '${targetDir.path}${Platform.pathSeparator}$safeName',
-        );
         final sw = Stopwatch()..start();
         var downloaded = 0;
 
