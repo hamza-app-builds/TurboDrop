@@ -1402,19 +1402,17 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final chunkFile = File(
         '${stageDir.path}${Platform.pathSeparator}chunk_${chunkIdx.toString().padLeft(6, '0')}.part',
       );
-      await chunkFile.writeAsBytes(bytes, flush: true);
-
       final chunkLengths = _incomingChunkLengths.putIfAbsent(uploadId, () => {});
       final previousChunkLength = chunkLengths[chunkIdx] ?? 0;
       final receivedNow = (_incomingBytesByUpload[uploadId] ?? 0) -
           previousChunkLength + bytes.length;
       if (receivedNow > _maxUploadBytes || (totalBytes > 0 && receivedNow > totalBytes)) {
-        await chunkFile.delete();
         req.response.statusCode = HttpStatus.requestEntityTooLarge;
         req.response.write(jsonEncode({'ok': false, 'error': 'Upload exceeds declared size limit'}));
         await req.response.close();
         return;
       }
+      await chunkFile.writeAsBytes(bytes, flush: true);
       chunkLengths[chunkIdx] = bytes.length;
       _incomingBytesByUpload[uploadId] = receivedNow;
       final watch = _incomingWatchByUpload.putIfAbsent(
