@@ -30,7 +30,8 @@ class _FileCenterScreenState extends State<FileCenterScreen> {
       }.toList(),
     );
     if (file == null || !mounted) return;
-    if (file.size > 100 * 1024 * 1024) {
+    final fileLength = file.lengthSync() ?? await file.length();
+    if (fileLength != null && fileLength > 100 * 1024 * 1024) {
       _showMessage('الحد الأقصى لفتح الملف داخل المعاينة هو 100 ميجابايت.');
       return;
     }
