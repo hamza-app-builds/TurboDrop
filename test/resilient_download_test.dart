@@ -111,6 +111,10 @@ void main() {
           final parts = range.substring(6).split('-');
           final start = int.parse(parts[0]);
           final end = min(int.parse(parts[1]), zipBytes.length - 1);
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/${zipBytes.length}',
+          );
           final slice = Uint8List.fromList(zipBytes.sublist(start, end + 1));
           final trueCrc = Crc32.hex(slice);
 
@@ -176,6 +180,173 @@ void main() {
       // Atomic staging artifacts must be cleaned up on commit.
       expect(await File('${result.finalPath}.tdpart').exists(), isFalse);
       expect(await File('${result.finalPath}.tdmeta.json').exists(), isFalse);
+    },
+  );
+
+  test(
+    'resume manifest is rejected when the source URL changes and validators are absent',
+    () async {
+      final zipBytes = buildValidTestZip(512 * 1024);
+      final tempDir = await Directory.systemTemp.createTemp('td_source_identity_test');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      var failResourceAOnce = true;
+      var resourceBFirstRangeRequests = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        // Deliberately omit ETag and Last-Modified on both HEAD and GET.
+        if (req.method == 'HEAD') {
+          req.response.contentLength = zipBytes.length;
+          req.response.statusCode = HttpStatus.ok;
+          await req.response.close();
+          return;
+        }
+
+        final range = req.headers.value(HttpHeaders.rangeHeader)!;
+        final bounds = range.substring(6).split('-');
+        final start = int.parse(bounds[0]);
+        final end = int.parse(bounds[1]);
+
+        if (req.uri.path == '/resource-a' &&
+            start == 64 * 1024 &&
+            failResourceAOnce) {
+          failResourceAOnce = false;
+          req.response.statusCode = HttpStatus.serviceUnavailable;
+          await req.response.close();
+          return;
+        }
+        if (req.uri.path == '/resource-b' && start == 0) {
+          resourceBFirstRangeRequests++;
+        }
+
+        final bytes = Uint8List.fromList(zipBytes.sublist(start, end + 1));
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$end/${zipBytes.length}',
+        );
+        req.response.headers.set('X-Chunk-CRC32', Crc32.hex(bytes));
+        req.response.contentLength = bytes.length;
+        req.response.add(bytes);
+        await req.response.close();
+      });
+
+      final baseUrl = 'http://127.0.0.1:${server.port}';
+      final first = await ResilientDownloadManager(
+        chunkSizeBytes: 64 * 1024,
+        maxRetriesPerChunk: 1,
+        maxParallelChunks: 1,
+      ).download(
+        id: 'source-identity',
+        url: '$baseUrl/resource-a',
+        destinationDir: tempDir.path,
+        fileName: 'same-name.zip',
+        expectedShaOrCrc32: Crc32.hex(zipBytes),
+      );
+      expect(first.state, DownloadState.failed);
+      expect(await File('${first.finalPath}.tdmeta.json').exists(), isTrue);
+
+      final resumed = await ResilientDownloadManager(
+        chunkSizeBytes: 64 * 1024,
+        maxRetriesPerChunk: 2,
+        maxParallelChunks: 1,
+      ).download(
+        id: 'source-identity',
+        url: '$baseUrl/resource-b',
+        destinationDir: tempDir.path,
+        fileName: 'same-name.zip',
+        expectedShaOrCrc32: Crc32.hex(zipBytes),
+      );
+
+      expect(resumed.state, DownloadState.completed);
+      expect(resourceBFirstRangeRequests, 1);
+      expect(await File(resumed.finalPath).readAsBytes(), equals(zipBytes));
+    },
+  );
+
+  test(
+    'resume manifest is rejected when the server validator changes',
+    () async {
+      final zipBytes = buildValidTestZip(512 * 1024);
+      final tempDir = await Directory.systemTemp.createTemp('td_etag_change_test');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      var etag = '"resource-v1"';
+      var failSecondChunkOnce = true;
+      var firstRangeRequests = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        req.response.headers.set(HttpHeaders.etagHeader, etag);
+        if (req.method == 'HEAD') {
+          req.response.contentLength = zipBytes.length;
+          req.response.statusCode = HttpStatus.ok;
+          await req.response.close();
+          return;
+        }
+
+        final range = req.headers.value(HttpHeaders.rangeHeader)!;
+        final bounds = range.substring(6).split('-');
+        final start = int.parse(bounds[0]);
+        final end = int.parse(bounds[1]);
+        if (start == 0) firstRangeRequests++;
+        if (start == 64 * 1024 && failSecondChunkOnce) {
+          failSecondChunkOnce = false;
+          req.response.statusCode = HttpStatus.serviceUnavailable;
+          await req.response.close();
+          return;
+        }
+
+        final bytes = Uint8List.fromList(zipBytes.sublist(start, end + 1));
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$end/${zipBytes.length}',
+        );
+        req.response.headers.set('X-Chunk-CRC32', Crc32.hex(bytes));
+        req.response.contentLength = bytes.length;
+        req.response.add(bytes);
+        await req.response.close();
+      });
+
+      final url = 'http://127.0.0.1:${server.port}/etag.zip';
+      final first = await ResilientDownloadManager(
+        chunkSizeBytes: 64 * 1024,
+        maxRetriesPerChunk: 1,
+        maxParallelChunks: 1,
+      ).download(
+        id: 'etag-change',
+        url: url,
+        destinationDir: tempDir.path,
+        fileName: 'etag.zip',
+        expectedShaOrCrc32: Crc32.hex(zipBytes),
+      );
+      expect(first.state, DownloadState.failed);
+      expect(firstRangeRequests, 1);
+
+      etag = '"resource-v2"';
+      final second = await ResilientDownloadManager(
+        chunkSizeBytes: 64 * 1024,
+        maxRetriesPerChunk: 2,
+        maxParallelChunks: 1,
+      ).download(
+        id: 'etag-change',
+        url: url,
+        destinationDir: tempDir.path,
+        fileName: 'etag.zip',
+        expectedShaOrCrc32: Crc32.hex(zipBytes),
+      );
+
+      expect(second.state, DownloadState.completed);
+      expect(firstRangeRequests, 2);
+      expect(await File(second.finalPath).readAsBytes(), equals(zipBytes));
     },
   );
 
