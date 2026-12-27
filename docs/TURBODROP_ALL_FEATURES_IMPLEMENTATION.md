@@ -155,9 +155,21 @@ Not yet complete:
   telemetry into the policy. It also does not persist these user settings.
 - Web Drop/Safari upload still has its separate browser-side concurrency path;
   it is not yet governed by this preference control.
-- The built-in universal document reader and archive manager are not yet
-  implemented. ZIP creation/extraction and RAR extraction must be integrated
-  with reviewed dependencies and platform-specific tests.
+- Added a File Center tab and integrated the MIT-licensed Document Viewer Plus
+  reader for PDF, DOC/DOCX, PPT/PPTX, XLS/XLSX, CSV, TXT and Markdown. It can
+  open locally picked documents and transferred documents. It is not a promise
+  to render every proprietary/damaged file perfectly; unsupported formats need
+  the external-app fallback. Arabic OCR is not yet wired into this reader.
+- Added a native-platform archive manager using the MIT-licensed koni_archive
+  package: streamed ZIP creation; archive listing; and bounded extraction for
+  ZIP, RAR, 7z and supported TAR/compressed variants. RAR is read/extract only;
+  RAR creation is deliberately not offered. The web archive UI is still
+  disabled pending a browser save/download implementation.
+- Added ZIP round-trip, overwrite-protection and path-traversal regression tests.
+  The archive dependency is from an unverified publisher with a small public
+  footprint; it requires independent source review and real-device validation
+  before a public release. Its size/count/decode guards and path checks are
+  defense-in-depth, not a substitute for that review.
 - AI face grouping, image semantic search, OCR indexing, multi-recipient
   sessions, scheduled transfers, full process-death recovery, and native iOS
   integration remain implementation work, not completed capabilities.
