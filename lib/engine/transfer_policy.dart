@@ -73,8 +73,8 @@ class TransferPolicy {
     required TransferNetworkSnapshot network,
     required int profileMaxStreams,
   }) {
-    final peerCap = network.peerMaxStreams.clamp(1, 20);
-    final profileCap = profileMaxStreams.clamp(1, 20);
+    final peerCap = network.peerMaxStreams.clamp(1, 20).toInt();
+    final profileCap = profileMaxStreams.clamp(1, 20).toInt();
     final hardwareCap = peerCap < profileCap ? peerCap : profileCap;
 
     var priorityCap = switch (priority) {
@@ -83,9 +83,9 @@ class TransferPolicy {
       TransferPriority.internetFirst => 4,
     };
 
-    final loss = (network.packetLossPercent ?? 0).clamp(0, 100);
+    final loss = (network.packetLossPercent ?? 0).clamp(0, 100).toDouble();
     final rtt = network.roundTripMs;
-    final thermal = network.thermalPressure.clamp(0, 1);
+    final thermal = network.thermalPressure.clamp(0, 1).toDouble();
 
     // Back off quickly on congestion/heat. These are app-level limits only.
     if (loss >= 5 || (rtt != null && rtt >= 250)) {
