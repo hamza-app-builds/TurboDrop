@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -124,17 +125,20 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
-          IconButton(
-            tooltip: 'استخراج النص العربي',
-            onPressed: _recognizing ? null : _extractArabicText,
-            icon: _recognizing
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.text_snippet_outlined),
-          ),
+          if (!kIsWeb &&
+              (defaultTargetPlatform == TargetPlatform.android ||
+                  defaultTargetPlatform == TargetPlatform.iOS))
+            IconButton(
+              tooltip: 'استخراج النص العربي',
+              onPressed: _recognizing ? null : _extractArabicText,
+              icon: _recognizing
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.text_snippet_outlined),
+            ),
         ],
       ),
       body: ColoredBox(
