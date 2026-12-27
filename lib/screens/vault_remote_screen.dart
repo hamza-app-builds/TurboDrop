@@ -379,6 +379,36 @@ class _VaultRemoteScreenState extends State<VaultRemoteScreen> {
                         ),
                     ],
                   ),
+                ] else if (!c.hasVaultPinSetup) ...[
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: theme.surfaceElevated,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Column(
+                      children: [
+                        Text(
+                          s.t(
+                            'لا توجد أرقام سرية افتراضية. أنشئ رمزاً رئيسياً ورمز تمويه مختلفين قبل استخدام الخزنة.',
+                            'No default PIN is configured. Create two different secure passphrases before using the vault.',
+                          ),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: theme.textSecondary, fontSize: 12),
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            onPressed: () => _showPinSettingsDialog(context),
+                            icon: const Icon(Icons.lock_reset_rounded),
+                            label: Text(s.t('إعداد رموز الخزنة', 'Set Vault Passphrases')),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ] else ...[
                   Row(
                     children: [
@@ -389,8 +419,8 @@ class _VaultRemoteScreenState extends State<VaultRemoteScreen> {
                           keyboardType: TextInputType.number,
                           decoration: InputDecoration(
                             hintText: s.t(
-                              'الرمز السري (2026) أو رمز التمويه (0000)',
-                              'PIN (2026) or Decoy Ghost PIN (0000)',
+                              'أدخل رمز الخزنة',
+                              'Enter your vault passphrase',
                             ),
                             hintStyle: TextStyle(
                               fontSize: 12,
@@ -1013,19 +1043,21 @@ class _VaultRemoteScreenState extends State<VaultRemoteScreen> {
           children: [
             TextField(
               controller: mainPin,
-              keyboardType: TextInputType.number,
+              obscureText: true,
+              keyboardType: TextInputType.visiblePassword,
               decoration: InputDecoration(
-                labelText: s.t('الرمز السري الرئيسي (4 أرقام+)', 'Main Vault PIN'),
+                labelText: s.t('الرمز الرئيسي (8 أحرف/أرقام على الأقل)', 'Main passphrase (8+ characters)'),
               ),
             ),
             const SizedBox(height: 10),
             TextField(
               controller: decoyPin,
-              keyboardType: TextInputType.number,
+              obscureText: true,
+              keyboardType: TextInputType.visiblePassword,
               decoration: InputDecoration(
                 labelText: s.t(
-                  'رمز خزنة التمويه الوهمية 👻 (مختلف)',
-                  'Decoy Ghost Vault PIN 👻',
+                  'رمز التمويه المختلف (8 أحرف/أرقام على الأقل)',
+                  'Different decoy passphrase (8+ characters)',
                 ),
               ),
             ),
@@ -1042,7 +1074,7 @@ class _VaultRemoteScreenState extends State<VaultRemoteScreen> {
                 newMainPin: mainPin.text.trim(),
                 newDecoyPin: decoyPin.text.trim(),
               );
-              if (ctx.mounted) Navigator.pop(ctx);
+              if (ctx.mounted && c.hasVaultPinSetup) Navigator.pop(ctx);
             },
             child: Text(s.t('حفظ', 'Save')),
           ),
