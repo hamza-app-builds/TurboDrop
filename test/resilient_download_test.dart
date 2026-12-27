@@ -213,7 +213,7 @@ void main() {
         req.response.headers.set(HttpHeaders.etagHeader, '"parallel-v1"');
         req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
         if (req.method == 'HEAD') {
-          req.response.contentLength = zipBytes.length;
+          req.response.headers.contentLength = zipBytes.length;
           req.response.statusCode = HttpStatus.ok;
           await req.response.close();
           return;
@@ -230,7 +230,7 @@ void main() {
           req.response.statusCode = HttpStatus.partialContent;
           req.response.headers.set('Content-Range', 'bytes $start-$end/${zipBytes.length}');
           req.response.headers.set('X-Chunk-CRC32', Crc32.hex(bytes));
-          req.response.contentLength = bytes.length;
+          req.response.headers.contentLength = bytes.length;
           req.response.add(bytes);
           await req.response.close();
         } finally {
@@ -274,7 +274,7 @@ void main() {
         req.response.headers.set(HttpHeaders.etagHeader, '"resume-v1"');
         req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
         if (req.method == 'HEAD') {
-          req.response.contentLength = zipBytes.length;
+          req.response.headers.contentLength = zipBytes.length;
           req.response.statusCode = HttpStatus.ok;
           await req.response.close();
           return;
@@ -293,7 +293,7 @@ void main() {
         req.response.statusCode = HttpStatus.partialContent;
         req.response.headers.set('Content-Range', 'bytes $start-$end/${zipBytes.length}');
         req.response.headers.set('X-Chunk-CRC32', Crc32.hex(bytes));
-        req.response.contentLength = bytes.length;
+        req.response.headers.contentLength = bytes.length;
         req.response.add(bytes);
         await req.response.close();
       });
