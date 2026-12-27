@@ -176,5 +176,8 @@ Not yet complete:
 - No device-level internet fairness benchmark has been run. A concurrency cap
   is a useful control, not proof of zero impact on shared Wi-Fi.
 
-The current CI run for the integrated lane-control change is pending/running;
-do not treat it as passing until GitHub Actions reports a successful conclusion.
+At commit `7579a2ff6031097eafd2be92635972a9a17c61ea`, GitHub Actions reports
+`flutter pub get`, `flutter analyze`, and all **28 automated tests** successful.
+Android APK and Windows/Linux/Web build jobs were queued after verification;
+their final outcomes are not yet confirmed. No physical-device validation has
+been completed.
