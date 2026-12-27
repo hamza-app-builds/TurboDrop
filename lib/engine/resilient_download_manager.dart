@@ -345,7 +345,7 @@ class ResilientDownloadManager {
       List<ChunkCheckpoint> chunks = [];
       if (supportsRange && totalBytes > 0) {
         var canReuse = false;
-        if (await metaFile.exists() && await partFile.exists()) {
+        if (await metaFile.exists()) {
           try {
             final saved =
                 jsonDecode(await metaFile.readAsString())
