@@ -537,8 +537,9 @@ class _IoVaultEngine implements VaultEngineDelegate {
     }
   }
 
-  /// Full-file cryptographic shred: overwrites ENTIRE encrypted file with
-  /// random bytes + zeros before unlinking so recovery tools cannot reconstruct it.
+  /// Best-effort logical overwrite before unlinking. Flash storage controllers,
+  /// wear-leveling, snapshots, and backups can retain old physical blocks; this
+  /// operation is NOT a guarantee of secure erasure.
   @override
   Future<void> shredEntry(
     String entryId, {
@@ -549,7 +550,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
     if (await f.exists()) {
       try {
         final len = await f.length();
-        final raf = await f.open(mode: FileMode.writeOnlyAppend);
+        final raf = await f.open(mode: FileMode.writeOnly);
         try {
           await raf.setPosition(0);
           final wipeBuf = Uint8List(256 * 1024);
