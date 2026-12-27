@@ -1,6 +1,6 @@
 # AI Face-Pick Share + Network-Friendly Transfer — Implementation Contract
 
-Status: **specified, not yet implemented**. Do not advertise face identity grouping or internet QoS as available until the acceptance tests below pass on real Android devices.
+Status: **partially implemented; not release-ready**. A deterministic embedding-clustering core and unit tests exist, but face detection, a licensed bundled embedding model, gallery scanning, encrypted cache, review UI, and real-device accuracy tests are still missing. Network lane/priority controls are integrated at a basic concurrency-policy level; live congestion telemetry and fairness benchmarks remain outstanding. Do not advertise complete face grouping or adaptive internet QoS until the acceptance tests below pass.
 
 ## 1. AI Face-Pick Share
 
