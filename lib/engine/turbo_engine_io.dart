@@ -45,6 +45,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
   final Map<String, Stopwatch> _incomingWatchByUpload = {};
   final Map<String, Map<int, int>> _incomingChunkLengths = {};
   final Set<String> _activeIncomingUploads = {};
+  final Map<String, DateTime> _incomingUploadTouchedAt = {};
 
   String _generateSecureToken() => List.generate(
     16,
@@ -1337,6 +1338,24 @@ class _IoTurboEngine implements TurboEnginePlatform {
         await req.response.close();
         return;
       }
+      final now = DateTime.now();
+      final expiredUploads = _incomingUploadTouchedAt.entries
+          .where((entry) => now.difference(entry.value) > const Duration(minutes: 15))
+          .map((entry) => entry.key)
+          .toList();
+      for (final expiredId in expiredUploads) {
+        _activeIncomingUploads.remove(expiredId);
+        _incomingUploadTouchedAt.remove(expiredId);
+        _incomingBytesByUpload.remove(expiredId);
+        _incomingWatchByUpload.remove(expiredId);
+        _incomingChunkLengths.remove(expiredId);
+        final expiredDir = Directory(
+          '${_storageDir().path}${Platform.pathSeparator}.td_stage_$expiredId',
+        );
+        if (await expiredDir.exists()) {
+          try { await expiredDir.delete(recursive: true); } catch (_) {}
+        }
+      }
       if (req.contentLength > _maxChunkBytes) {
         req.response.statusCode = HttpStatus.requestEntityTooLarge;
         await req.response.close();
@@ -1349,6 +1368,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
         await req.response.close();
         return;
       }
+      _activeIncomingUploads.add(uploadId);
+      _incomingUploadTouchedAt[uploadId] = now;
       final fileNameHeader = req.headers.value('x-turbo-file-name');
       final fileName = _sanitizeName(
         fileNameHeader != null
@@ -1438,7 +1459,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       }
       await chunkFile.writeAsBytes(bytes, flush: true);
       chunkLengths[chunkIdx] = bytes.length;
-      _activeIncomingUploads.add(uploadId);
+      _incomingUploadTouchedAt[uploadId] = DateTime.now();
       _incomingBytesByUpload[uploadId] = receivedNow;
       final watch = _incomingWatchByUpload.putIfAbsent(
         uploadId,
@@ -1586,6 +1607,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       _incomingBytesByUpload.remove(uploadId);
       _incomingChunkLengths.remove(uploadId);
       _activeIncomingUploads.remove(uploadId);
+      _incomingUploadTouchedAt.remove(uploadId);
       final sec = max((watch?.elapsedMilliseconds ?? 100) / 1000.0, 0.05);
       final avgSpeed = (totalLen / (1024 * 1024)) / sec;
 
