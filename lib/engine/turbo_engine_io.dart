@@ -1663,12 +1663,15 @@ class _IoTurboEngine implements TurboEnginePlatform {
           receipt['originalName'] == fileName &&
           (expectedTotalBytes == null || receipt['sizeBytes'] == expectedTotalBytes) &&
           (requestedCrc.isEmpty || receipt['crc32'] == requestedCrc)) {
+        final receiptSavedName = receipt['savedName'].toString();
+        final receiptSavedPath =
+            '${dir.path}${Platform.pathSeparator}$receiptSavedName';
         req.response.statusCode = HttpStatus.ok;
         req.response.headers.contentType = ContentType.json;
         req.response.write(jsonEncode({
           'ok': true,
-          'savedPath': '${dir.path}${Platform.pathSeparator}${receipt['savedName']}',
-          'fileName': receipt['savedName'],
+          'savedPath': receiptSavedPath,
+          'fileName': receiptSavedName,
           'sizeBytes': receipt['sizeBytes'],
           'crc32': receipt['crc32'],
           'alreadyCommitted': true,
@@ -1910,7 +1913,7 @@ async function fileCrc32(file){
   }
   return ((c^0xFFFFFFFF)>>>0).toString(16).padStart(8,'0').toUpperCase();
 }
-function safeFileName(v){return String(v).replace(/[^a-zA-Z0-9._\-\u0600-\u06FF ]/g,'_').replace(/^\.+/,'').trim();}
+function safeFileName(v){return String(v).replace(/[^a-zA-Z0-9._\u0600-\u06FF -]/g,'_').replace(/^[.]+/,'').trim();}
 function fmt(b){if(b<1024)return b+' B';if(b<1048576)return (b/1024).toFixed(1)+' KB';return (b/1048576).toFixed(2)+' MB';}
 function escapeHtml(v){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function updateUploadProgress(fi,files,totalBatchBytes,sentBatchBytes){
