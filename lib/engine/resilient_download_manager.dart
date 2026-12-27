@@ -329,9 +329,10 @@ class ResilientDownloadManager {
 
           if (headRes.statusCode >= 200 && headRes.statusCode < 400) {
             totalBytes = headRes.contentLength;
-            serverEtag =
-                headRes.headers.value(HttpHeaders.etagHeader) ??
-                headRes.headers.value(HttpHeaders.lastModifiedHeader);
+            // ETag is the only accepted resume validator. Last-Modified
+            // is intentionally not mixed into this field because it has
+            // different semantics and can change independently.
+            serverEtag = headRes.headers.value(HttpHeaders.etagHeader);
             final acceptRanges =
                 headRes.headers.value(HttpHeaders.acceptRangesHeader) ?? '';
             supportsRange =
@@ -655,8 +656,7 @@ class ResilientDownloadManager {
             }
 
             final responseEtag =
-                res.headers.value(HttpHeaders.etagHeader) ??
-                res.headers.value(HttpHeaders.lastModifiedHeader);
+                res.headers.value(HttpHeaders.etagHeader);
             if (serverEtag != null &&
                 (responseEtag == null || responseEtag != serverEtag)) {
               await res.drain<void>();
