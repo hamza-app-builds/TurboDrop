@@ -76,6 +76,7 @@ void main() {
       final infoBody = await utf8.decoder.bind(res).join();
       expect(infoBody.contains('destinationFolder'), isFalse);
       expect(infoBody.contains(secretDownloadDir.path), isFalse);
+      expect(infoBody.contains('pairingToken'), isFalse);
 
       // 5. Authenticated /api/turbodrop/files returns ONLY staged files — never destinationFolder!
       req = await client.getUrl(Uri.parse('$base/api/turbodrop/files'));
@@ -163,10 +164,11 @@ void main() {
       receiver.onIncomingProgress.listen(recvProgressEvents.add);
       receiver.onIncomingWebFile.listen(recvFiles.add);
 
-      // Probe Receiver (inherits pairingToken automatically when receive mode is active)
+      // Probe Receiver using the session token obtained from its explicit QR.
       final discoveredPeer = await sender.probePeerByIp(
         '127.0.0.1',
         port: recvStatus.port,
+        sessionToken: recvStatus.sessionToken,
       );
       expect(discoveredPeer, isNotNull);
       expect(discoveredPeer!.name, 'Receiver Phone B');
