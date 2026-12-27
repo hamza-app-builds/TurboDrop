@@ -1734,7 +1734,8 @@ class AppController extends ChangeNotifier {
     _failedVaultAttempts++;
     if (_failedVaultAttempts >= 5) {
       final lockoutSeconds = (30 * (1 << (_failedVaultAttempts - 5).clamp(0, 5)))
-          .clamp(30, 900);
+          .clamp(30, 900)
+          .toInt();
       _vaultLockoutUntil = now.add(Duration(seconds: lockoutSeconds));
     }
     final masked = '•' * enteredPin.length.clamp(1, 8);
