@@ -54,8 +54,13 @@ class ArchiveManagerService {
     String? password,
     void Function(int completed, int total)? onProgress,
   }) async {
-    final root = p.normalize(Directory(destinationDirectory).absolute.path);
-    await Directory(root).create(recursive: true);
+    final requestedRoot = p.normalize(
+      Directory(destinationDirectory).absolute.path,
+    );
+    await Directory(requestedRoot).create(recursive: true);
+    // Resolve the selected root once so all later containment checks use its
+    // canonical path rather than a caller-supplied symlink alias.
+    final root = await Directory(requestedRoot).resolveSymbolicLinks();
 
     final archive = await openArchiveFile(
       archivePath,
@@ -83,11 +88,12 @@ class ArchiveManagerService {
 
       for (final directory in entries.where((entry) => entry.isDirectory)) {
         if (directory.path.isEmpty || directory.pathEscapedRoot) continue;
+        _validateArchiveEntryPath(directory.path);
         final target = p.normalize(p.join(root, directory.path));
         if (!_isInside(root, target)) {
           throw const FormatException('مسار مجلد غير آمن داخل الأرشيف.');
         }
-        await Directory(target).create(recursive: true);
+        await _ensureSafeDirectory(root, target);
       }
 
       var completed = 0;
@@ -100,12 +106,13 @@ class ArchiveManagerService {
           throw FormatException('ملف أكبر من الحد المسموح: ${entry.path}');
         }
 
+        _validateArchiveEntryPath(entry.path);
         final target = p.normalize(p.join(root, entry.path));
         if (!_isInside(root, target)) {
           throw FormatException('تم رفض مسار خارج مجلد الاستخراج: ${entry.path}');
         }
         final outputPath = await _collisionFreePath(target);
-        await Directory(p.dirname(outputPath)).create(recursive: true);
+        await _ensureSafeDirectory(root, p.dirname(outputPath));
 
         final outputFile = File(outputPath);
         final sink = outputFile.openWrite();
@@ -202,6 +209,41 @@ class ArchiveManagerService {
       rethrow;
     }
     return outputPath;
+  }
+
+  static void _validateArchiveEntryPath(String path) {
+    final normalized = path.replaceAll('\\\\', '/');
+    if (normalized.startsWith('/') ||
+        RegExp(r'^[A-Za-z]:').hasMatch(normalized) ||
+        normalized.split('/').any((part) => part == '..')) {
+      throw FormatException('مسار أرشيف غير آمن: $path');
+    }
+  }
+
+  /// Creates parent directories one component at a time and rejects symlinks.
+  /// This narrows symlink traversal risks; it cannot eliminate filesystem
+  /// races on platforms without an openat/O_NOFOLLOW style API.
+  static Future<void> _ensureSafeDirectory(String root, String directory) async {
+    final normalized = p.normalize(directory);
+    if (!_isInside(root, normalized)) {
+      throw const FormatException('مجلد خارج نطاق الاستخراج.');
+    }
+    final relative = p.relative(normalized, from: root);
+    if (relative == '.') return;
+    var current = root;
+    for (final part in p.split(relative)) {
+      if (part.isEmpty || part == '.') continue;
+      current = p.join(current, part);
+      final type = await FileSystemEntity.type(current, followLinks: false);
+      if (type == FileSystemEntityType.link) {
+        throw FormatException('تم رفض مجلد رمزي داخل مسار الاستخراج: $current');
+      }
+      if (type == FileSystemEntityType.notFound) {
+        await Directory(current).create();
+      } else if (type != FileSystemEntityType.directory) {
+        throw FormatException('المسار ليس مجلدًا: $current');
+      }
+    }
   }
 
   static bool _isInside(String root, String target) =>
