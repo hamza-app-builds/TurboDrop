@@ -908,7 +908,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
         }
 
         final identity = utf8.encode(
-          '${peer.name}:${peer.port}|${safeName}|$totalBytes|$etag',
+          '${peer.name}:${peer.port}|$safeName|$totalBytes|$etag',
         );
         final digest = await Sha256().hash(identity);
         final transferId =
