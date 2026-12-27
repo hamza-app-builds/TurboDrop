@@ -256,3 +256,11 @@ been completed.
 - The OCR service explicitly rejects Web/Desktop calls, preventing the plugin's Web CDN loader from being invoked and limiting the feature to native Android/iOS for now.
 - The plugin's desktop native targets require Tesseract/Leptonica development libraries. CI now installs those dependencies for Linux and Tesseract for Windows before building. Linux end-user packaging still needs a bundled/system-library decision before enabling OCR there.
 - Unit tests cover empty input, normal input, and the 20 MiB limit. Real recognition accuracy/performance still requires representative Arabic scans and physical Android/iOS devices.
+
+
+## Android release-build diagnosis — 2026-12-27
+
+- An Android Lite release build on the earlier pre-OCR commit reached the release lint task and failed in `webview_flutter_android:lintVitalAnalyzeRelease`.
+- The diagnostic is an Android Lint internal `NoSuchMethodError` for `java.util.List.removeLast()`, not a Dart analyzer or unit-test failure. The workflow had provisioned JDK 17 while this repository uses Android Gradle Plugin 9.3.1.
+- Updated the Android CI JDK to 21 to provide the Java collection API expected by the lint runtime. This is a targeted build-environment correction; it must be confirmed by the next Android build.
+- The most recent successful Flutter verification remains the earlier run's `flutter analyze` and `flutter test`. The Android release APK was not produced by that failed job.
