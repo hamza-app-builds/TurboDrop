@@ -158,6 +158,8 @@ class AppController extends ChangeNotifier {
   String _vaultPin = '';
   String _decoyPin = '';
   bool _vaultPinConfigured = false;
+  int _failedVaultAttempts = 0;
+  DateTime? _vaultLockoutUntil;
   int _defaultBurnMinutes = 10;
   List<VaultEntry> _realVaultEntries = [];
   final List<IntruderLogEntry> _intruderLogs = [];
@@ -1694,9 +1696,14 @@ class AppController extends ChangeNotifier {
 
   Future<bool> unlockVaultWithPin(String enteredPin) async {
     if (!_vaultPinConfigured) return false;
+    final now = DateTime.now();
+    final lockout = _vaultLockoutUntil;
+    if (lockout != null && now.isBefore(lockout)) return false;
     final role = await _vaultEngine.verifyPin(enteredPin);
 
     if (role == 'main') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
       _vaultPin = enteredPin;
       _vaultUnlocked = true;
       _vaultDecoyActive = false;
@@ -1711,6 +1718,8 @@ class AppController extends ChangeNotifier {
       return true;
     }
     if (role == 'decoy') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
       _decoyPin = enteredPin;
       _vaultUnlocked = true;
       _vaultDecoyActive = true;
@@ -1722,6 +1731,12 @@ class AppController extends ChangeNotifier {
       return true;
     }
 
+    _failedVaultAttempts++;
+    if (_failedVaultAttempts >= 5) {
+      final lockoutSeconds = (30 * (1 << (_failedVaultAttempts - 5).clamp(0, 5)))
+          .clamp(30, 900);
+      _vaultLockoutUntil = now.add(Duration(seconds: lockoutSeconds));
+    }
     final masked = '•' * enteredPin.length.clamp(1, 8);
     _intruderLogs.insert(
       0,
