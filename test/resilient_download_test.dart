@@ -195,4 +195,139 @@ void main() {
       expect(ok, isFalse);
     },
   );
+
+  test(
+    'Hyper-Turbo really runs at least 16 simultaneous verified Range lanes',
+    () async {
+      final zipBytes = buildValidTestZip(2 * 1024 * 1024);
+      final tempDir = await Directory.systemTemp.createTemp('td_parallel_test');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      var active = 0;
+      var peakActive = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        req.response.headers.set(HttpHeaders.etagHeader, '"parallel-v1"');
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        if (req.method == 'HEAD') {
+          req.response.contentLength = zipBytes.length;
+          req.response.statusCode = HttpStatus.ok;
+          await req.response.close();
+          return;
+        }
+        final range = req.headers.value(HttpHeaders.rangeHeader)!;
+        final bounds = range.substring(6).split('-');
+        final start = int.parse(bounds[0]);
+        final end = int.parse(bounds[1]);
+        active++;
+        if (active > peakActive) peakActive = active;
+        try {
+          await Future<void>.delayed(const Duration(milliseconds: 80));
+          final bytes = Uint8List.fromList(zipBytes.sublist(start, end + 1));
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set('Content-Range', 'bytes $start-$end/${zipBytes.length}');
+          req.response.headers.set('X-Chunk-CRC32', Crc32.hex(bytes));
+          req.response.contentLength = bytes.length;
+          req.response.add(bytes);
+          await req.response.close();
+        } finally {
+          active--;
+        }
+      });
+
+      final manager = ResilientDownloadManager(
+        chunkSizeBytes: 64 * 1024,
+        maxRetriesPerChunk: 4,
+        maxParallelChunks: 24,
+      );
+      final result = await manager.download(
+        id: 'parallel-24',
+        url: 'http://127.0.0.1:${server.port}/parallel.zip',
+        destinationDir: tempDir.path,
+        fileName: 'parallel.zip',
+        expectedShaOrCrc32: Crc32.hex(zipBytes),
+      );
+
+      expect(result.state, DownloadState.completed);
+      expect(peakActive, greaterThanOrEqualTo(16));
+      expect(peakActive, lessThanOrEqualTo(24));
+      expect(await File(result.finalPath).readAsBytes(), equals(zipBytes));
+    },
+  );
+
+  test(
+    'verified ZIP chunks survive a failed run and resume with a fresh manager instance',
+    () async {
+      final zipBytes = buildValidTestZip(1024 * 1024);
+      final tempDir = await Directory.systemTemp.createTemp('td_restart_resume_test');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      var failFirstRangeOnce = true;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        req.response.headers.set(HttpHeaders.etagHeader, '"resume-v1"');
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        if (req.method == 'HEAD') {
+          req.response.contentLength = zipBytes.length;
+          req.response.statusCode = HttpStatus.ok;
+          await req.response.close();
+          return;
+        }
+        final range = req.headers.value(HttpHeaders.rangeHeader)!;
+        final bounds = range.substring(6).split('-');
+        final start = int.parse(bounds[0]);
+        final end = int.parse(bounds[1]);
+        if (start == 0 && failFirstRangeOnce) {
+          failFirstRangeOnce = false;
+          req.response.statusCode = HttpStatus.serviceUnavailable;
+          await req.response.close();
+          return;
+        }
+        final bytes = Uint8List.fromList(zipBytes.sublist(start, end + 1));
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set('Content-Range', 'bytes $start-$end/${zipBytes.length}');
+        req.response.headers.set('X-Chunk-CRC32', Crc32.hex(bytes));
+        req.response.contentLength = bytes.length;
+        req.response.add(bytes);
+        await req.response.close();
+      });
+
+      final url = 'http://127.0.0.1:${server.port}/resume.zip';
+      final first = await ResilientDownloadManager(
+        chunkSizeBytes: 64 * 1024,
+        maxRetriesPerChunk: 1,
+        maxParallelChunks: 16,
+      ).download(
+        id: 'restart-resume',
+        url: url,
+        destinationDir: tempDir.path,
+        fileName: 'resume.zip',
+        expectedShaOrCrc32: Crc32.hex(zipBytes),
+      );
+      expect(first.state, DownloadState.failed);
+      expect(await File('${first.finalPath}.tdmeta.json').exists(), isTrue);
+
+      final resumed = await ResilientDownloadManager(
+        chunkSizeBytes: 64 * 1024,
+        maxRetriesPerChunk: 4,
+        maxParallelChunks: 16,
+      ).download(
+        id: 'restart-resume',
+        url: url,
+        destinationDir: tempDir.path,
+        fileName: 'resume.zip',
+        expectedShaOrCrc32: Crc32.hex(zipBytes),
+      );
+      expect(resumed.state, DownloadState.completed);
+      expect(await File(resumed.finalPath).readAsBytes(), equals(zipBytes));
+      expect(await File('${resumed.finalPath}.tdmeta.json').exists(), isFalse);
+    },
+  );
+
 }
