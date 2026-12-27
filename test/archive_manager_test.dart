@@ -102,7 +102,7 @@ void main() {
       options: const ArchiveWriteOptions(),
     );
     await writer.addBytes(
-      const ArchiveEntrySpec(path: 'linked/escape.txt'),
+      ArchiveEntrySpec(path: 'linked/escape.txt'),
       Uint8List.fromList('must stay outside'.codeUnits),
     );
     await writer.close();
@@ -111,9 +111,7 @@ void main() {
     final outside = Directory(p.join(root.path, 'outside'));
     await output.create();
     await outside.create();
-    await Directory(p.join(output.path, 'linked')).createSymbolicLink(
-      outside.path,
-    );
+    await Link(p.join(output.path, 'linked')).create(outside.path);
 
     await expectLater(
       ArchiveManagerService.extractArchive(
