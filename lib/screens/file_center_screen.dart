@@ -30,6 +30,7 @@ class _FileCenterScreenState extends State<FileCenterScreen> {
     try {
       final path = file.path;
       final bytes = path == null || kIsWeb ? await file.readAsBytes() : null;
+      if (!mounted) return;
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
           builder: (_) => DocumentReaderScreen(
