@@ -263,7 +263,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           : 'TurboDrop Hyper-Turbo v3',
       'readyToReceive': _readyToReceive,
       'port': _port,
-      'maxStreams': 8,
+      'maxStreams': 24,
       'announce': true,
       'isReply': isReply,
     });
@@ -812,9 +812,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
     }
   }
 
-  /// Pulls all queued files from a Sender peer in REAL PARALLEL LANES (8x/4x/1x)
-  /// writing verified HTTP Range chunks directly to disk offsets with IEEE CRC32
-  /// verification and real Pause/Resume support!
+  /// Pulls queued files with peer-negotiated parallel Range lanes and durable
+  /// per-chunk checkpoints, CRC verification, and pause/resume support.
   @override
   Future<int> pullQueuedFilesFromPeer({
     required PeerDevice peer,
@@ -882,7 +881,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
         }
 
         final identity = utf8.encode(
-          '${peer.ip}:${peer.port}|${safeName}|$totalBytes|$etag',
+          '${peer.name}:${peer.port}|${safeName}|$totalBytes|$etag',
         );
         final digest = await Sha256().hash(identity);
         final transferId =
