@@ -76,7 +76,8 @@ class ActiveTransferSession {
       items.isNotEmpty &&
       (completedCount + failedCount) >= items.length;
 
-  int get remainingBytes => (totalBytes - transferredBytes).clamp(0, totalBytes);
+  int get remainingBytes =>
+      (totalBytes - transferredBytes).clamp(0, totalBytes).toInt();
 
   double get activeSpeedMBps => items
       .where((item) => item.status == TransferStatus.transferring)
