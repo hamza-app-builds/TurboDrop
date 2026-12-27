@@ -155,8 +155,9 @@ class AppController extends ChangeNotifier {
   bool _vaultDecoyActive = false;
   bool _calculatorDisguiseEnabled = false;
   bool _antiScreenshotEnabled = true;
-  String _vaultPin = '2026';
-  String _decoyPin = '0000';
+  String _vaultPin = '';
+  String _decoyPin = '';
+  bool _vaultPinConfigured = false;
   int _defaultBurnMinutes = 10;
   List<VaultEntry> _realVaultEntries = [];
   final List<IntruderLogEntry> _intruderLogs = [];
@@ -283,6 +284,7 @@ class AppController extends ChangeNotifier {
   bool get antiScreenshotEnabled => _antiScreenshotEnabled;
   String get vaultPin => _vaultPin;
   String get decoyPin => _decoyPin;
+  bool get hasVaultPinSetup => _vaultPinConfigured;
   int get defaultBurnMinutes => _defaultBurnMinutes;
   List<VaultEntry> get realVaultEntries => List.unmodifiable(_realVaultEntries);
   List<IntruderLogEntry> get intruderLogs => List.unmodifiable(_intruderLogs);
@@ -412,18 +414,11 @@ class AppController extends ChangeNotifier {
       pin: _vaultPin,
     );
     if (_disposed) return;
-    final hasPins = await _vaultEngine.hasPersistedPinConfig();
-    if (!hasPins) {
-      await _vaultEngine.savePinHashes(
-        mainPin: _vaultPin,
-        decoyPin: _decoyPin,
-      );
-    }
+    _vaultPinConfigured = await _vaultEngine.hasPersistedPinConfig();
     if (_disposed) return;
-    _realVaultEntries = await _vaultEngine.loadEntries(
-      decoyMode: false,
-      pin: _vaultPin,
-    );
+    // Never provision a predictable default PIN. First-run setup is explicit.
+    // Existing encrypted vaults are loaded only after the user authenticates.
+    _realVaultEntries = [];
 
     _webDropStatus = await _engine.startLocalServer(
       deviceName: _deviceName,
@@ -1698,16 +1693,8 @@ class AppController extends ChangeNotifier {
   // ===================== TURBOVAULT PRO (AES-256-GCM + PBKDF2) =====================
 
   Future<bool> unlockVaultWithPin(String enteredPin) async {
-    String? role;
-    if (await _vaultEngine.hasPersistedPinConfig()) {
-      role = await _vaultEngine.verifyPin(enteredPin);
-    } else {
-      if (enteredPin == _vaultPin) {
-        role = 'main';
-      } else if (enteredPin == _decoyPin) {
-        role = 'decoy';
-      }
-    }
+    if (!_vaultPinConfigured) return false;
+    final role = await _vaultEngine.verifyPin(enteredPin);
 
     if (role == 'main') {
       _vaultPin = enteredPin;
@@ -1796,17 +1783,33 @@ class AppController extends ChangeNotifier {
     required String newMainPin,
     required String newDecoyPin,
   }) async {
-    if (newMainPin.length >= 4 &&
-        newDecoyPin.length >= 4 &&
-        newMainPin != newDecoyPin) {
-      _vaultPin = newMainPin;
-      _decoyPin = newDecoyPin;
-      await _vaultEngine.savePinHashes(
-        mainPin: _vaultPin,
-        decoyPin: _decoyPin,
-      );
+    if (_vaultPinConfigured) {
+      _bannerMessage =
+          'تغيير PIN مع وجود خزنة سابقة متوقف مؤقتاً لحماية ملفاتك. نحتاج ترحيل مفاتيح مشفّر قبل السماح بالتغيير.';
       _safeNotify();
+      return;
     }
+    if (newMainPin.length < 8 ||
+        newDecoyPin.length < 8 ||
+        newMainPin == newDecoyPin) {
+      _bannerMessage =
+          'استخدم رمزين مختلفين، طول كل منهما 8 أحرف أو أرقام على الأقل.';
+      _safeNotify();
+      return;
+    }
+    await _vaultEngine.savePinHashes(
+      mainPin: newMainPin,
+      decoyPin: newDecoyPin,
+    );
+    _vaultPin = newMainPin;
+    _decoyPin = newDecoyPin;
+    _vaultPinConfigured = true;
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: false,
+      pin: _vaultPin,
+    );
+    _bannerMessage = 'تم إعداد الخزنة برمزين جديدين. احفظهما في مكان آمن.';
+    _safeNotify();
   }
 
   Future<int> importFilesIntoVault(
