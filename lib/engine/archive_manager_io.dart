@@ -91,6 +91,7 @@ class ArchiveManagerService {
       }
 
       var completed = 0;
+      var actualBytesWritten = 0;
       for (final entry in files) {
         if (entry.pathEscapedRoot || entry.path.isEmpty) {
           throw FormatException('مسار غير آمن داخل الأرشيف: ${entry.path}');
@@ -108,7 +109,15 @@ class ArchiveManagerService {
 
         final sink = File(outputPath).openWrite();
         try {
-          await sink.addStream(archive.openRead(entry));
+          await for (final chunk in archive.openRead(entry)) {
+            actualBytesWritten += chunk.length;
+            if (actualBytesWritten > _maxTotalExtractBytes) {
+              throw const FormatException(
+                'تم إيقاف الاستخراج لتجاوز الحد الإجمالي الآمن (2 GB).',
+              );
+            }
+            sink.add(chunk);
+          }
           await sink.flush();
         } finally {
           await sink.close();
