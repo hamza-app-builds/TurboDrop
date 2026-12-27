@@ -44,6 +44,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
   final Map<String, int> _incomingBytesByUpload = {};
   final Map<String, Stopwatch> _incomingWatchByUpload = {};
   final Map<String, Map<int, int>> _incomingChunkLengths = {};
+  final Map<String, int> _incomingExpectedChunks = {};
+  final Map<String, int> _incomingExpectedBytes = {};
+  final Map<String, String> _incomingFileNames = {};
 
   String _generateSecureToken() => List.generate(
     16,
@@ -1346,6 +1349,21 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final senderName = senderHeader != null
           ? Uri.decodeComponent(senderHeader)
           : 'Nearby Device';
+      final safeIncomingName = _sanitizeName(fileName);
+      final previousExpectedChunks = _incomingExpectedChunks[uploadId];
+      final previousExpectedBytes = _incomingExpectedBytes[uploadId];
+      final previousFileName = _incomingFileNames[uploadId];
+      if ((previousExpectedChunks != null && previousExpectedChunks != totalChunksHeader) ||
+          (previousExpectedBytes != null && previousExpectedBytes != totalBytes) ||
+          (previousFileName != null && previousFileName != safeIncomingName)) {
+        req.response.statusCode = HttpStatus.conflict;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Upload metadata changed during transfer'}));
+        await req.response.close();
+        return;
+      }
+      _incomingExpectedChunks[uploadId] = totalChunksHeader;
+      _incomingExpectedBytes[uploadId] = totalBytes;
+      _incomingFileNames[uploadId] = safeIncomingName;
       final expectedCrc =
           (req.headers.value('x-chunk-crc32') ??
                   req.uri.queryParameters['crc32'] ??
@@ -1458,6 +1476,16 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final senderName = (decoded['senderName'] ?? 'Nearby Device').toString();
       final vaultToVault = decoded['vaultToVault'] == true;
       final totalChunks = (decoded['totalChunks'] as num?)?.toInt() ?? 0;
+      final expectedChunks = _incomingExpectedChunks[uploadId];
+      final expectedBytes = _incomingExpectedBytes[uploadId];
+      final chunkLengths = _incomingChunkLengths[uploadId];
+      if (expectedChunks != totalChunks || chunkLengths == null ||
+          chunkLengths.length != totalChunks) {
+        req.response.statusCode = HttpStatus.conflict;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Upload is incomplete or chunk metadata does not match'}));
+        await req.response.close();
+        return;
+      }
       if (totalChunks < 1 || totalChunks > _maxUploadChunks) {
         req.response.statusCode = HttpStatus.badRequest;
         req.response.write(jsonEncode({'ok': false, 'error': 'Invalid chunk count'}));
@@ -1510,7 +1538,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
         await sink.close();
       }
 
-      if (totalLen > _maxUploadBytes) {
+      if (totalLen > _maxUploadBytes ||
+          (expectedBytes != null && expectedBytes != totalLen)) {
         await partFile.delete();
         req.response.statusCode = HttpStatus.requestEntityTooLarge;
         req.response.write(jsonEncode({'ok': false, 'error': 'Upload exceeds 10 GiB limit'}));
@@ -1550,6 +1579,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final watch = _incomingWatchByUpload.remove(uploadId);
       _incomingBytesByUpload.remove(uploadId);
       _incomingChunkLengths.remove(uploadId);
+      _incomingExpectedChunks.remove(uploadId);
+      _incomingExpectedBytes.remove(uploadId);
+      _incomingFileNames.remove(uploadId);
       final sec = max((watch?.elapsedMilliseconds ?? 100) / 1000.0, 0.05);
       final avgSpeed = (totalLen / (1024 * 1024)) / sec;
 
