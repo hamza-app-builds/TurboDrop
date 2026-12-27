@@ -675,7 +675,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
             var uploaded = false;
             Object? lastErr;
 
-            for (var attempt = 1; attempt <= 10; attempt++) {
+            for (var attempt = 1; attempt <= 15; attempt++) {
               try {
                 final uri = Uri.parse(
                   'http://${peer.ip}:${peer.port}/api/turbodrop/upload-chunk'
@@ -893,7 +893,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
       final manager = ResilientDownloadManager(
         chunkSizeBytes: min(speedProfile.chunkSizeKb * 1024, _maxChunkBytes),
-        maxRetriesPerChunk: 10,
+        maxRetriesPerChunk: 15,
         retryBaseDelay: const Duration(milliseconds: 350),
         maxParallelChunks: concurrency,
       );
@@ -1972,7 +1972,7 @@ async function sendFromIphone(fileList){
             }
             let ok=false;
             let lastError='';
-            for(let attempt=1;attempt<=10;attempt++){
+            for(let attempt=1;attempt<=15;attempt++){
               try{
                 const r=await fetch('/api/turbodrop/upload-chunk?uploadId='+encodeURIComponent(uploadId)+'&chunk='+ci+'&crc32='+crc,{
                   method:'POST',
