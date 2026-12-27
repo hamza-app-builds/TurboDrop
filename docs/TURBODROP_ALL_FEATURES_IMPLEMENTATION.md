@@ -71,6 +71,21 @@ ones. Office preview must not silently modify originals.
 - Test false merges/splits and precision/recall on varied lighting, angles,
   occlusion, and low-quality photos before release.
 
+### Face grouping core progress
+
+- Added a deterministic centroid-based embedding clusterer in
+  `lib/engine/face_embedding_clusterer.dart`.
+- It keeps photos containing different detected people in separate groups,
+  allows a group photo to belong to multiple people groups, and exposes unique
+  media IDs so transfer can send a photo only once.
+- It rejects invalid vectors, mismatched model dimensions, invalid thresholds,
+  and ambiguous matches rather than forcing a potentially incorrect merge.
+- This is the clustering core only. The audited on-device detector/embedding
+  model, media-library scan, encrypted local embedding cache, user review
+  controls (rename/merge/split/exclude), cancellation/resume, and device
+  accuracy evaluation are not yet integrated. No face recognition feature is
+  advertised as complete until those pieces are present.
+
 ## 5. AI visual search and documents
 
 - On-device image search by object/scene descriptions only where a local model
@@ -150,9 +165,12 @@ Implemented in the development branch:
 - The transport caps effective concurrency at 20 application-level requests.
 
 Not yet complete:
+- Transfer priority and lane selection are now persisted locally with
+  SharedPreferences and restored during controller startup. If local
+  preferences are unavailable, the app safely falls back to Balanced + Auto.
 - The current controller supplies peer-advertised stream capability and an
   estimated link rate, but does not yet feed live RTT, packet-loss, or thermal
-  telemetry into the policy. It also does not persist these user settings.
+  telemetry into the policy.
 - Web Drop/Safari upload still has its separate browser-side concurrency path;
   it is not yet governed by this preference control.
 - Added a File Center tab and integrated the MIT-licensed Document Viewer Plus
@@ -181,3 +199,18 @@ At commit `7579a2ff6031097eafd2be92635972a9a17c61ea`, GitHub Actions reports
 Android APK and Windows/Linux/Web build jobs were queued after verification;
 their final outcomes are not yet confirmed. No physical-device validation has
 been completed.
+
+
+### Additional hardening (2026-12-27)
+
+- Transfer priority and lane choices persist across application restarts.
+- ZIP creation now deletes incomplete output archives when a source read or
+  archive write fails.
+- Archive extraction canonicalizes the chosen destination, rejects absolute
+  and parent-traversal paths, checks every destination directory component for
+  symlinks, and enforces the actual streamed output cap. Filesystem race
+  conditions cannot be eliminated by Dart path checks alone; this is
+  defense-in-depth and does not replace a platform-native no-follow open.
+- Added a pure Dart face-embedding clustering core and regression tests.
+  It does not yet perform image decoding, face detection, or embedding
+  inference.
