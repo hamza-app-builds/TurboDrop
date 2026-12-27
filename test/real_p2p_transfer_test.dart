@@ -8,8 +8,8 @@ import 'package:turbodrop/core/qr_payload.dart';
 import 'package:turbodrop/engine/turbo_engine.dart';
 
 void main() {
-  test('Speed profiles expose real 24/16/2 stream budgets', () {
-    expect(SpeedProfile.hyperTurbo.maxStreams, 24);
+  test('Speed profiles expose real 20/16/2 application lane budgets', () {
+    expect(SpeedProfile.hyperTurbo.maxStreams, 20);
     expect(SpeedProfile.turboStandard.maxStreams, 16);
     expect(SpeedProfile.ecoBackground.maxStreams, 2);
   });
@@ -55,6 +55,14 @@ void main() {
       expect(res.statusCode, HttpStatus.unauthorized);
       await res.drain<void>();
 
+      // URL query tokens must never authorize API endpoints.
+      req = await client.getUrl(
+        Uri.parse('$base/api/turbodrop/files?token=${status.sessionToken}'),
+      );
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.unauthorized);
+      await res.drain<void>();
+
       // 2. Unauthenticated /api/turbodrop/download -> HTTP 401
       req = await client.getUrl(
         Uri.parse('$base/api/turbodrop/download?name=shared_photo.jpg'),
@@ -96,7 +104,7 @@ void main() {
       final iosHtml = await utf8.decoder.bind(res).join();
       expect(iosHtml.contains('TurboDrop'), isTrue);
       expect(iosHtml.contains('iPhone'), isTrue);
-      expect(iosHtml.contains('MAX_STREAMS = 24'), isTrue);
+      expect(iosHtml.contains('MAX_STREAMS = 20'), isTrue);
       expect(iosHtml.contains('/api/turbodrop/upload-status'), isTrue);
       expect(iosHtml.contains('Promise.allSettled'), isTrue);
       expect(iosHtml.contains('expectedCrc32'), isTrue);

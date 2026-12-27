@@ -3,6 +3,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:turbodrop/engine/ai_engine.dart';
 
 void main() {
+  test('link tuner does not invent a measured speed when no peer is available', () {
+    final result = TurboAiEngine.tuneForLink(
+      profile: SpeedProfile.hyperTurbo,
+      peer: null,
+      isManySmallFiles: false,
+    );
+    expect(result.predictedSpeedMBps, 0);
+    expect(result.optimalStreams, 20);
+    expect(result.diagnosisAr, contains('لم تُقَس سرعة'));
+  });
+
+
   group('APK Shield disclosure', () {
     test('does not claim that an APK is safe when no watched permissions exist', () {
       final report = TurboAiEngine.inspectApk(

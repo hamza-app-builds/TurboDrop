@@ -256,7 +256,7 @@ class AppController extends ChangeNotifier {
         selection: _laneSelection,
         network: TransferNetworkSnapshot(
           peerMaxStreams: peer?.maxParallelStreams ?? 20,
-          estimatedMbps: peer?.estimatedMbps ?? 866,
+          estimatedMbps: peer?.estimatedMbps ?? 0,
         ),
         profileMaxStreams: _speedProfile.maxStreams,
       );

@@ -279,8 +279,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
           : 'TurboDrop Hyper-Turbo v3',
       'readyToReceive': _readyToReceive,
       'port': _port,
-      'maxStreams': 24,
-      'maxParallelStreams': 24,
+      'maxStreams': 20,
+      'maxParallelStreams': 20,
       'announce': true,
       'isReply': isReply,
     });
@@ -1261,7 +1261,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           'platform': Platform.operatingSystem,
           'readyToReceive': _readyToReceive,
           'queuedFilesCount': _sharedSendFiles.length,
-          'maxParallelStreams': 24,
+          'maxParallelStreams': 20,
           'iphoneBridgeReady': true,
         }),
       );
@@ -1998,7 +1998,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
 <script>
 const TOKEN = '$safeToken';
 const CHUNK_SIZE = 1024 * 1024;
-const MAX_STREAMS = 24;
+const MAX_STREAMS = 20;
 const CRC_TABLE = (()=>{const t=new Uint32Array(256);for(let i=0;i<256;i++){let c=i;for(let k=0;k<8;k++)c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);t[i]=c>>>0;}return t;})();
 function crc32Hex(u8){let c=0xFFFFFFFF;for(let i=0;i<u8.length;i++)c=CRC_TABLE[(c^u8[i])&0xFF]^(c>>>8);return((c^0xFFFFFFFF)>>>0).toString(16).padStart(8,'0').toUpperCase();}
 async function fileCrc32(file){

@@ -4,7 +4,7 @@ enum SpeedProfile {
   ecoBackground;
 
   int get maxStreams => switch (this) {
-    SpeedProfile.hyperTurbo => 24,
+    SpeedProfile.hyperTurbo => 20,
     SpeedProfile.turboStandard => 16,
     SpeedProfile.ecoBackground => 2,
   };
@@ -44,7 +44,7 @@ class PeerDevice {
     required this.linkBand,
     required this.estimatedMbps,
     this.sessionToken = '',
-    this.maxParallelStreams = 24,
+    this.maxParallelStreams = 20,
     this.isTrusted = false,
     this.supports5Ghz = true,
     this.supportsWebDrop = true,
