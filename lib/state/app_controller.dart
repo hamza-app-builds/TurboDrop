@@ -1576,7 +1576,7 @@ class AppController extends ChangeNotifier {
         vaultToVault: vaultToVault || payload.vaultToVault,
       );
       return QrPairingOutcome(
-        success: sent > 0,
+        success: sent == filesToSend.length,
         peer: peer,
         transferredCount: sent,
         message: sent == filesToSend.length
