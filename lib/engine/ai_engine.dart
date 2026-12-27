@@ -137,16 +137,15 @@ class TurboAiEngine {
     }
     score = score.clamp(15, 99);
 
-    final verdictAr = score >= 85
-        ? 'فحص الصلاحيات: طبيعي — صلاحيات متوافقة مع وظيفة التطبيق.'
-        : score >= 60
-        ? 'تنبيه صلاحيات — يطلب (${flagged.join("، ")}) يُنصح بمراجعتها.'
-        : 'تحذير أمني! يطلب صلاحيات حساسة (${flagged.join("، ")}) غير معتادة لهذا النوع.';
-    final verdictEn = score >= 85
-        ? 'Permission Audit: Normal — permissions match expected app behavior.'
-        : score >= 60
-        ? 'Caution — requests elevated permissions (${flagged.join(", ")}).'
-        : 'Security Alert! Unusual sensitive permissions (${flagged.join(", ")}) for this app type.';
+    // This is a permission heuristic only. It does NOT inspect code, signatures,
+    // runtime behavior, network traffic, or malware indicators and must never
+    // be presented as a clean bill of health.
+    final verdictAr = flagged.isEmpty
+        ? 'مراجعة الصلاحيات فقط: لم تُرصد الصلاحيات المحددة في قائمة التنبيه. هذا ليس فحص برمجيات خبيثة ولا يثبت أن التطبيق آمن.'
+        : 'مراجعة الصلاحيات فقط: رُصدت صلاحيات تستحق المراجعة (${flagged.join("، ")}). هذا ليس حكماً بأن التطبيق خبيث.';
+    final verdictEn = flagged.isEmpty
+        ? 'Permission review only: no permissions from this limited watchlist were found. This is not a malware scan and does not establish that the app is safe.'
+        : 'Permission review only: permissions require review (${flagged.join(", ")}). This is not a malware verdict.';
 
     return ApkShieldReport(
       appName: appName,
