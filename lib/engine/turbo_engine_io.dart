@@ -1888,7 +1888,7 @@ async function fileCrc32(file){
   }
   return ((c^0xFFFFFFFF)>>>0).toString(16).padStart(8,'0').toUpperCase();
 }
-function fmt(b){if(b<1024)return b+' B';if(b<1048576)return (b/1024).toFixed(1)+' KB';return (b/1048576).toFixed(2)+' MB';}
+function safeFileName(v){return String(v).replace(/[^a-zA-Z0-9._\\-\\u0600-\\u06FF ]/g,'_').replace(/^\\.+/,'').trim();}\nfunction fmt(b){if(b<1024)return b+' B';if(b<1048576)return (b/1024).toFixed(1)+' KB';return (b/1048576).toFixed(2)+' MB';}
 function escapeHtml(v){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function updateUploadProgress(fi,files,totalBatchBytes,sentBatchBytes){
   const pct=totalBatchBytes>0?Math.min(100,Math.round((sentBatchBytes/totalBatchBytes)*100)):100;
@@ -1930,7 +1930,7 @@ async function sendFromIphone(fileList){
       const sr=await fetch(statusUrl,{headers:{'X-Turbo-Token':TOKEN}});
       if(!sr.ok)throw new Error('تعذر استعادة حالة النقل ('+sr.status+')');
       const statusJson=await sr.json();
-      if(statusJson.completed===true && statusJson.fileName===file.name &&
+      if(statusJson.completed===true && statusJson.fileName===safeFileName(file.name) &&
          Number(statusJson.sizeBytes)===file.size &&
          String(statusJson.crc32||'').toUpperCase()===expectedCrc32){
         statusEl.textContent='✅ الملف مكتمل بالفعل وتم التحقق منه ('+fmt(file.size)+')';
