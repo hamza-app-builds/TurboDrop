@@ -33,23 +33,28 @@ import UIKit
           "osName": "iOS \(UIDevice.current.systemVersion) (\(UIDevice.current.model))",
           "supportsBluetoothApkShare": false,
           "supportsSplitApkAndObb": false,
-          "supportsWifiDirect5Ghz": true,
+          // iOS does not expose Android-style Wi-Fi Direct controls to third-party apps.
+          "supportsWifiDirect5Ghz": false,
           "supportsWhatsAppLocalBackup": false,
           "supportsBiometricVault": hasBio,
           "defaultDownloadFolder": "\(docsDir)/TurboDrop",
           "vaultRootDir": vaultDir,
           "internalStorageRoot": docsDir,
+          // This means access to the app sandbox, not unrestricted device storage.
           "hasStoragePermission": true
         ])
 
       case "getHardwareReadiness":
+        // Conservative until native Network.framework discovery and permission
+        // reporting are implemented. Never report a radio, hotspot, or permission
+        // as ready merely because iOS does not expose a query for it.
         result([
           "storageGranted": true,
-          "wifiEnabled": true,
-          "wifiConnected": true,
-          "bluetoothEnabled": true,
-          "locationEnabled": true,
-          "permissionsGranted": true,
+          "wifiEnabled": false,
+          "wifiConnected": false,
+          "bluetoothEnabled": false,
+          "locationEnabled": false,
+          "permissionsGranted": false,
           "hotspotActive": false,
           "hotspotSsid": "",
           "hotspotPassword": "",
@@ -94,8 +99,14 @@ import UIKit
       case "shareAppViaBluetooth":
         result("fallback_qr")
 
-      case "prioritizeWifi5Ghz", "requestStoragePermissions", "requestTransferPermissions":
-        result(true)
+      case "prioritizeWifi5Ghz":
+        // iOS does not allow third-party apps to force a Wi-Fi band.
+        result(false)
+
+      case "requestStoragePermissions", "requestTransferPermissions":
+        // Permission-specific pickers and prompts must be implemented before
+        // reporting success. App sandbox access alone is not broad storage access.
+        result(false)
 
       default:
         result(FlutterMethodNotImplemented)
