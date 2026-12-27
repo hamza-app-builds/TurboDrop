@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/models.dart';
+import '../platform/native_bridge.dart';
 import '../state/app_controller.dart';
+import '../widgets/file_actions_sheet.dart';
 import '../widgets/qr_matrix.dart';
 import '../widgets/radar_speedometer.dart';
 import 'file_browser_screen.dart';
@@ -1213,122 +1215,232 @@ class _TransferCard extends StatelessWidget {
   final AppController controller;
   final VoidCallback onPreviewStream;
 
+  Future<void> _quickPrimaryAction(BuildContext context) async {
+    final path = tx.resolvedFilePath;
+    if (tx.isVaulted || path.isEmpty) {
+      await showTransferredFileActionsSheet(
+        context: context,
+        controller: controller,
+        tx: tx,
+      );
+      return;
+    }
+    if (tx.isVideo || tx.isAudio) {
+      final ok = await NativePlatformBridge.playBuiltInMedia(
+        filePath: path,
+        title: tx.fileName,
+        isAudio: tx.isAudio,
+      );
+      if (!ok && context.mounted) {
+        await showTransferredFileActionsSheet(
+          context: context,
+          controller: controller,
+          tx: tx,
+        );
+      }
+      return;
+    }
+    if (tx.isApk) {
+      final res = await NativePlatformBridge.installApk(path);
+      if (res == 'permission_requested' && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              controller.s.t(
+                '⚙️ فعّل السماح بتثبيت التطبيقات ثم اضغط تثبيت مجدداً!',
+                '⚙️ Enable Allow Installing Apps then tap Install again!',
+              ),
+            ),
+          ),
+        );
+      } else if (res != 'launched' && context.mounted) {
+        await showTransferredFileActionsSheet(
+          context: context,
+          controller: controller,
+          tx: tx,
+        );
+      }
+      return;
+    }
+    if (context.mounted) {
+      await showTransferredFileActionsSheet(
+        context: context,
+        controller: controller,
+        tx: tx,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = controller.s;
     final theme = controller.themeSpec;
     final isActive = tx.status == TransferStatus.transferring;
     final isPaused = tx.status == TransferStatus.paused;
+    final isCompleted = tx.status == TransferStatus.completed;
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: theme.surface,
+    return Material(
+      color: theme.surface,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: isActive ? theme.primary : theme.border),
+        side: BorderSide(
+          color: isActive
+              ? theme.primary
+              : isCompleted
+              ? theme.success.withValues(alpha: 0.45)
+              : theme.border,
+        ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => showTransferredFileActionsSheet(
+          context: context,
+          controller: controller,
+          tx: tx,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(
-                tx.isVaulted
-                    ? Icons.lock_rounded
-                    : tx.isOutgoing
-                    ? Icons.upload_rounded
-                    : Icons.download_rounded,
-                color: tx.isVaulted ? theme.accent : theme.primary,
-                size: 20,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      tx.fileName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: theme.textPrimary,
-                        fontSize: 13,
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 18,
+                    backgroundColor: (tx.isVaulted ? theme.accent : theme.primary)
+                        .withValues(alpha: 0.14),
+                    child: Icon(
+                      tx.isVaulted
+                          ? Icons.lock_rounded
+                          : tx.isVideo
+                          ? Icons.movie_rounded
+                          : tx.isAudio
+                          ? Icons.music_note_rounded
+                          : tx.isApk
+                          ? Icons.android_rounded
+                          : tx.isImage
+                          ? Icons.image_rounded
+                          : tx.isOutgoing
+                          ? Icons.upload_rounded
+                          : Icons.download_rounded,
+                      color: tx.isVaulted ? theme.accent : theme.primary,
+                      size: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          tx.fileName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            color: theme.textPrimary,
+                            fontSize: 13,
+                          ),
+                        ),
+                        Text(
+                          '${tx.peerName} • ${formatBytes(tx.totalBytes)} • #${tx.checksumShort}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: theme.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (isCompleted && !tx.isVaulted)
+                    FilledButton.tonalIcon(
+                      onPressed: () => _quickPrimaryAction(context),
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      icon: Icon(
+                        tx.isVideo || tx.isAudio
+                            ? Icons.play_arrow_rounded
+                            : tx.isApk
+                            ? Icons.install_mobile_rounded
+                            : Icons.open_in_new_rounded,
+                        size: 16,
+                      ),
+                      label: Text(
+                        tx.isVideo || tx.isAudio
+                            ? s.t('تشغيل', 'Play')
+                            : tx.isApk
+                            ? s.t('تثبيت', 'Install')
+                            : s.t('فتح', 'Open'),
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    )
+                  else if (isActive || isPaused)
+                    IconButton(
+                      tooltip: isActive
+                          ? s.t('إيقاف مؤقت', 'Pause')
+                          : s.t('استكمال ذكي', 'Smart Resume'),
+                      onPressed: () => controller.togglePauseTransfer(tx.id),
+                      icon: Icon(
+                        isActive
+                            ? Icons.pause_circle_outline
+                            : Icons.play_arrow_rounded,
+                        color: theme.secondary,
                       ),
                     ),
-                    Text(
-                      '${tx.peerName} • ${formatBytes(tx.totalBytes)} • #${tx.checksumShort}',
+                ],
+              ),
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(99),
+                child: LinearProgressIndicator(
+                  value: tx.progress,
+                  minHeight: 6,
+                  backgroundColor: theme.surfaceElevated,
+                  valueColor: AlwaysStoppedAnimation(
+                    isCompleted ? theme.success : theme.primary,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      tx.aiNote ?? tx.category,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 11,
                         color: theme.textSecondary,
                       ),
                     ),
-                  ],
-                ),
-              ),
-              if (tx.isStreamable)
-                IconButton(
-                  tooltip: s.t('مشاهدة أثناء النقل', 'Stream While Transfer'),
-                  onPressed: onPreviewStream,
-                  icon: Icon(Icons.play_circle_outline, color: theme.primary),
-                ),
-              if (isActive || isPaused)
-                IconButton(
-                  tooltip: isActive
-                      ? s.t('إيقاف مؤقت', 'Pause')
-                      : s.t('استكمال ذكي', 'Smart Resume'),
-                  onPressed: () => controller.togglePauseTransfer(tx.id),
-                  icon: Icon(
-                    isActive
-                        ? Icons.pause_circle_outline
-                        : Icons.play_arrow_rounded,
-                    color: theme.secondary,
                   ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(99),
-            child: LinearProgressIndicator(
-              value: tx.progress,
-              minHeight: 6,
-              backgroundColor: theme.surfaceElevated,
-              valueColor: AlwaysStoppedAnimation(
-                tx.status == TransferStatus.completed
-                    ? theme.success
-                    : theme.primary,
-              ),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  tx.aiNote ?? tx.category,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11, color: theme.textSecondary),
-                ),
-              ),
-              Text(
-                tx.status == TransferStatus.completed
-                    ? '✅ ${tx.speedMBps.toStringAsFixed(1)} MB/s'
-                    : isPaused
-                    ? '⏸ ${s.t("جاهز للاستكمال", "Resume Ready")}'
-                    : '⚡ ${tx.speedMBps.toStringAsFixed(1)} MB/s • ${tx.activeStreams}x',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: tx.status == TransferStatus.completed
-                      ? theme.success
-                      : theme.primary,
-                ),
+                  const SizedBox(width: 6),
+                  Text(
+                    isCompleted
+                        ? '✅ ${tx.speedMBps.toStringAsFixed(1)} MB/s'
+                        : isPaused
+                        ? '⏸ ${s.t("جاهز للاستكمال", "Resume Ready")}'
+                        : '⚡ ${tx.speedMBps.toStringAsFixed(1)} MB/s • ${tx.activeStreams}x',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: isCompleted ? theme.success : theme.primary,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }

@@ -378,33 +378,44 @@ class AppController extends ChangeNotifier {
         await NativePlatformBridge.scanMediaFile(incoming.savedPath);
       }
 
-      _upsertTransferRecord(
-        TransferItem(
-          id: 'recv_${incoming.fileName}_${DateTime.now().millisecondsSinceEpoch}',
-          fileName: incoming.fileName,
-          peerName: incoming.senderName,
-          totalBytes: incoming.sizeBytes,
-          transferredBytes: incoming.sizeBytes,
-          speedMBps: _currentSpeedMBps > 0 ? _currentSpeedMBps : 12.0,
-          activeStreams: 4,
-          status: TransferStatus.completed,
-          isOutgoing: false,
-          destinationFolder: routedVault
-              ? '🔒 TurboVault (Encrypted & Hidden)'
-              : incoming.savedPath,
-          checksumShort: incoming.checksumHex,
-          category: routedVault ? 'Direct-to-Vault 🔒' : 'Received File',
-          isVaulted: routedVault,
-          isStreamable:
-              incoming.fileName.endsWith('.mp4') ||
-              incoming.fileName.endsWith('.jpg') ||
-              incoming.fileName.endsWith('.png'),
-          aiSafetyScore: 99,
-          aiNote: routedVault
-              ? '🔒 تم الاستقبال والتشفير مباشرة في الخزنة الآمنة!'
-              : '✅ حُفظ في: ${incoming.savedPath}',
-        ),
+      final existingIdx = _transfers.indexWhere(
+        (t) =>
+            !t.isOutgoing &&
+            t.fileName == incoming.fileName &&
+            (t.localFilePath == null || t.localFilePath!.isEmpty),
       );
+      final completedItem = TransferItem(
+        id: existingIdx != -1
+            ? _transfers[existingIdx].id
+            : 'recv_${incoming.fileName}_${DateTime.now().millisecondsSinceEpoch}',
+        fileName: incoming.fileName,
+        peerName: incoming.senderName,
+        totalBytes: incoming.sizeBytes,
+        transferredBytes: incoming.sizeBytes,
+        speedMBps: existingIdx != -1 && _transfers[existingIdx].speedMBps > 0
+            ? _transfers[existingIdx].speedMBps
+            : (_currentSpeedMBps > 0 ? _currentSpeedMBps : 12.0),
+        activeStreams: 4,
+        status: TransferStatus.completed,
+        isOutgoing: false,
+        destinationFolder: routedVault
+            ? '🔒 TurboVault (Encrypted & Hidden)'
+            : incoming.savedPath,
+        localFilePath: routedVault ? null : incoming.savedPath,
+        checksumShort: incoming.checksumHex,
+        category: routedVault ? 'Direct-to-Vault 🔒' : 'Received File',
+        isVaulted: routedVault,
+        isStreamable: true,
+        aiSafetyScore: 99,
+        aiNote: routedVault
+            ? '🔒 تم الاستقبال والتشفير مباشرة في الخزنة الآمنة!'
+            : '✅ اضغط للتشغيل أو الفتح • ${incoming.savedPath}',
+      );
+      if (existingIdx != -1) {
+        _transfers[existingIdx] = completedItem;
+      } else {
+        _upsertTransferRecord(completedItem);
+      }
       _safeNotify();
     });
 
@@ -423,7 +434,10 @@ class AppController extends ChangeNotifier {
     _safeNotify();
   }
 
-  void _applyLiveProgress(RealTransferProgress prog) {
+  void _applyLiveProgress(
+    RealTransferProgress prog, {
+    String? localFilePath,
+  }) {
     _activeTopTransfer = prog;
     _currentSpeedMBps = prog.completed || prog.failed ? 0.0 : prog.speedMBps;
     _activeStreamCount = prog.completed || prog.failed ? 0 : prog.activeStreams;
@@ -433,6 +447,14 @@ class AppController extends ChangeNotifier {
     }
 
     final idx = _transfers.indexWhere((t) => t.id == prog.transferId);
+    final existingPath = idx != -1 ? _transfers[idx].localFilePath : null;
+    final resolvedPath =
+        localFilePath ??
+        existingPath ??
+        (!prog.isOutgoing && _destinationFolder.startsWith('/')
+            ? '${_destinationFolder.endsWith('/') ? _destinationFolder : '$_destinationFolder/'}${prog.fileName}'
+            : null);
+
     final status = prog.failed
         ? TransferStatus.failed
         : prog.completed
@@ -449,13 +471,15 @@ class AppController extends ChangeNotifier {
       activeStreams: prog.activeStreams,
       status: status,
       isOutgoing: prog.isOutgoing,
-      destinationFolder: _destinationFolder,
+      destinationFolder: resolvedPath ?? _destinationFolder,
+      localFilePath: resolvedPath,
       checksumShort: prog.completed ? 'CRC32 OK' : 'LIVE',
       category: prog.isOutgoing ? 'Real LAN Send' : 'Real LAN Receive',
+      isStreamable: true,
       aiNote: prog.failed
           ? (prog.errorMessage ?? 'Transfer failed')
           : prog.completed
-          ? '✅ اكتمل النقل الحقيقي بنجاح 100% (${prog.speedMBps.toStringAsFixed(1)} MB/s)'
+          ? '✅ اكتمل بنجاح (${prog.speedMBps.toStringAsFixed(1)} MB/s) — اضغط للفتح أو التشغيل'
           : '⚡ ${prog.speedMBps.toStringAsFixed(1)} MB/s • ${prog.activeStreams}x Streams',
     );
     if (idx == -1) {
@@ -578,7 +602,7 @@ class AppController extends ChangeNotifier {
         senderName: _deviceName,
         speedProfile: _speedProfile,
         vaultToVault: vaultToVault,
-        onProgress: _applyLiveProgress,
+        onProgress: (prog) => _applyLiveProgress(prog, localFilePath: f.path),
       );
       if (res.success) {
         succeeded++;
@@ -634,6 +658,18 @@ class AppController extends ChangeNotifier {
     _hardwareReadiness = await NativePlatformBridge.getHardwareReadiness();
     _safeNotify();
     return _hardwareReadiness;
+  }
+
+  Future<bool> activateStoragePermission() async {
+    _activationStatus = s.t(
+      'جاري طلب إذن الوصول للملفات والوسائط لحفظ واستقبال الملفات...',
+      'Requesting storage permission to save received files...',
+    );
+    _safeNotify();
+    final ok = await NativePlatformBridge.requestStoragePermissions();
+    await refreshHardwareReadiness();
+    _safeNotify();
+    return ok;
   }
 
   Future<bool> activateTransferPermissions() async {

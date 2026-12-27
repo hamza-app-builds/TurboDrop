@@ -91,6 +91,7 @@ class TransferItem {
     required this.destinationFolder,
     required this.checksumShort,
     required this.category,
+    this.localFilePath,
     this.isStreamable = false,
     this.isVaulted = false,
     this.burnAfterMinutes,
@@ -112,6 +113,7 @@ class TransferItem {
   final String destinationFolder;
   final String checksumShort;
   final String category;
+  final String? localFilePath;
   final bool isStreamable;
   final bool isVaulted;
   final int? burnAfterMinutes;
@@ -123,12 +125,77 @@ class TransferItem {
   double get progress =>
       totalBytes <= 0 ? 0.0 : (transferredBytes / totalBytes).clamp(0.0, 1.0);
 
+  String get resolvedFilePath {
+    if (localFilePath != null && localFilePath!.isNotEmpty) {
+      return localFilePath!;
+    }
+    if (destinationFolder.startsWith('/') &&
+        destinationFolder.endsWith(fileName)) {
+      return destinationFolder;
+    }
+    if (destinationFolder.startsWith('/')) {
+      final sep = destinationFolder.endsWith('/') ? '' : '/';
+      return '$destinationFolder$sep$fileName';
+    }
+    return '';
+  }
+
+  String get parentFolderPath {
+    final full = resolvedFilePath;
+    if (full.isNotEmpty) {
+      final slash = full.lastIndexOf('/');
+      if (slash > 0) return full.substring(0, slash);
+    }
+    return destinationFolder.startsWith('/') ? destinationFolder : '';
+  }
+
+  bool get isVideo {
+    final l = fileName.toLowerCase();
+    return l.endsWith('.mp4') ||
+        l.endsWith('.mkv') ||
+        l.endsWith('.mov') ||
+        l.endsWith('.webm') ||
+        l.endsWith('.avi') ||
+        l.endsWith('.3gp') ||
+        l.endsWith('.m4v');
+  }
+
+  bool get isAudio {
+    final l = fileName.toLowerCase();
+    return l.endsWith('.mp3') ||
+        l.endsWith('.wav') ||
+        l.endsWith('.aac') ||
+        l.endsWith('.m4a') ||
+        l.endsWith('.ogg') ||
+        l.endsWith('.flac') ||
+        l.endsWith('.opus');
+  }
+
+  bool get isImage {
+    final l = fileName.toLowerCase();
+    return l.endsWith('.jpg') ||
+        l.endsWith('.jpeg') ||
+        l.endsWith('.png') ||
+        l.endsWith('.webp') ||
+        l.endsWith('.gif') ||
+        l.endsWith('.heic');
+  }
+
+  bool get isApk {
+    final l = fileName.toLowerCase();
+    return l.endsWith('.apk') || l.endsWith('.xapk');
+  }
+
   TransferItem copyWith({
     int? transferredBytes,
     double? speedMBps,
     int? activeStreams,
     TransferStatus? status,
     String? aiNote,
+    String? localFilePath,
+    String? destinationFolder,
+    String? checksumShort,
+    bool? isVaulted,
   }) {
     return TransferItem(
       id: id,
@@ -140,11 +207,12 @@ class TransferItem {
       activeStreams: activeStreams ?? this.activeStreams,
       status: status ?? this.status,
       isOutgoing: isOutgoing,
-      destinationFolder: destinationFolder,
-      checksumShort: checksumShort,
+      destinationFolder: destinationFolder ?? this.destinationFolder,
+      checksumShort: checksumShort ?? this.checksumShort,
       category: category,
+      localFilePath: localFilePath ?? this.localFilePath,
       isStreamable: isStreamable,
-      isVaulted: isVaulted,
+      isVaulted: isVaulted ?? this.isVaulted,
       burnAfterMinutes: burnAfterMinutes,
       preservedExifDate: preservedExifDate,
       aiSafetyScore: aiSafetyScore,

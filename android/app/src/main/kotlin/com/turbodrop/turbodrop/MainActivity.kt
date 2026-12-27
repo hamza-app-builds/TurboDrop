@@ -27,6 +27,7 @@ import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.WindowManager
+import android.webkit.MimeTypeMap
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.app.ActivityCompat
@@ -402,9 +403,123 @@ class MainActivity : FlutterFragmentActivity() {
                                 putExtra("streamUrl", url)
                                 putExtra("title", title)
                                 putExtra("isAudio", isAudio)
+                                putExtra("secure", true)
                             }
                             startActivity(i)
                             result.success(true)
+                        }
+                    }
+
+                    "playBuiltInMedia" -> {
+                        val filePath = call.argument<String>("filePath") ?: ""
+                        val title = call.argument<String>("title") ?: File(filePath).name
+                        val isAudio = call.argument<Boolean>("isAudio") ?: false
+                        val file = File(filePath)
+                        if (filePath.isEmpty() || !file.exists()) {
+                            result.success(false)
+                        } else {
+                            val i = Intent(this, PrivateMediaActivity::class.java).apply {
+                                putExtra("filePath", file.absolutePath)
+                                putExtra("title", title)
+                                putExtra("isAudio", isAudio)
+                                putExtra("secure", false)
+                            }
+                            startActivity(i)
+                            result.success(true)
+                        }
+                    }
+
+                    "openFileExternal" -> {
+                        val filePath = call.argument<String>("filePath") ?: ""
+                        val file = File(filePath)
+                        if (filePath.isEmpty() || !file.exists()) {
+                            result.success(false)
+                        } else {
+                            try {
+                                val uri = FileProvider.getUriForFile(
+                                    this,
+                                    "${packageName}.fileprovider",
+                                    file
+                                )
+                                val ext = file.extension.lowercase()
+                                val mime = MimeTypeMap.getSingleton()
+                                    .getMimeTypeFromExtension(ext) ?: "*/*"
+                                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri, mime)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(Intent.createChooser(viewIntent, "فتح الملف باستخدام"))
+                                result.success(true)
+                            } catch (_: Throwable) {
+                                result.success(false)
+                            }
+                        }
+                    }
+
+                    "installApk" -> {
+                        val filePath = call.argument<String>("filePath") ?: ""
+                        val file = File(filePath)
+                        if (filePath.isEmpty() || !file.exists()) {
+                            result.success("file_not_found")
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            !packageManager.canRequestPackageInstalls()
+                        ) {
+                            try {
+                                val permIntent = Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:$packageName")
+                                )
+                                startActivity(permIntent)
+                                result.success("permission_requested")
+                            } catch (_: Throwable) {
+                                result.success("failed")
+                            }
+                        } else {
+                            try {
+                                val uri = FileProvider.getUriForFile(
+                                    this,
+                                    "${packageName}.fileprovider",
+                                    file
+                                )
+                                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri, "application/vnd.android.package-archive")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(installIntent)
+                                result.success("launched")
+                            } catch (_: Throwable) {
+                                result.success("failed")
+                            }
+                        }
+                    }
+
+                    "shareFileExternal" -> {
+                        val filePath = call.argument<String>("filePath") ?: ""
+                        val file = File(filePath)
+                        if (filePath.isEmpty() || !file.exists()) {
+                            result.success(false)
+                        } else {
+                            try {
+                                val uri = FileProvider.getUriForFile(
+                                    this,
+                                    "${packageName}.fileprovider",
+                                    file
+                                )
+                                val ext = file.extension.lowercase()
+                                val mime = MimeTypeMap.getSingleton()
+                                    .getMimeTypeFromExtension(ext) ?: "*/*"
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = mime
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                startActivity(Intent.createChooser(shareIntent, "مشاركة الملف"))
+                                result.success(true)
+                            } catch (_: Throwable) {
+                                result.success(false)
+                            }
                         }
                     }
 
@@ -534,6 +649,7 @@ class MainActivity : FlutterFragmentActivity() {
         val activeIp = resolveBestLocalIp()
 
         return mapOf(
+            "storageGranted" to hasFullOrMediaPermission(),
             "wifiEnabled" to wifiOn,
             "bluetoothEnabled" to btOn,
             "locationEnabled" to locOn,

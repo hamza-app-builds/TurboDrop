@@ -9,6 +9,7 @@ import 'screens/phone_clone_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/vault_remote_screen.dart';
 import 'state/app_controller.dart';
+import 'widgets/file_actions_sheet.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -184,97 +185,125 @@ class _TurboDropShellState extends State<TurboDropShell> {
         children: [
           // PINNED REAL-TIME TOP TRANSFER PROGRESS BAR (Visible on EVERY tab!)
           if (topTx != null)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: theme.surfaceElevated,
-                border: Border(
-                  bottom: BorderSide(
-                    color: topTx.failed
-                        ? theme.danger
-                        : topTx.completed
-                        ? theme.success
-                        : theme.primary,
-                    width: 1.5,
-                  ),
+            InkWell(
+              onTap: topTx.completed
+                  ? () {
+                      final matched = c.transfers.cast<TransferItem?>().firstWhere(
+                        (t) =>
+                            t != null &&
+                            (t.id == topTx.transferId ||
+                                t.fileName == topTx.fileName),
+                        orElse: () => null,
+                      );
+                      if (matched != null) {
+                        showTransferredFileActionsSheet(
+                          context: context,
+                          controller: c,
+                          tx: matched,
+                        );
+                      }
+                    }
+                  : null,
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
                 ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        topTx.failed
-                            ? Icons.error_outline_rounded
-                            : topTx.completed
-                            ? Icons.check_circle_rounded
-                            : (topTx.isOutgoing
-                                  ? Icons.upload_rounded
-                                  : Icons.download_rounded),
-                        size: 18,
-                        color: topTx.failed
-                            ? theme.danger
-                            : topTx.completed
-                            ? theme.success
-                            : theme.primary,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '${topTx.isOutgoing ? s.t("⬆️ إرسال", "⬆️ Sending") : s.t("⬇️ استقبال", "⬇️ Receiving")}: ${topTx.fileName}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                            color: theme.textPrimary,
-                          ),
-                        ),
-                      ),
-                      Text(
-                        '${(topTx.progress * 100).toStringAsFixed(0)}%',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w900,
-                          color: topTx.completed
-                              ? theme.success
-                              : theme.primary,
-                        ),
-                      ),
-                      if (topTx.completed || topTx.failed)
-                        IconButton(
-                          onPressed: c.dismissTopTransferBar,
-                          icon: Icon(
-                            Icons.close,
-                            size: 16,
-                            color: theme.textSecondary,
-                          ),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(99),
-                    child: LinearProgressIndicator(
-                      value: topTx.progress,
-                      minHeight: 6,
+                decoration: BoxDecoration(
+                  color: theme.surfaceElevated,
+                  border: Border(
+                    bottom: BorderSide(
                       color: topTx.failed
                           ? theme.danger
                           : topTx.completed
                           ? theme.success
                           : theme.primary,
-                      backgroundColor: theme.background,
+                      width: 1.5,
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${formatBytes(topTx.transferredBytes)} / ${formatBytes(topTx.totalBytes)} • ⚡ ${topTx.speedMBps.toStringAsFixed(1)} MB/s • ${topTx.peerName}',
-                    style: TextStyle(fontSize: 10, color: theme.textSecondary),
-                  ),
-                ],
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          topTx.failed
+                              ? Icons.error_outline_rounded
+                              : topTx.completed
+                              ? Icons.check_circle_rounded
+                              : (topTx.isOutgoing
+                                    ? Icons.upload_rounded
+                                    : Icons.download_rounded),
+                          size: 18,
+                          color: topTx.failed
+                              ? theme.danger
+                              : topTx.completed
+                              ? theme.success
+                              : theme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '${topTx.isOutgoing ? s.t("⬆️ إرسال", "⬆️ Sending") : s.t("⬇️ استقبال", "⬇️ Receiving")}: ${topTx.fileName}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                              color: theme.textPrimary,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          topTx.completed
+                              ? s.t('اضغط للفتح 👆', 'Tap to Open 👆')
+                              : '${(topTx.progress * 100).toStringAsFixed(0)}%',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w900,
+                            color: topTx.completed
+                                ? theme.success
+                                : theme.primary,
+                          ),
+                        ),
+                        if (topTx.completed || topTx.failed)
+                          IconButton(
+                            onPressed: c.dismissTopTransferBar,
+                            icon: Icon(
+                              Icons.close,
+                              size: 16,
+                              color: theme.textSecondary,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(99),
+                      child: LinearProgressIndicator(
+                        value: topTx.progress,
+                        minHeight: 6,
+                        color: topTx.failed
+                            ? theme.danger
+                            : topTx.completed
+                            ? theme.success
+                            : theme.primary,
+                        backgroundColor: theme.background,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${formatBytes(topTx.transferredBytes)} / ${formatBytes(topTx.totalBytes)} • ⚡ ${topTx.speedMBps.toStringAsFixed(1)} MB/s • ${topTx.peerName}',
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: theme.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
 

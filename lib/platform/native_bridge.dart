@@ -449,6 +449,7 @@ class NativePlatformBridge {
         );
         if (map != null) {
           return HardwareReadiness(
+            storageGranted: map['storageGranted'] == true,
             wifiEnabled: map['wifiEnabled'] == true,
             bluetoothEnabled: map['bluetoothEnabled'] == true,
             locationEnabled: map['locationEnabled'] == true,
@@ -462,6 +463,7 @@ class NativePlatformBridge {
       } catch (_) {}
     }
     return const HardwareReadiness(
+      storageGranted: true,
       wifiEnabled: true,
       bluetoothEnabled: true,
       locationEnabled: true,
@@ -471,6 +473,60 @@ class NativePlatformBridge {
       hotspotPassword: '',
       localIp: '',
     );
+  }
+
+  static Future<bool> playBuiltInMedia({
+    required String filePath,
+    required String title,
+    required bool isAudio,
+  }) async {
+    if (!kIsWeb) {
+      try {
+        final ok = await _channel.invokeMethod<bool>('playBuiltInMedia', {
+          'filePath': filePath,
+          'title': title,
+          'isAudio': isAudio,
+        });
+        return ok == true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  static Future<bool> openFileExternal(String filePath) async {
+    if (!kIsWeb) {
+      try {
+        final ok = await _channel.invokeMethod<bool>('openFileExternal', {
+          'filePath': filePath,
+        });
+        return ok == true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  static Future<String> installApk(String filePath) async {
+    if (!kIsWeb) {
+      try {
+        final res = await _channel.invokeMethod<String>('installApk', {
+          'filePath': filePath,
+        });
+        if (res != null && res.isNotEmpty) return res;
+      } catch (_) {}
+    }
+    return 'failed';
+  }
+
+  static Future<bool> shareFileExternal(String filePath) async {
+    if (!kIsWeb) {
+      try {
+        final ok = await _channel.invokeMethod<bool>('shareFileExternal', {
+          'filePath': filePath,
+        });
+        return ok == true;
+      } catch (_) {}
+    }
+    return false;
   }
 
   static Future<bool> requestTransferPermissions() async {
@@ -594,6 +650,7 @@ class NativePlatformBridge {
 
 class HardwareReadiness {
   const HardwareReadiness({
+    this.storageGranted = true,
     required this.wifiEnabled,
     required this.bluetoothEnabled,
     required this.locationEnabled,
@@ -604,6 +661,7 @@ class HardwareReadiness {
     required this.localIp,
   });
 
+  final bool storageGranted;
   final bool wifiEnabled;
   final bool bluetoothEnabled;
   final bool locationEnabled;
@@ -615,7 +673,10 @@ class HardwareReadiness {
 
   /// Core essentials needed before QR camera scan or Hotspot pairing succeeds.
   bool get isReadyForPairing =>
-      permissionsGranted && (wifiEnabled || hotspotActive) && locationEnabled;
+      storageGranted &&
+      permissionsGranted &&
+      (wifiEnabled || hotspotActive) &&
+      locationEnabled;
 }
 
 class HotspotInfo {

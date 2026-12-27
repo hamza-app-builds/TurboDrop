@@ -23,11 +23,13 @@ class DeviceFileBrowserScreen extends StatefulWidget {
     required this.controller,
     required this.mode,
     this.initialTabIndex = 0,
+    this.initialDirectory,
   });
 
   final AppController controller;
   final FileBrowserMode mode;
   final int initialTabIndex;
+  final String? initialDirectory;
 
   @override
   State<DeviceFileBrowserScreen> createState() =>
@@ -67,7 +69,11 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
       vsync: this,
       initialIndex: isFolderMode ? 0 : widget.initialTabIndex.clamp(0, 5),
     );
-    _currentDirPath = widget.controller.capabilities.internalStorageRoot;
+    _currentDirPath =
+        (widget.initialDirectory != null &&
+            widget.initialDirectory!.startsWith('/'))
+        ? widget.initialDirectory!
+        : widget.controller.capabilities.internalStorageRoot;
     _loadAll();
   }
 

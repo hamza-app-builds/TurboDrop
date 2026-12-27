@@ -53,9 +53,9 @@ jobs:
           TURBODROP_KEY_PASS: ${{ secrets.TURBODROP_KEY_PASS }}
         run: |
           flutter build apk --release --flavor lite --dart-define=TURBODROP_EDITION=lite
-          cp build/app/outputs/flutter-apk/app-lite-release.apk TurboDrop-Lite-v2.2.0-Universal.apk
+          cp build/app/outputs/flutter-apk/app-lite-release.apk TurboDrop-Lite-v2.3.0-Universal.apk
           flutter build apk --release --flavor lite --split-per-abi --dart-define=TURBODROP_EDITION=lite
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-lite-release.apk TurboDrop-Lite-v2.2.0-arm64.apk
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-lite-release.apk TurboDrop-Lite-v2.3.0-arm64.apk
       - name: Build TurboDrop Ultra All-in-One APKs (Universal + arm64)
         env:
           TURBODROP_KEYSTORE_PASS: ${{ secrets.TURBODROP_KEYSTORE_PASS }}
@@ -63,13 +63,13 @@ jobs:
           TURBODROP_KEY_PASS: ${{ secrets.TURBODROP_KEY_PASS }}
         run: |
           flutter build apk --release --flavor ultra --dart-define=TURBODROP_EDITION=ultra
-          cp build/app/outputs/flutter-apk/app-ultra-release.apk TurboDrop-Ultra-v2.2.0-Universal.apk
+          cp build/app/outputs/flutter-apk/app-ultra-release.apk TurboDrop-Ultra-v2.3.0-Universal.apk
           flutter build apk --release --flavor ultra --split-per-abi --dart-define=TURBODROP_EDITION=ultra
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-ultra-release.apk TurboDrop-Ultra-v2.2.0-arm64.apk
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-ultra-release.apk TurboDrop-Ultra-v2.3.0-arm64.apk
       - name: Verify All APKs (v1+v2+v3 Signatures & CRC)
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)
-          for f in TurboDrop-*-v2.2.0-*.apk; do
+          for f in TurboDrop-*-v2.3.0-*.apk; do
             echo "=== Verifying $f ==="
             "$BT/apksigner" verify --verbose --print-certs "$f"
           done
@@ -78,15 +78,15 @@ jobs:
         with:
           name: TurboDrop-Lite-Android-APK
           path: |
-            TurboDrop-Lite-v2.2.0-Universal.apk
-            TurboDrop-Lite-v2.2.0-arm64.apk
+            TurboDrop-Lite-v2.3.0-Universal.apk
+            TurboDrop-Lite-v2.3.0-arm64.apk
       - name: Upload Separated Ultra APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: TurboDrop-Ultra-AllInOne-Android-APK
           path: |
-            TurboDrop-Ultra-v2.2.0-Universal.apk
-            TurboDrop-Ultra-v2.2.0-arm64.apk
+            TurboDrop-Ultra-v2.3.0-Universal.apk
+            TurboDrop-Ultra-v2.3.0-arm64.apk
 
   build-windows:
     name: Windows PC Build
@@ -147,7 +147,7 @@ jobs:
           path: TurboDrop-Web.tar.gz
 
   publish-direct-release:
-    name: Publish Direct APK & PC Download Links (Release v2.2.0)
+    name: Publish Direct APK & PC Download Links (Release v2.3.0)
     needs: [build-android, build-windows, build-linux, build-web]
     runs-on: ubuntu-latest
     steps:
@@ -155,20 +155,20 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
-      - name: Publish Officially Signed Direct APKs to GitHub Release v2.2.0
+      - name: Publish Officially Signed Direct APKs to GitHub Release v2.3.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! gh release view v2.2.0 >/dev/null 2>&1; then
-            gh release create v2.2.0 \
-              --title "TurboDrop v2.2.0 (تربو دروب — باركود تفاعلي + تفعيل تلقائي بالتتابع + هوتسبوت)" \
-              --notes "إصدار TurboDrop v2.2.0 بلوحة التفعيلات التلقائية بالتتابع (الواي فاي والبلوتوث والموقع والأذونات والهوتسبوت) + كاشف الباركود بالكاميرا وباركود ZXing حقيقي ثنائي الاتجاه (إرسال واستقبال تلقائي بدون استهلاك باقة) + أوضاع السرعة (تربو التربو / قياسي / اقتصادي) أسفل لوحة المصادقة مباشرة، موقّع بمفتاح Release رسمي دائم (v1+v2+v3)."
+          if ! gh release view v2.3.0 >/dev/null 2>&1; then
+            gh release create v2.3.0 \
+              --title "TurboDrop v2.3.0 (تربو دروب — صلاحيات تلقائية بالتتابع + مشغّل فيديو مدمج وفتح الملفات)" \
+              --notes "إصدار TurboDrop v2.3.0: تفعيل الصلاحيات تلقائياً بالتتابع فور الدخول للاستقبال أو الإرسال ثم إظهار الرادار والباركود مباشرة + مشغّل فيديو وصوت مدمج داخل التطبيق للملفات المنقولة + قائمة خيارات فورية عند الضغط على أي ملف منقول (تشغيل / فتح / تثبيت APK / فتح المجلد / مشاركة / نقل للخزنة)."
           fi
-          gh release upload v2.2.0 --clobber \
-            release-assets/TurboDrop-Ultra-AllInOne-Android-APK/TurboDrop-Ultra-v2.2.0-arm64.apk \
-            release-assets/TurboDrop-Ultra-AllInOne-Android-APK/TurboDrop-Ultra-v2.2.0-Universal.apk \
-            release-assets/TurboDrop-Lite-Android-APK/TurboDrop-Lite-v2.2.0-arm64.apk \
-            release-assets/TurboDrop-Lite-Android-APK/TurboDrop-Lite-v2.2.0-Universal.apk \
+          gh release upload v2.3.0 --clobber \
+            release-assets/TurboDrop-Ultra-AllInOne-Android-APK/TurboDrop-Ultra-v2.3.0-arm64.apk \
+            release-assets/TurboDrop-Ultra-AllInOne-Android-APK/TurboDrop-Ultra-v2.3.0-Universal.apk \
+            release-assets/TurboDrop-Lite-Android-APK/TurboDrop-Lite-v2.3.0-arm64.apk \
+            release-assets/TurboDrop-Lite-Android-APK/TurboDrop-Lite-v2.3.0-Universal.apk \
             release-assets/TurboDrop-Windows-x64/TurboDrop-Windows-x64.zip \
             release-assets/TurboDrop-Linux-x64/TurboDrop-Linux-x64.tar.gz \
             release-assets/TurboDrop-Web/TurboDrop-Web.tar.gz

@@ -5,6 +5,7 @@ import '../core/themes.dart';
 import '../engine/turbo_engine.dart';
 import '../platform/native_bridge.dart';
 import '../state/app_controller.dart';
+import '../widgets/file_actions_sheet.dart';
 import '../widgets/qr_matrix.dart';
 import '../widgets/radar_speedometer.dart';
 import 'file_browser_screen.dart';
@@ -45,20 +46,35 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
   bool _scanningQr = false;
   String? _statusNote;
 
+  // Automatic sequential permissions & hardware activation wizard state
+  bool _autoWizardActive = false;
+  bool _autoWizardCompleted = false;
+  bool _awaitingSettingsResume = false;
+  bool _stepInFlight = false;
+  String _currentWizardLabel = '';
+  final Set<String> _attemptedSteps = <String>{};
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await widget.controller.refreshHardwareReadiness();
+      final c = widget.controller;
+      if (widget.mode == TransferRadarMode.send) {
+        await c.stageSelectedFilesForWebDrop(widget.filesToSend);
+      }
+      final r = await c.refreshHardwareReadiness();
       if (!mounted) return;
-      if (widget.mode == TransferRadarMode.receive) {
-        await widget.controller.startReceiveRadar();
+
+      // Automatically trigger missing permissions & toggles sequentially!
+      if (!r.isReadyForPairing || !r.bluetoothEnabled) {
+        setState(() {
+          _autoWizardActive = true;
+          _autoWizardCompleted = false;
+        });
+        await _advanceAutoWizard();
       } else {
-        await widget.controller.stageSelectedFilesForWebDrop(
-          widget.filesToSend,
-        );
-        await widget.controller.scanRadar();
+        await _finishWizardAndStartRadar();
       }
     });
   }
@@ -66,8 +82,146 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      // Automatically re-check Wi-Fi / GPS / Bluetooth / Permissions on return!
-      widget.controller.refreshHardwareReadiness();
+      // Automatically continue the sequential wizard when returning from Android Settings!
+      Future<void>.delayed(const Duration(milliseconds: 280), () async {
+        if (!mounted) return;
+        await widget.controller.refreshHardwareReadiness();
+        if (_awaitingSettingsResume && _autoWizardActive) {
+          _awaitingSettingsResume = false;
+          await _advanceAutoWizard();
+        }
+      });
+    }
+  }
+
+  /// Automatically walks through every missing permission/hardware step
+  /// one after another without forcing the user to keep clicking buttons!
+  Future<void> _advanceAutoWizard() async {
+    if (!mounted || !_autoWizardActive || _stepInFlight) return;
+    _stepInFlight = true;
+    final c = widget.controller;
+    final s = c.s;
+
+    try {
+      while (mounted && _autoWizardActive) {
+        final r = await c.refreshHardwareReadiness();
+        if (!mounted || !_autoWizardActive) return;
+
+        // 1. Storage Permission (for saving received files / reading send files)
+        if (!r.storageGranted && !_attemptedSteps.contains('storage')) {
+          _attemptedSteps.add('storage');
+          setState(() {
+            _currentWizardLabel = s.t(
+              'خطوة 1/5: تفعيل صلاحية الملفات والوسائط تلقائياً...',
+              'Step 1/5: Enabling Storage & Media permission...',
+            );
+          });
+          _awaitingSettingsResume = true;
+          await c.activateStoragePermission();
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          final after = await c.refreshHardwareReadiness();
+          // If granted via runtime dialog without leaving app, keep chaining immediately!
+          if (after.storageGranted) {
+            _awaitingSettingsResume = false;
+            continue;
+          }
+          // Otherwise wait for user to come back from Android All-Files Settings
+          return;
+        }
+
+        // 2. Camera, Location & Nearby Devices runtime permissions
+        if (!r.permissionsGranted && !_attemptedSteps.contains('perms')) {
+          _attemptedSteps.add('perms');
+          setState(() {
+            _currentWizardLabel = s.t(
+              'خطوة 2/5: تفعيل صلاحيات الكاميرا والموقع والأجهزة القريبة...',
+              'Step 2/5: Enabling Camera, Location & Nearby permissions...',
+            );
+          });
+          await c.activateTransferPermissions();
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          continue;
+        }
+
+        // 3. Bluetooth enable dialog (awaits actual Android dialog result!)
+        if (!r.bluetoothEnabled && !_attemptedSteps.contains('bluetooth')) {
+          _attemptedSteps.add('bluetooth');
+          setState(() {
+            _currentWizardLabel = s.t(
+              'خطوة 3/5: تفعيل البلوتوث تلقائياً...',
+              'Step 3/5: Enabling Bluetooth automatically...',
+            );
+          });
+          await c.activateBluetooth();
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          continue;
+        }
+
+        // 4. Wi-Fi quick panel (waits for user to close panel & return)
+        if (!r.wifiEnabled &&
+            !r.hotspotActive &&
+            !_attemptedSteps.contains('wifi')) {
+          _attemptedSteps.add('wifi');
+          setState(() {
+            _currentWizardLabel = s.t(
+              'خطوة 4/5: تفعيل الواي فاي (Wi-Fi)...',
+              'Step 4/5: Enabling Wi-Fi...',
+            );
+          });
+          _awaitingSettingsResume = true;
+          await c.activateWifi();
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          final after = await c.refreshHardwareReadiness();
+          if (after.wifiEnabled) {
+            _awaitingSettingsResume = false;
+            continue;
+          }
+          return;
+        }
+
+        // 5. Location GPS toggle (required by Android for Hotspot & Nearby)
+        if (!r.locationEnabled && !_attemptedSteps.contains('location')) {
+          _attemptedSteps.add('location');
+          setState(() {
+            _currentWizardLabel = s.t(
+              'خطوة 5/5: تفعيل الموقع (GPS) لاكتشاف الأجهزة والهوتسبوت...',
+              'Step 5/5: Enabling Location (GPS) for Hotspot & Radar...',
+            );
+          });
+          _awaitingSettingsResume = true;
+          await c.activateLocation();
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          final after = await c.refreshHardwareReadiness();
+          if (after.locationEnabled) {
+            _awaitingSettingsResume = false;
+            continue;
+          }
+          return;
+        }
+
+        // All steps done -> automatically reveal QR Code + Camera Scanner + Radar!
+        await _finishWizardAndStartRadar();
+        return;
+      }
+    } finally {
+      _stepInFlight = false;
+    }
+  }
+
+  Future<void> _finishWizardAndStartRadar() async {
+    if (!mounted) return;
+    setState(() {
+      _autoWizardActive = false;
+      _autoWizardCompleted = true;
+      _awaitingSettingsResume = false;
+      _currentWizardLabel = '';
+    });
+    final c = widget.controller;
+    if (widget.mode == TransferRadarMode.receive) {
+      await c.startReceiveRadar();
+    } else {
+      await c.stageSelectedFilesForWebDrop(widget.filesToSend);
+      await c.scanRadar();
     }
   }
 
@@ -291,37 +445,90 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               _buildAutoActivationPanel(c, readiness, isSend),
               const SizedBox(height: 12),
 
-              // 2. BI-DIRECTIONAL QR CODE & CAMERA AUTHENTICATION PANEL
-              _buildQrAuthenticationPanel(c, readiness, qrData, isSend),
-              const SizedBox(height: 12),
-
-              // 3. TRANSFER SPEED MODES DIRECTLY BELOW AUTHENTICATION PANEL
-              _buildSpeedProfileSelector(c, isSend),
-              const SizedBox(height: 12),
-
-              if (_statusNote != null || c.activationStatus != null)
+              // While automatic sequential permissions are popping up, wait cleanly
+              // before unveiling QR & Radar (with an always-available Skip button!)
+              if (_autoWizardActive && !_autoWizardCompleted) ...[
                 Container(
-                  padding: const EdgeInsets.all(12),
-                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     color: theme.surfaceElevated,
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(20),
                     border: Border.all(
-                      color: theme.primary.withValues(alpha: 0.35),
+                      color: theme.primary.withValues(alpha: 0.55),
                     ),
                   ),
-                  child: Text(
-                    _statusNote ?? c.activationStatus!,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: theme.primary,
-                    ),
+                  child: Column(
+                    children: [
+                      SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 3,
+                          color: theme.primary,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        _currentWizardLabel.isNotEmpty
+                            ? _currentWizardLabel
+                            : s.t(
+                                '⚡ جاري تفعيل الصلاحيات بالتتابع تلقائياً... سيظهر الباركود والرادار فوراً بعد الانتهاء.',
+                                '⚡ Auto-enabling permissions sequentially... QR & Radar will appear right after.',
+                              ),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13,
+                          color: theme.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: _finishWizardAndStartRadar,
+                        icon: const Icon(Icons.skip_next_rounded, size: 18),
+                        label: Text(
+                          s.t(
+                            'تخطي وفتح الباركود والرادار الآن ⏭️',
+                            'Skip & Open QR + Radar Now ⏭️',
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
+              ] else ...[
+                // 2. BI-DIRECTIONAL QR CODE & CAMERA AUTHENTICATION PANEL
+                _buildQrAuthenticationPanel(c, readiness, qrData, isSend),
+                const SizedBox(height: 12),
 
-              // 4. LIVE 5GHz RADAR & MANUAL IP FALLBACK
-              _buildLiveRadarPanel(c, isSend),
+                // 3. TRANSFER SPEED MODES DIRECTLY BELOW AUTHENTICATION PANEL
+                _buildSpeedProfileSelector(c, isSend),
+                const SizedBox(height: 12),
+
+                if (_statusNote != null || c.activationStatus != null)
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    margin: const EdgeInsets.only(bottom: 12),
+                    decoration: BoxDecoration(
+                      color: theme.surfaceElevated,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: theme.primary.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Text(
+                      _statusNote ?? c.activationStatus!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: theme.primary,
+                      ),
+                    ),
+                  ),
+
+                // 4. LIVE 5GHz RADAR & MANUAL IP FALLBACK
+                _buildLiveRadarPanel(c, isSend),
+              ],
             ],
           ),
         );
@@ -341,6 +548,13 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
         : topTx.completed
         ? theme.success
         : theme.primary;
+
+    final matchedTx = c.transfers.cast<TransferItem?>().firstWhere(
+      (t) =>
+          t != null &&
+          (t.id == topTx.transferId || t.fileName == topTx.fileName),
+      orElse: () => null,
+    );
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -377,10 +591,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               ),
               Text(
                 '${(topTx.progress * 100).toStringAsFixed(0)}%',
-                style: TextStyle(
-                  fontWeight: FontWeight.w900,
-                  color: accent,
-                ),
+                style: TextStyle(fontWeight: FontWeight.w900, color: accent),
               ),
             ],
           ),
@@ -395,9 +606,49 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
             ),
           ),
           const SizedBox(height: 6),
-          Text(
-            '${formatBytes(topTx.transferredBytes)} / ${formatBytes(topTx.totalBytes)} • ⚡ ${topTx.speedMBps.toStringAsFixed(1)} MB/s • ${topTx.peerName}',
-            style: TextStyle(fontSize: 11, color: theme.textSecondary),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${formatBytes(topTx.transferredBytes)} / ${formatBytes(topTx.totalBytes)} • ⚡ ${topTx.speedMBps.toStringAsFixed(1)} MB/s • ${topTx.peerName}',
+                  style: TextStyle(fontSize: 11, color: theme.textSecondary),
+                ),
+              ),
+              if (topTx.completed && matchedTx != null)
+                FilledButton.tonalIcon(
+                  onPressed: () => showTransferredFileActionsSheet(
+                    context: context,
+                    controller: c,
+                    tx: matchedTx,
+                  ),
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                  ),
+                  icon: Icon(
+                    matchedTx.isVideo || matchedTx.isAudio
+                        ? Icons.play_arrow_rounded
+                        : matchedTx.isApk
+                        ? Icons.install_mobile_rounded
+                        : Icons.open_in_new_rounded,
+                    size: 16,
+                  ),
+                  label: Text(
+                    matchedTx.isVideo || matchedTx.isAudio
+                        ? s.t('تشغيل 🎬', 'Play 🎬')
+                        : matchedTx.isApk
+                        ? s.t('تثبيت 📦', 'Install 📦')
+                        : s.t('فتح 📂', 'Open 📂'),
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+            ],
           ),
         ],
       ),
@@ -650,6 +901,13 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
             children: [
               _ActivationChip(
                 theme: theme,
+                icon: Icons.folder_rounded,
+                label: s.t('صلاحية الملفات', 'Storage'),
+                active: r.storageGranted,
+                onTap: c.activateStoragePermission,
+              ),
+              _ActivationChip(
+                theme: theme,
                 icon: Icons.camera_alt_rounded,
                 label: s.t('الكاميرا والأذونات', 'Camera & Perms'),
                 active: r.permissionsGranted,
@@ -692,11 +950,16 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              onPressed: c.isActivatingHardware
+              onPressed: _stepInFlight || c.isActivatingHardware
                   ? null
-                  : () => c.runSequentialAutoActivation(
-                      startHotspot: !isSend && !r.wifiEnabled,
-                    ),
+                  : () {
+                      _attemptedSteps.clear();
+                      setState(() {
+                        _autoWizardActive = true;
+                        _autoWizardCompleted = false;
+                      });
+                      _advanceAutoWizard();
+                    },
               icon: c.isActivatingHardware
                   ? const SizedBox(
                       width: 16,
