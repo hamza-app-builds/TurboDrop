@@ -1000,6 +1000,7 @@ class AppController extends ChangeNotifier {
           .toList(),
     );
     if (!manifestAccepted) {
+      await _engine.setSharedSendQueue(const []);
       const messageAr = 'تعذّر تأكيد قائمة الملفات على الجهاز المستقبل. لم يبدأ النقل؛ أعد الاقتران وحاول مرة أخرى.';
       const messageEn = 'The receiving device did not acknowledge the file manifest. Transfer was not started; pair again and retry.';
       if (_activeSession != null) {

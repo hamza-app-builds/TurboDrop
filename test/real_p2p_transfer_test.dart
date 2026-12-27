@@ -470,7 +470,7 @@ void main() {
     );
 
     final discovered = await sender.probePeerByIp(
-      status.localIp,
+      '127.0.0.1',
       port: status.port,
     );
     expect(discovered, isNotNull);
