@@ -88,6 +88,22 @@ void main() {
       final iosHtml = await utf8.decoder.bind(res).join();
       expect(iosHtml.contains('TurboDrop'), isTrue);
       expect(iosHtml.contains('iPhone'), isTrue);
+
+      // Authenticated upload endpoint rejects a chunk larger than its hard cap.
+      req = await client.postUrl(
+        Uri.parse('$base/api/turbodrop/upload-chunk?uploadId=oversized_test&chunk=0'),
+      );
+      req.headers.set('X-Turbo-Token', status.sessionToken);
+      req.headers.set('X-Turbo-Upload-Id', 'oversized_test');
+      req.headers.set('X-Turbo-Chunk-Index', '0');
+      req.headers.set('X-Turbo-Total-Chunks', '1');
+      req.headers.set('X-Turbo-Total-Bytes', '${8 * 1024 * 1024 + 1}');
+      req.headers.set('X-Turbo-File-Name', 'large.bin');
+      req.contentLength = 8 * 1024 * 1024 + 1;
+      req.add(Uint8List(8 * 1024 * 1024 + 1));
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.requestEntityTooLarge);
+      await res.drain<void>();
     },
   );
 
