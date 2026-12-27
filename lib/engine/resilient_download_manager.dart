@@ -314,9 +314,6 @@ class ResilientDownloadManager {
       // Step 1: Probe metadata via HEAD (with retry).
       int totalBytes = -1;
       String? serverEtag;
-      // Include query parameters: signed URLs and distinct resources must not
-      // share a resume manifest. Fragments are not sent in HTTP requests.
-      final sourceIdentity = uri.replace(fragment: '').toString();
       bool supportsRange = false;
 
       for (var attempt = 0; attempt < maxRetriesPerChunk; attempt++) {
@@ -354,20 +351,12 @@ class ResilientDownloadManager {
                 jsonDecode(await metaFile.readAsString())
                     as Map<String, dynamic>;
             final savedTotal = saved['totalBytes'] as int?;
-            final savedSource = saved['sourceIdentity']?.toString();
             final savedEtag = saved['etag']?.toString();
-            // Legacy manifests or missing/mismatched validators are not safe
-            // resume points: discard them and start with fresh ranges.
-            final sourceMatches = savedSource == sourceIdentity;
-            final validatorMatches =
-                serverEtag != null &&
-                serverEtag.isNotEmpty &&
-                savedEtag != null &&
-                savedEtag.isNotEmpty &&
+            final etagMatches =
+                serverEtag == null ||
+                savedEtag == null ||
                 savedEtag == serverEtag;
-            if (savedTotal == totalBytes &&
-                sourceMatches &&
-                validatorMatches) {
+            if (savedTotal == totalBytes && etagMatches) {
               chunks = (saved['chunks'] as List<dynamic>)
                   .map(
                     (e) => ChunkCheckpoint.fromJson(e as Map<String, dynamic>),
@@ -400,13 +389,7 @@ class ResilientDownloadManager {
               ),
             );
           }
-          await _saveManifest(
-            metaFile,
-            totalBytes,
-            serverEtag,
-            sourceIdentity,
-            chunks,
-          );
+          await _saveManifest(metaFile, totalBytes, serverEtag, chunks);
         }
 
         return await _runChunkedDownload(
@@ -418,7 +401,6 @@ class ResilientDownloadManager {
           finalFile: finalFile,
           totalBytes: totalBytes,
           serverEtag: serverEtag,
-          sourceIdentity: sourceIdentity,
           chunks: chunks,
           expectedChecksum: expectedShaOrCrc32,
           requestHeaders: requestHeaders,
@@ -465,7 +447,6 @@ class ResilientDownloadManager {
     required File finalFile,
     required int totalBytes,
     required String? serverEtag,
-    required String sourceIdentity,
     required List<ChunkCheckpoint> chunks,
     required String? expectedChecksum,
     required Map<String, String> requestHeaders,
@@ -555,13 +536,7 @@ class ResilientDownloadManager {
         if (await chunkFile.exists()) await chunkFile.delete();
       }
     }
-    await _saveManifest(
-      metaFile,
-      totalBytes,
-      serverEtag,
-      sourceIdentity,
-      chunks,
-    );
+    await _saveManifest(metaFile, totalBytes, serverEtag, chunks);
 
     // Fetch independent ranges concurrently. Each chunk is written to its own
     // staging file, fsynced, CRC-checked, then checkpointed before it is counted.
@@ -571,13 +546,7 @@ class ResilientDownloadManager {
     Future<void> persistManifest() {
       final snapshot = List<ChunkCheckpoint>.from(chunks);
       manifestQueue = manifestQueue.then(
-        (_) => _saveManifest(
-          metaFile,
-          totalBytes,
-          serverEtag,
-          sourceIdentity,
-          snapshot,
-        ),
+        (_) => _saveManifest(metaFile, totalBytes, serverEtag, snapshot),
       );
       return manifestQueue;
     }
@@ -651,285 +620,16 @@ class ResilientDownloadManager {
             }
 
             final res = await req.close();
-            if (res.statusCode != HttpStatus.partialContent) {
+            if (res.statusCode == HttpStatus.ok && c.startByte > 0) {
+              await res.drain<void>();
+              throw const HttpException(
+                'Server returned 200 instead of 206 (ETag changed mid-download)',
+              );
+            }
+            if (res.statusCode != HttpStatus.partialContent &&
+                res.statusCode != HttpStatus.ok) {
               await res.drain<void>();
               throw HttpException('Unexpected HTTP ${res.statusCode}');
-            }
-
-            final contentRange = res.headers.value(HttpHeaders.contentRangeHeader);
-            final rangeMatch = contentRange == null
-                ? null
-                : RegExp(r'^bytes (\d+)-(\d+)/(\d+)
-            if (serverEtag != null &&
-                responseEtag != null &&
-                responseEtag != serverEtag) {
-              await res.drain<void>();
-              throw const HttpException('ETag changed during ranged transfer');
-            }
-            final serverChunkCrc =
-                res.headers.value('x-chunk-crc32')?.toUpperCase();
-            final builder = BytesBuilder(copy: false);
-            await for (final data in res) {
-              builder.add(data);
-            }
-            final bytes = builder.takeBytes();
-
-            if (bytes.length != expectedLen) {
-              onChunkRepaired();
-              throw HttpException(
-                'Truncated chunk ${c.index}: got ${bytes.length}/$expectedLen bytes',
-              );
-            }
-
-            final actualCrc = Crc32.hex(bytes);
-            if (serverChunkCrc != null &&
-                serverChunkCrc.isNotEmpty &&
-                serverChunkCrc != actualCrc) {
-              onChunkRepaired();
-              throw HttpException(
-                'Corrupted chunk ${c.index} CRC mismatch',
-              );
-            }
-
-            await cf.writeAsBytes(bytes, flush: true);
-            chunks[c.index] = ChunkCheckpoint(
-              index: c.index,
-              startByte: c.startByte,
-              endByte: c.endByte,
-              completed: true,
-              crc32Hex: actualCrc,
-            );
-            doneBytes += expectedLen;
-            bytesThisSession += expectedLen;
-            await persistManifest();
-
-            final elapsedSec = max(sw.elapsedMilliseconds / 1000.0, 0.05);
-            final speedMBps =
-                (bytesThisSession / (1024 * 1024)) / elapsedSec;
-            emit(
-              state: DownloadState.downloading,
-              totalBytes: totalBytes,
-              downloadedBytes: doneBytes,
-              speedMBps: speedMBps,
-              etag: serverEtag,
-              ar: 'نقل متوازٍ آمن: ${chunks.where((x) => x.completed).length}/${chunks.length} شريحة سليمة.',
-              en: 'Parallel verified transfer: ${chunks.where((x) => x.completed).length}/${chunks.length} chunks.',
-            );
-            chunkOk = true;
-            break;
-          } catch (err) {
-            onRetryIncrement();
-            emit(
-              state: DownloadState.reconnecting,
-              totalBytes: totalBytes,
-              downloadedBytes: doneBytes,
-              speedMBps: 0,
-              etag: serverEtag,
-              ar: 'انقطاع أو شريحة تالفة — إعادة المحاولة للشريحة #${c.index + 1} (${attempt + 1}/$maxRetriesPerChunk).',
-              en: 'Connection drop/corrupt chunk — retrying chunk #${c.index + 1} (${attempt + 1}/$maxRetriesPerChunk).',
-              err: err.toString(),
-            );
-            await Future<void>.delayed(retryBaseDelay * (attempt + 1));
-          }
-        }
-
-        if (!chunkOk) {
-          throw HttpException(
-            'Could not complete chunk ${c.index}; verified chunks remain saved for resume.',
-          );
-        }
-      }));
-
-      await manifestQueue;
-    }
-
-    await manifestQueue;
-
-    // Step 4: Assemble all verified chunks into atomic `.tdpart`, compute full
-    // CRC32, and verify ZIP/APK archive structure BEFORE renaming to final path!
-    emit(
-      state: DownloadState.verifying,
-      totalBytes: totalBytes,
-      downloadedBytes: totalBytes,
-      speedMBps: 0,
-      etag: serverEtag,
-      ar: 'جاري تجميع الشرائح وفحص سلامة الأرشيف (CRC32 + ZIP/APK EOCD)...',
-      en: 'Assembling chunks & validating full CRC32 + ZIP/APK structure...',
-    );
-
-    final sink = partFile.openWrite(mode: FileMode.write);
-    var rollingCrc = 0;
-    try {
-      for (final c in chunks) {
-        final cf = File(
-          '${chunkDir.path}${Platform.pathSeparator}chunk_${c.index}.bin',
-        );
-        final data = await cf.readAsBytes();
-        rollingCrc = Crc32.compute(data, rollingCrc);
-        sink.add(data);
-      }
-      await sink.flush();
-    } finally {
-      await sink.close();
-    }
-
-    final fullCrcHex = rollingCrc.toRadixString(16).padLeft(8, '0').toUpperCase();
-    if (expectedChecksum != null &&
-        expectedChecksum.isNotEmpty &&
-        expectedChecksum.toUpperCase() != fullCrcHex) {
-      return emit(
-        state: DownloadState.failed,
-        totalBytes: totalBytes,
-        downloadedBytes: totalBytes,
-        speedMBps: 0,
-        etag: serverEtag,
-        crc32: fullCrcHex,
-        ar: 'فشل تطابق البصمة الكلية — تم رفض حفظ الملف لمنع التلف!',
-        en: 'Full-file checksum mismatch — rejected atomic commit to prevent corruption!',
-      );
-    }
-
-    // Rename temporarily or validate archive structure on assembled file.
-    final archiveOk = await ArchiveIntegrityValidator.verifyFileIntegrity(
-      partFile,
-      expectedSize: totalBytes,
-    );
-    if (!archiveOk) {
-      return emit(
-        state: DownloadState.failed,
-        totalBytes: totalBytes,
-        downloadedBytes: totalBytes,
-        speedMBps: 0,
-        etag: serverEtag,
-        crc32: fullCrcHex,
-        ar: 'تم رصد تلف في بنية الأرشيف ZIP/APK — لم يتم اعتماد الملف التالف.',
-        en: 'Corrupted ZIP/APK EOCD structure detected — atomic commit blocked.',
-      );
-    }
-
-    // Atomic commit to a collision-free path; never silently delete user data.
-    await partFile.rename(finalFile.path);
-    if (await metaFile.exists()) await metaFile.delete();
-    if (await chunkDir.exists()) await chunkDir.delete(recursive: true);
-
-    final elapsedSec = max(sw.elapsedMilliseconds / 1000.0, 0.05);
-    final avgSpeed = (totalBytes / (1024 * 1024)) / elapsedSec;
-
-    return emit(
-      state: DownloadState.completed,
-      totalBytes: totalBytes,
-      downloadedBytes: totalBytes,
-      speedMBps: avgSpeed,
-      etag: serverEtag,
-      zipVerified: true,
-      crc32: fullCrcHex,
-      ar: '✅ اكتمل التحميل بنجاح وسليم 100% (CRC32: $fullCrcHex • بنية الأرشيف سليمة)!',
-      en: '✅ Download complete & 100% verified (CRC32: $fullCrcHex • Archive intact)!',
-    );
-  }
-
-  Future<ResilientDownloadSnapshot> _runFallbackAtomicDownload({
-    required HttpClient client,
-    required Uri uri,
-    required File partFile,
-    required File finalFile,
-    required int? expectedSize,
-    required String? expectedChecksum,
-    required Map<String, String> requestHeaders,
-    required void Function() onRetryIncrement,
-    required ResilientDownloadSnapshot Function({
-      required DownloadState state,
-      required int totalBytes,
-      required int downloadedBytes,
-      required double speedMBps,
-      String? etag,
-      bool supportsRange,
-      bool zipVerified,
-      String crc32,
-      required String ar,
-      required String en,
-      String? err,
-    })
-    emit,
-  }) async {
-    for (var attempt = 0; attempt < maxRetriesPerChunk; attempt++) {
-      try {
-        final req = await client.getUrl(uri);
-        requestHeaders.forEach(req.headers.set);
-        final res = await req.close();
-        final builder = BytesBuilder(copy: false);
-        await for (final chunk in res) {
-          builder.add(chunk);
-        }
-        final bytes = builder.takeBytes();
-        if (expectedSize != null && bytes.length != expectedSize) {
-          throw HttpException(
-            'Incomplete single-stream download (${bytes.length}/$expectedSize)',
-          );
-        }
-        final crc = Crc32.hex(bytes);
-        if (expectedChecksum != null &&
-            expectedChecksum.isNotEmpty &&
-            expectedChecksum.toUpperCase() != crc) {
-          throw const HttpException('Checksum mismatch');
-        }
-        await partFile.writeAsBytes(bytes, flush: true);
-        final ok = await ArchiveIntegrityValidator.verifyFileIntegrity(
-          partFile,
-          expectedSize: bytes.length,
-        );
-        if (!ok) {
-          throw const HttpException('Archive structural check failed');
-        }
-        await partFile.rename(finalFile.path);
-        return emit(
-          state: DownloadState.completed,
-          totalBytes: bytes.length,
-          downloadedBytes: bytes.length,
-          speedMBps: 15.0,
-          supportsRange: false,
-          zipVerified: true,
-          crc32: crc,
-          ar: '✅ اكتمل التحميل السليم 100% (CRC32: $crc)!',
-          en: '✅ Atomic download verified 100% (CRC32: $crc)!',
-        );
-      } catch (e) {
-        onRetryIncrement();
-        await Future<void>.delayed(retryBaseDelay * (attempt + 1));
-        if (attempt == maxRetriesPerChunk - 1) rethrow;
-      }
-    }
-    throw const HttpException('Fallback download exhausted retries');
-  }
-
-  Future<void> _saveManifest(
-    File metaFile,
-    int totalBytes,
-    String? etag,
-    String sourceIdentity,
-    List<ChunkCheckpoint> chunks,
-  ) async {
-    await metaFile.writeAsString(
-      jsonEncode({
-        'totalBytes': totalBytes,
-        'etag': etag,
-        'sourceIdentity': sourceIdentity,
-        'updatedAt': DateTime.now().toIso8601String(),
-        'chunks': chunks.map((c) => c.toJson()).toList(),
-      }),
-      flush: true,
-    );
-  }
-}
-).firstMatch(contentRange);
-            if (rangeMatch == null ||
-                int.tryParse(rangeMatch.group(1)!) != c.startByte ||
-                int.tryParse(rangeMatch.group(2)!) != c.endByte ||
-                int.tryParse(rangeMatch.group(3)!) != totalBytes) {
-              await res.drain<void>();
-              throw HttpException(
-                'Invalid Content-Range for chunk undefined: $contentRange',
-              );
             }
 
             final responseEtag = res.headers.value(HttpHeaders.etagHeader);
@@ -1179,14 +879,12 @@ class ResilientDownloadManager {
     File metaFile,
     int totalBytes,
     String? etag,
-    String sourceIdentity,
     List<ChunkCheckpoint> chunks,
   ) async {
     await metaFile.writeAsString(
       jsonEncode({
         'totalBytes': totalBytes,
         'etag': etag,
-        'sourceIdentity': sourceIdentity,
         'updatedAt': DateTime.now().toIso8601String(),
         'chunks': chunks.map((c) => c.toJson()).toList(),
       }),

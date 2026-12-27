@@ -1,0 +1,128 @@
+import 'dart:async';
+import '../core/models.dart';
+import 'turbo_engine.dart';
+import 'turbo_engine_stub.dart';
+
+TurboEnginePlatform createTurboEnginePlatform() => _WebTurboEngine();
+
+class _WebTurboEngine implements TurboEnginePlatform {
+  final _peers = StreamController<PeerDevice>.broadcast();
+  final _files = StreamController<IncomingWebFile>.broadcast();
+  final _inProgress = StreamController<RealTransferProgress>.broadcast();
+  final _sessions = StreamController<IncomingTransferSession>.broadcast();
+  final Set<String> _paused = {};
+
+  @override
+  Stream<PeerDevice> get onPeerDiscovered => _peers.stream;
+
+  @override
+  Stream<IncomingWebFile> get onIncomingWebFile => _files.stream;
+
+  @override
+  Stream<RealTransferProgress> get onIncomingProgress => _inProgress.stream;
+
+  @override
+  Stream<IncomingTransferSession> get onIncomingSession => _sessions.stream;
+
+  @override
+  String get sessionToken => 'web-session';
+
+  @override
+  void setTransferPaused(String transferId, bool paused) {
+    if (paused) {
+      _paused.add(transferId);
+    } else {
+      _paused.remove(transferId);
+    }
+  }
+
+  @override
+  bool isTransferPaused(String transferId) => _paused.contains(transferId);
+
+  @override
+  Future<WebDropStatus> startLocalServer({
+    required String deviceName,
+    required String destinationFolder,
+    required SpeedProfile speedProfile,
+    int preferredPort = 53318,
+  }) async {
+    return WebDropStatus(
+      isRunning: true,
+      url: 'https://turbodrop.local:$preferredPort/web-drop',
+      localIp: '192.168.1.42',
+      port: preferredPort,
+      receivedFilesCount: 0,
+      sessionToken: sessionToken,
+    );
+  }
+
+  @override
+  Future<void> updateDestinationFolder(String path) async {}
+
+  @override
+  Future<void> setReceiveMode(bool ready) async {}
+
+  @override
+  Future<void> setSharedSendQueue(List<String> filePaths) async {}
+
+  @override
+  Future<void> broadcastDiscoveryPing({
+    required String deviceName,
+    required CompatMode mode,
+  }) async {}
+
+  @override
+  Future<List<PeerDevice>> scanLanPeers({required String deviceName}) async =>
+      const [];
+
+  @override
+  Future<PeerDevice?> probePeerByIp(
+    String ip, {
+    int port = 53318,
+    String sessionToken = '',
+  }) async => null;
+
+  @override
+  Future<bool> notifySessionStart({
+    required PeerDevice peer,
+    required String sessionId,
+    required String senderName,
+    required List<SessionManifestFile> files,
+  }) async => false;
+
+  @override
+  Future<RealSendResult> sendRealFileToPeer({
+    required PeerDevice peer,
+    required String filePath,
+    required String fileName,
+    required String senderName,
+    required SpeedProfile speedProfile,
+    int? maxParallelStreams,
+    bool vaultToVault = false,
+    void Function(RealTransferProgress progress)? onProgress,
+  }) async {
+    return const RealSendResult(
+      success: false,
+      errorMessage: 'Use Web Drop Portal in browser mode',
+    );
+  }
+
+  @override
+  Future<int> pullQueuedFilesFromPeer({
+    required PeerDevice peer,
+    required String destinationFolder,
+    required SpeedProfile speedProfile,
+    int? maxParallelStreams,
+    bool vaultToVault = false,
+    void Function(RealTransferProgress progress)? onProgress,
+    void Function(List<SessionManifestFile> manifest)? onManifestLoaded,
+  }) async => 0;
+
+  @override
+  Future<void> dispose() async {
+    await _peers.close();
+    await _files.close();
+    await _inProgress.close();
+    await _sessions.close();
+  }
+}

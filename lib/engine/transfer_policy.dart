@@ -1,0 +1,145 @@
+/// User-facing transfer priority and adaptive lane policy.
+///
+/// A "lane" is an application-level concurrent HTTP range/chunk request,
+/// not an independent Wi-Fi radio channel. Shared Wi-Fi airtime and router
+/// capacity still constrain all traffic.
+enum TransferPriority {
+  transferFirst,
+  internetFirst,
+  balanced,
+}
+
+enum TransferLaneSelection {
+  automatic,
+  lanes4,
+  lanes8,
+  lanes12,
+  lanes16,
+  lanes20,
+}
+
+extension TransferLaneSelectionValue on TransferLaneSelection {
+  int? get requestedLanes => switch (this) {
+    TransferLaneSelection.automatic => null,
+    TransferLaneSelection.lanes4 => 4,
+    TransferLaneSelection.lanes8 => 8,
+    TransferLaneSelection.lanes12 => 12,
+    TransferLaneSelection.lanes16 => 16,
+    TransferLaneSelection.lanes20 => 20,
+  };
+}
+
+class TransferNetworkSnapshot {
+  const TransferNetworkSnapshot({
+    required this.peerMaxStreams,
+    required this.estimatedMbps,
+    this.roundTripMs,
+    this.packetLossPercent,
+    this.thermalPressure = 0,
+    this.internetBusy = false,
+  });
+
+  final int peerMaxStreams;
+  final int estimatedMbps;
+  final double? roundTripMs;
+  final double? packetLossPercent;
+  /// 0 = cool, 1 = severe thermal pressure.
+  final double thermalPressure;
+  /// True only when the user/device has an actual signal that other traffic
+  /// is active. Do not infer this from a single speed estimate.
+  final bool internetBusy;
+}
+
+class TransferPolicyDecision {
+  const TransferPolicyDecision({
+    required this.applicationLanes,
+    required this.priority,
+    required this.isAutomatic,
+    required this.reason,
+  });
+
+  final int applicationLanes;
+  final TransferPriority priority;
+  final bool isAutomatic;
+  final String reason;
+}
+
+class TransferPolicy {
+  const TransferPolicy._();
+
+  static TransferPolicyDecision decide({
+    required TransferPriority priority,
+    required TransferLaneSelection selection,
+    required TransferNetworkSnapshot network,
+    required int profileMaxStreams,
+  }) {
+    final peerCap = network.peerMaxStreams.clamp(1, 20).toInt();
+    final profileCap = profileMaxStreams.clamp(1, 20).toInt();
+    final hardwareCap = peerCap < profileCap ? peerCap : profileCap;
+
+    var priorityCap = switch (priority) {
+      TransferPriority.transferFirst => 20,
+      TransferPriority.balanced => 8,
+      TransferPriority.internetFirst => 4,
+    };
+
+    final loss = (network.packetLossPercent ?? 0).clamp(0, 100).toDouble();
+    final rtt = network.roundTripMs;
+    final thermal = network.thermalPressure.clamp(0, 1).toDouble();
+
+    // Back off quickly on congestion/heat. These are app-level limits only.
+    if (loss >= 5 || (rtt != null && rtt >= 250)) {
+      priorityCap = priorityCap < 2 ? priorityCap : 2;
+    } else if (loss >= 2 || (rtt != null && rtt >= 150) || thermal >= 0.8) {
+      priorityCap = priorityCap < 4 ? priorityCap : 4;
+    } else if (thermal >= 0.6) {
+      priorityCap = priorityCap < 6 ? priorityCap : 6;
+    }
+
+    if (priority == TransferPriority.internetFirst && network.internetBusy) {
+      priorityCap = priorityCap < 2 ? priorityCap : 2;
+    }
+
+    final requested = selection.requestedLanes;
+    var chosen = requested ?? _automaticChoice(
+      estimatedMbps: network.estimatedMbps,
+      hardwareCap: hardwareCap,
+      priorityCap: priorityCap,
+    );
+
+    if (chosen > hardwareCap) chosen = hardwareCap;
+    if (chosen > priorityCap) chosen = priorityCap;
+    if (chosen < 1) chosen = 1;
+
+    final automatic = selection == TransferLaneSelection.automatic;
+    final reason = automatic
+        ? 'Auto selected $chosen app-level lanes from peer capability, link estimate, priority, congestion, and thermal pressure.'
+        : 'Requested ${requested ?? chosen} lanes; effective limit is $chosen after peer, priority, congestion, and thermal caps.';
+
+    return TransferPolicyDecision(
+      applicationLanes: chosen,
+      priority: priority,
+      isAutomatic: automatic,
+      reason: reason,
+    );
+  }
+
+  static int _automaticChoice({
+    required int estimatedMbps,
+    required int hardwareCap,
+    required int priorityCap,
+  }) {
+    final byLink = switch (estimatedMbps) {
+      < 25 => 2,
+      < 80 => 4,
+      < 180 => 8,
+      < 400 => 12,
+      < 800 => 16,
+      _ => 20,
+    };
+    var chosen = byLink;
+    if (chosen > hardwareCap) chosen = hardwareCap;
+    if (chosen > priorityCap) chosen = priorityCap;
+    return chosen < 1 ? 1 : chosen;
+  }
+}
