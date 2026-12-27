@@ -212,7 +212,7 @@ class ArchiveManagerService {
   }
 
   static void _validateArchiveEntryPath(String path) {
-    final normalized = path.replaceAll('\\\\', '/');
+    final normalized = path.replaceAll('\\', '/');
     if (normalized.startsWith('/') ||
         RegExp(r'^[A-Za-z]:').hasMatch(normalized) ||
         normalized.split('/').any((part) => part == '..')) {
