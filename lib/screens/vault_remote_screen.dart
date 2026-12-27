@@ -416,7 +416,7 @@ class _VaultRemoteScreenState extends State<VaultRemoteScreen> {
                         child: TextField(
                           controller: _pinController,
                           obscureText: true,
-                          keyboardType: TextInputType.number,
+                          keyboardType: TextInputType.visiblePassword,
                           decoration: InputDecoration(
                             hintText: s.t(
                               'أدخل رمز الخزنة',
