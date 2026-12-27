@@ -211,7 +211,7 @@ class ResilientDownloadManager {
     this.chunkSizeBytes = 1024 * 1024, // 1 MB chunks for fast 4G recovery
     this.maxRetriesPerChunk = 6,
     this.retryBaseDelay = const Duration(milliseconds: 300),
-    this.maxParallelChunks = 24,
+    int maxParallelChunks = 24,
   }) : maxParallelChunks = max(1, min(maxParallelChunks, 32));
 
   final int chunkSizeBytes;
