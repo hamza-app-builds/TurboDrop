@@ -543,8 +543,11 @@ class _IoTurboEngine implements TurboEnginePlatform {
         }),
       );
       final res = await req.close().timeout(const Duration(seconds: 6));
-      await res.drain<void>();
-      return res.statusCode == HttpStatus.ok;
+      final responseBody = await utf8.decoder.bind(res).join();
+      if (res.statusCode != HttpStatus.ok) return false;
+      final acknowledgement = jsonDecode(responseBody) as Map<String, dynamic>;
+      return acknowledgement['ok'] == true &&
+          acknowledgement['count'] == files.length;
     } catch (_) {
       return false;
     } finally {
