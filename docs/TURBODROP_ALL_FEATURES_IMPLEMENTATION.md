@@ -264,3 +264,10 @@ been completed.
 - The diagnostic is an Android Lint internal `NoSuchMethodError` for `java.util.List.removeLast()`, not a Dart analyzer or unit-test failure. The workflow had provisioned JDK 17 while this repository uses Android Gradle Plugin 9.3.1.
 - Updated the Android CI JDK to 21 to provide the Java collection API expected by the lint runtime. This is a targeted build-environment correction; it must be confirmed by the next Android build.
 - The most recent successful Flutter verification remains the earlier run's `flutter analyze` and `flutter test`. The Android release APK was not produced by that failed job.
+
+
+## Tesseract Dart API compatibility — 2026-12-27
+
+- The first OCR wiring referenced `extractTextFromBytes`, which exists in the upstream repository's current branch but is not part of the published `tesseract_ocr 0.6.0` API resolved by pub. CI correctly caught the mismatch.
+- Reworked the service to use the published `TesseractOcr.extractText(imagePath, config: ...)` API. Existing file paths are passed directly; bytes-only image selections are staged briefly in an app-private temporary directory and deleted in a `finally` block.
+- The OCR API correction is in the current branch; a fresh Flutter analyzer/test run is required before considering this fixed.
