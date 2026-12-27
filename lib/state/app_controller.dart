@@ -1620,20 +1620,23 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> _persistTransferPreferences() async {
-    try {
-      final preferences = await SharedPreferences.getInstance();
-      await preferences.setString(
-        _transferPriorityPreferenceKey,
-        _transferPriority.name,
-      );
-      await preferences.setString(
-        _laneSelectionPreferenceKey,
-        _laneSelection.name,
-      );
-    } catch (_) {
-      // Preference persistence is best-effort; it must never block a transfer.
-    }
+  Future<void> _pendingTransferPreferenceWrite = Future<void>.value();
+
+  Future<void> _persistTransferPreferences() {
+    // Capture one consistent snapshot and serialize writes. Rapid UI changes
+    // must not let an older asynchronous write overtake the newest selection.
+    final priority = _transferPriority.name;
+    final lanes = _laneSelection.name;
+    _pendingTransferPreferenceWrite = _pendingTransferPreferenceWrite
+        .then((_) async {
+          final preferences = SharedPreferencesAsync();
+          await preferences.setString(_transferPriorityPreferenceKey, priority);
+          await preferences.setString(_laneSelectionPreferenceKey, lanes);
+        })
+        .catchError((_) {
+          // Preference persistence is best-effort; it must never block a transfer.
+        });
+    return _pendingTransferPreferenceWrite;
   }
 
   void setTransferPriority(TransferPriority priority) {
