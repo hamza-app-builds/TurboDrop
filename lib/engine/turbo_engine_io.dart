@@ -1017,6 +1017,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
   Future<void> _writeUploadReceipt({
     required String uploadId,
+    required String originalName,
     required String savedName,
     required int sizeBytes,
     required String crc32,
@@ -1033,6 +1034,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     await tempFile.writeAsString(
       jsonEncode({
         'uploadId': uploadId,
+        'originalName': originalName,
         'savedName': savedName,
         'sizeBytes': sizeBytes,
         'crc32': crc32,
@@ -1385,7 +1387,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
         req.response.write(jsonEncode({
           'ok': true,
           'completed': true,
-          'fileName': receipt['savedName'],
+          'fileName': receipt['originalName'],
+          'savedName': receipt['savedName'],
           'sizeBytes': receipt['sizeBytes'],
           'crc32': receipt['crc32'],
         }));
@@ -1635,7 +1638,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final receipt = await _readValidUploadReceipt(uploadId);
       final requestedCrc = (decoded['expectedCrc32'] ?? '').toString().toUpperCase();
       if (receipt != null &&
-          receipt['savedName'] == fileName &&
+          receipt['originalName'] == fileName &&
           (expectedTotalBytes == null || receipt['sizeBytes'] == expectedTotalBytes) &&
           (requestedCrc.isEmpty || receipt['crc32'] == requestedCrc)) {
         req.response.statusCode = HttpStatus.ok;
@@ -1743,6 +1746,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final finalFile = await _availableDestinationFile(dir, fileName);
       await _writeUploadReceipt(
         uploadId: uploadId,
+        originalName: fileName,
         savedName: finalFile.uri.pathSegments.last,
         sizeBytes: totalLen,
         crc32: fullCrc,
