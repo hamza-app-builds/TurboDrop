@@ -541,6 +541,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     required String fileName,
     required String senderName,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
   }) async {
@@ -561,7 +562,10 @@ class _IoTurboEngine implements TurboEnginePlatform {
     final stat = await file.stat();
     final totalBytes = stat.size;
     final chunkSize = min(speedProfile.chunkSizeKb * 1024, _maxChunkBytes);
-    final concurrency = min(speedProfile.maxStreams, min(peer.maxParallelStreams, 32));
+    final concurrency = min(
+      maxParallelStreams ?? speedProfile.maxStreams,
+      min(peer.maxParallelStreams, 20),
+    ).clamp(1, 20).toInt();
     final totalChunks = max(1, (totalBytes / chunkSize).ceil());
     final identity = utf8.encode(
       '$senderName|${peer.name}|$fileName|$totalBytes|${stat.modified.microsecondsSinceEpoch}',
@@ -854,6 +858,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     required PeerDevice peer,
     required String destinationFolder,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
     void Function(List<SessionManifestFile> manifest)? onManifestLoaded,
@@ -866,7 +871,10 @@ class _IoTurboEngine implements TurboEnginePlatform {
       await targetDir.create(recursive: true);
     }
 
-    final concurrency = min(speedProfile.maxStreams, min(peer.maxParallelStreams, 32));
+    final concurrency = min(
+      maxParallelStreams ?? speedProfile.maxStreams,
+      min(peer.maxParallelStreams, 20),
+    ).clamp(1, 20).toInt();
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 12)
       ..maxConnectionsPerHost = concurrency + 2;
