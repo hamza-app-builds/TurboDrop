@@ -460,9 +460,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final json = jsonDecode(body) as Map<String, dynamic>;
       final name = (json['deviceName'] ?? 'TurboDrop Device').toString();
       final ready = json['readyToReceive'] == true;
-      final peerToken = knownToken.isNotEmpty
-          ? knownToken
-          : (json['pairingToken'] ?? '').toString();
+      // Discovery returns public device metadata only. Session credentials are
+      // delivered exclusively through an explicit QR pairing action.
+      final peerToken = knownToken;
       return PeerDevice(
         id: 'lan_$ip:$port',
         name: name,
@@ -470,7 +470,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
         ip: ip,
         port: port,
         protocolLabel: ready
-            ? 'TurboDrop • مستعد للاستقبال ✅'
+            ? (peerToken.isEmpty
+                ? 'TurboDrop • امسح QR للربط الآمن'
+                : 'TurboDrop • مستعد للاستقبال ✅')
             : 'TurboDrop LAN Connected',
         linkBand: ready ? 'LAN Ready to Receive' : 'LAN Direct',
         estimatedMbps: 0,
@@ -542,6 +544,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
   }) async {
+    if (peer.sessionToken.isEmpty) {
+      return RealSendResult(
+        success: false,
+        errorMessage: 'لا يوجد تصريح اقتران لهذا الجهاز. امسح رمز QR الذي يعرضه جهاز الاستقبال أولاً.',
+      );
+    }
     final file = File(filePath);
     if (!await file.exists()) {
       return RealSendResult(
@@ -850,6 +858,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     void Function(RealTransferProgress progress)? onProgress,
     void Function(List<SessionManifestFile> manifest)? onManifestLoaded,
   }) async {
+    if (peer.sessionToken.isEmpty) return 0;
     final targetDir = Directory(
       destinationFolder.isEmpty ? _storageDir().path : destinationFolder,
     );
@@ -1195,9 +1204,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
           'deviceName': _deviceName,
           'platform': Platform.operatingSystem,
           'readyToReceive': _readyToReceive,
-          // Only expose pairing token over LAN discovery while user explicitly has
-          // Receive Radar open; when Receive screen is closed, QR token is required!
-          if (_readyToReceive) 'pairingToken': _sessionToken,
           'queuedFilesCount': _sharedSendFiles.length,
           'maxParallelStreams': 24,
           'iphoneBridgeReady': true,
