@@ -18,6 +18,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
   static const int _maxUploadBytes = 10 * 1024 * 1024 * 1024;
   static const int _maxUploadChunks = 20480;
   static const int _maxConcurrentUploads = 3;
+  static const Duration _stagingRetention = Duration(hours: 24);
 
   HttpServer? _server;
   RawDatagramSocket? _udpSocket;
@@ -127,6 +128,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
   }) async {
     _deviceName = deviceName;
     _destinationFolder = destinationFolder;
+    await _cleanupStaleStageDirectories();
     await _refreshLocalIps();
 
     if (_server == null) {
@@ -976,6 +978,33 @@ class _IoTurboEngine implements TurboEnginePlatform {
     return crc.toRadixString(16).padLeft(8, '0').toUpperCase();
   }
 
+  /// Keep interrupted transfers for up to 24 hours, including across app restarts.
+  /// The newest staged chunk timestamp is used so resumed transfers are not
+  /// discarded merely because the receiver process was restarted.
+  Future<void> _cleanupStaleStageDirectories() async {
+    final root = _storageDir();
+    if (!await root.exists()) return;
+    final cutoff = DateTime.now().subtract(_stagingRetention);
+    await for (final entity in root.list(followLinks: false)) {
+      if (entity is! Directory ||
+          !entity.uri.pathSegments.last.startsWith('.td_stage_')) {
+        continue;
+      }
+      var lastTouched = (await entity.stat()).modified;
+      await for (final child in entity.list(followLinks: false)) {
+        final modified = (await child.stat()).modified;
+        if (modified.isAfter(lastTouched)) lastTouched = modified;
+      }
+      if (lastTouched.isBefore(cutoff)) {
+        try {
+          await entity.delete(recursive: true);
+        } catch (_) {
+          // A concurrent writer may still own the staging directory.
+        }
+      }
+    }
+  }
+
   Directory _storageDir() => Directory(
     _destinationFolder.isEmpty
         ? Directory.systemTemp.path
@@ -1333,7 +1362,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       }
       final now = DateTime.now();
       final expiredUploads = _incomingUploadTouchedAt.entries
-          .where((entry) => now.difference(entry.value) > const Duration(minutes: 15))
+          .where((entry) => now.difference(entry.value) > _stagingRetention)
           .map((entry) => entry.key)
           .toList();
       for (final expiredId in expiredUploads) {
