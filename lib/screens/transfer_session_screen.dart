@@ -104,7 +104,10 @@ class TransferSessionScreen extends StatelessWidget {
         }
 
         final pct = (session.overallProgress * 100).clamp(0, 100).round();
-        final isDone = session.isFinished && !session.hasError;
+        final isDone = session.isFinished &&
+            !session.hasError &&
+            session.failedCount == 0 &&
+            session.completedCount == session.totalCount;
         final accent = session.hasError
             ? theme.danger
             : isDone

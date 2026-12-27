@@ -616,11 +616,26 @@ class AppController extends ChangeNotifier {
     } else {
       sess.items[idx] = item;
     }
-    if (sess.isFinished && !sess.hasError) {
-      sess.stageMessage = s.t(
-        '✅ اكتمل نقل ${sess.completedCount} من ${sess.totalCount} ملف بنجاح 100%!',
-        '✅ Completed ${sess.completedCount}/${sess.totalCount} file(s) 100%!',
+    if (sess.failedCount > 0) {
+      sess.hasError = true;
+      sess.errorMessage ??= s.t(
+        'بعض الملفات لم يكتمل نقلها. يمكنك إعادة محاولة الملفات الفاشلة.',
+        'Some files did not finish. Retry the failed files to complete the batch.',
       );
+      if (sess.isFinished) {
+        sess.stageMessage = s.t(
+          '⚠️ اكتمل نقل ${sess.completedCount} من ${sess.totalCount} ملف؛ ${sess.failedCount} ملف فشل.',
+          '⚠️ ${sess.completedCount}/${sess.totalCount} files completed; ${sess.failedCount} failed.',
+        );
+      }
+    } else if (sess.isFinished) {
+      sess
+        ..hasError = false
+        ..errorMessage = null
+        ..stageMessage = s.t(
+          '✅ اكتمل نقل ${sess.completedCount} من ${sess.totalCount} ملف بنجاح 100%!',
+          '✅ Completed ${sess.completedCount}/${sess.totalCount} file(s) 100%!',
+        );
     }
   }
 
@@ -1042,11 +1057,11 @@ class AppController extends ChangeNotifier {
               '⚠️ تم إرسال $succeeded من ${sendable.length} ملف.',
               '⚠️ Sent $succeeded/${sendable.length} file(s).',
             );
-      if (succeeded == 0) {
+      if (succeeded < sendable.length) {
         _activeSession!.hasError = true;
         _activeSession!.errorMessage = s.t(
-          'تعذّر إرسال الملفات — تحقق من اتصال الهوتسبوت أو الواي فاي.',
-          'Could not send files — verify Hotspot or Wi-Fi connection.',
+          'فشل نقل بعض الملفات. راجع حالة كل ملف واضغط إعادة المحاولة للملفات الفاشلة.',
+          'Some files failed. Check each file and retry the failed items.',
         );
       }
     }
