@@ -107,7 +107,8 @@ class ArchiveManagerService {
         final outputPath = await _collisionFreePath(target);
         await Directory(p.dirname(outputPath)).create(recursive: true);
 
-        final sink = File(outputPath).openWrite();
+        final outputFile = File(outputPath);
+        final sink = outputFile.openWrite();
         try {
           await for (final chunk in archive.openRead(entry)) {
             actualBytesWritten += chunk.length;
@@ -119,9 +120,12 @@ class ArchiveManagerService {
             sink.add(chunk);
           }
           await sink.flush();
-        } finally {
+        } catch (_) {
           await sink.close();
+          if (await outputFile.exists()) await outputFile.delete();
+          rethrow;
         }
+        await sink.close();
 
         completed++;
         onProgress?.call(completed, files.length);
