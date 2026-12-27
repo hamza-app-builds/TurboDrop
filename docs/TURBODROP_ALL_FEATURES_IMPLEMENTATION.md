@@ -239,3 +239,10 @@ been completed.
 - Transfer preference writes now use `SharedPreferencesAsync` consistently and are serialized with a captured snapshot, preventing rapid changes from racing and leaving stale settings.
 - Current branch head at this update: `ffa3725cd922d8b9d8004a09c0d4ab7053a53a71`. CI run 127 is in progress; its final analyzer/test/build outcomes are not yet known.
 - No release, tag, merge, or APK publication has been performed.
+
+
+## CI concurrency hardening — 2026-12-27
+
+- Changed Actions concurrency to `cancel-in-progress: false` for this workflow. Rapid commits to the same PR no longer cancel a running analyzer/test/build job; newer runs wait in the queue.
+- This prevents the repeated cancellation pattern observed while Flutter SDK setup and analysis were still running.
+- The change affects workflow scheduling only; it does not claim an APK or desktop build has passed.
