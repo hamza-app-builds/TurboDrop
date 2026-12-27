@@ -14,6 +14,8 @@ abstract class TurboEnginePlatform {
 
   Future<void> updateDestinationFolder(String path);
 
+  Future<void> setSharedSendQueue(List<String> filePaths);
+
   Future<void> broadcastDiscoveryPing({
     required String deviceName,
     required CompatMode mode,
@@ -51,6 +53,9 @@ class _StubEngine implements TurboEnginePlatform {
 
   @override
   Future<void> updateDestinationFolder(String path) async {}
+
+  @override
+  Future<void> setSharedSendQueue(List<String> filePaths) async {}
 
   @override
   Future<void> broadcastDiscoveryPing({

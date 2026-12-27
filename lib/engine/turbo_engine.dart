@@ -64,6 +64,9 @@ class TurboEngine {
   Future<void> updateDestinationFolder(String path) =>
       _delegate.updateDestinationFolder(path);
 
+  Future<void> setSharedSendQueue(List<String> filePaths) =>
+      _delegate.setSharedSendQueue(filePaths);
+
   Future<void> broadcastDiscoveryPing({
     required String deviceName,
     required CompatMode mode,

@@ -34,6 +34,9 @@ class _WebTurboEngine implements TurboEnginePlatform {
   Future<void> updateDestinationFolder(String path) async {}
 
   @override
+  Future<void> setSharedSendQueue(List<String> filePaths) async {}
+
+  @override
   Future<void> broadcastDiscoveryPing({
     required String deviceName,
     required CompatMode mode,

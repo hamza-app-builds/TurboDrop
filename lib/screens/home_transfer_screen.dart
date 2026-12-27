@@ -4,11 +4,28 @@ import '../core/models.dart';
 import '../state/app_controller.dart';
 import '../widgets/qr_matrix.dart';
 import '../widgets/radar_speedometer.dart';
+import 'file_browser_screen.dart';
 
 class HomeTransferScreen extends StatelessWidget {
   const HomeTransferScreen({super.key, required this.controller});
 
   final AppController controller;
+
+  Future<void> _openPicker(
+    BuildContext context, {
+    required FileBrowserMode mode,
+    int initialTab = 0,
+  }) async {
+    await Navigator.of(context).push<Object?>(
+      MaterialPageRoute<Object?>(
+        builder: (_) => DeviceFileBrowserScreen(
+          controller: controller,
+          mode: mode,
+          initialTabIndex: initialTab,
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -16,6 +33,7 @@ class HomeTransferScreen extends StatelessWidget {
     final theme = controller.themeSpec;
     final peer = controller.selectedPeer;
     final tuner = controller.liveTuner;
+    final storage = controller.storageOverview;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
@@ -49,73 +67,341 @@ class HomeTransferScreen extends StatelessWidget {
           ),
         ],
 
-        // Predictive Zero-Tap AI Drop Card
+        // 1. HERO SEND & RECEIVE BAR (Primary Purpose First!)
+        Row(
+          children: [
+            Expanded(
+              child: GestureDetector(
+                onTap: () => _openPicker(
+                  context,
+                  mode: FileBrowserMode.sendFiles,
+                  initialTab: 0,
+                ),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 20,
+                  ),
+                  decoration: BoxDecoration(
+                    gradient: theme.heroGradient,
+                    borderRadius: BorderRadius.circular(22),
+                    boxShadow: [
+                      BoxShadow(
+                        color: theme.primary.withValues(alpha: 0.32),
+                        blurRadius: 18,
+                        offset: const Offset(0, 6),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.2),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.north_east_rounded,
+                          color: Colors.white,
+                          size: 28,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        s.t('إرسال 🚀', 'Send 🚀'),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        s.t('صور • فيديو • تطبيقات • ملفات', 'Photos • Apps • Files'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: GestureDetector(
+                onTap: () => _showSmartReceiveSheet(context),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 20,
+                  ),
+                  decoration: BoxDecoration(
+                    color: theme.surface,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(
+                      color: theme.primary.withValues(alpha: 0.55),
+                      width: 1.6,
+                    ),
+                  ),
+                  child: Column(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: theme.success.withValues(alpha: 0.16),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          Icons.south_west_rounded,
+                          color: theme.success,
+                          size: 28,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        s.t('استقبال 📥', 'Receive 📥'),
+                        style: TextStyle(
+                          color: theme.textPrimary,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        controller.receiveDirectToVault
+                            ? s.t('🔒 مباشر على الخزنة الآمنة', '🔒 Direct to Vault')
+                            : s.t('اختيار مجلد الحفظ أو الخزنة', 'Pick Folder or Vault'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: controller.receiveDirectToVault
+                              ? theme.accent
+                              : theme.textSecondary,
+                          fontSize: 11,
+                          fontWeight: controller.receiveDirectToVault
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+
+        // 2. MODERN AI PHONE FILE HUB (Zero Ads! Real Device Categories + Internal Storage)
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                theme.primary.withValues(alpha: 0.18),
-                theme.secondary.withValues(alpha: 0.12),
-              ],
-            ),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: theme.primary.withValues(alpha: 0.35)),
+            color: theme.surface,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: theme.border),
           ),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: theme.primary.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(Icons.bolt_rounded, color: theme.primary, size: 22),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
+              Row(
+                children: [
+                  Icon(Icons.widgets_rounded, color: theme.primary, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
                       s.t(
-                        '🔮 التنبؤ الذكي (Zero-Tap Drop)',
-                        '🔮 Predictive Zero-Tap Drop',
+                        'ملفات جهازك الذكية (بدون إعلانات)',
+                        'Smart Phone File Hub (Zero Ads)',
                       ),
                       style: TextStyle(
-                        fontSize: 12,
                         fontWeight: FontWeight.w800,
-                        color: theme.primary,
+                        fontSize: 14,
+                        color: theme.textPrimary,
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      s.t(
-                        '${peer?.name ?? "PC"} متصل على 5GHz — إرسال 18 صورة جديدة التقطتها اليوم في 1.1 ثانية؟',
-                        '${peer?.name ?? "PC"} ready on 5GHz — send 18 new photos from today in ~1.1s?',
-                      ),
-                      style: TextStyle(fontSize: 12, color: theme.textPrimary),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton(
-                onPressed: () => controller.launchTransfer(
-                  fileName: 'Today_18_Photos_EXIF.tbundle',
-                  totalBytes: 145 * 1024 * 1024,
-                  category: 'AI Zero-Tap Bundle',
-                  microBundleCount: 18,
-                ),
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
                   ),
+                  TextButton.icon(
+                    onPressed: () => _openPicker(
+                      context,
+                      mode: FileBrowserMode.sendFiles,
+                      initialTab: 5,
+                    ),
+                    icon: const Icon(Icons.folder_open_rounded, size: 16),
+                    label: Text(
+                      s.t('كل الملفات', 'Explore'),
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              GridView.count(
+                crossAxisCount: 4,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 8,
+                childAspectRatio: 0.86,
+                children: [
+                  _CategoryTile(
+                    icon: Icons.photo_library_rounded,
+                    color: const Color(0xFF10B981),
+                    label: s.t('صور', 'Photos'),
+                    count: storage.photosCount > 0 ? '${storage.photosCount}' : '',
+                    theme: theme,
+                    onTap: () => _openPicker(
+                      context,
+                      mode: FileBrowserMode.sendFiles,
+                      initialTab: 0,
+                    ),
+                  ),
+                  _CategoryTile(
+                    icon: Icons.movie_creation_rounded,
+                    color: const Color(0xFF8B5CF6),
+                    label: s.t('فيديو', 'Videos'),
+                    count: storage.videosCount > 0 ? '${storage.videosCount}' : '',
+                    theme: theme,
+                    onTap: () => _openPicker(
+                      context,
+                      mode: FileBrowserMode.sendFiles,
+                      initialTab: 1,
+                    ),
+                  ),
+                  _CategoryTile(
+                    icon: Icons.android_rounded,
+                    color: const Color(0xFF38BDF8),
+                    label: s.t('تطبيقات', 'Apps+OBB'),
+                    count: storage.appsCount > 0 ? '${storage.appsCount}' : '',
+                    theme: theme,
+                    onTap: () => _openPicker(
+                      context,
+                      mode: FileBrowserMode.sendFiles,
+                      initialTab: 2,
+                    ),
+                  ),
+                  _CategoryTile(
+                    icon: Icons.music_note_rounded,
+                    color: const Color(0xFFF43F5E),
+                    label: s.t('صوتيات', 'Audio'),
+                    count: storage.audioCount > 0 ? '${storage.audioCount}' : '',
+                    theme: theme,
+                    onTap: () => _openPicker(
+                      context,
+                      mode: FileBrowserMode.sendFiles,
+                      initialTab: 3,
+                    ),
+                  ),
+                  _CategoryTile(
+                    icon: Icons.description_rounded,
+                    color: const Color(0xFFF59E0B),
+                    label: s.t('مستندات', 'Docs'),
+                    count: storage.docsCount > 0 ? '${storage.docsCount}' : '',
+                    theme: theme,
+                    onTap: () => _openPicker(
+                      context,
+                      mode: FileBrowserMode.sendFiles,
+                      initialTab: 4,
+                    ),
+                  ),
+                  _CategoryTile(
+                    icon: Icons.sd_storage_rounded,
+                    color: theme.primary,
+                    label: s.t('الذاكرة', 'Storage'),
+                    count: s.t('مجلدات', 'Folders'),
+                    theme: theme,
+                    onTap: () => _openPicker(
+                      context,
+                      mode: FileBrowserMode.sendFiles,
+                      initialTab: 5,
+                    ),
+                  ),
+                  _CategoryTile(
+                    icon: Icons.lock_rounded,
+                    color: theme.accent,
+                    label: s.t('حفظ للخزنة', 'To Vault'),
+                    count: '${controller.realVaultEntries.length}',
+                    theme: theme,
+                    onTap: () => _openPicker(
+                      context,
+                      mode: FileBrowserMode.importToVault,
+                      initialTab: 0,
+                    ),
+                  ),
+                  _CategoryTile(
+                    icon: Icons.bluetooth_audio_rounded,
+                    color: const Color(0xFF0EA5E9),
+                    label: s.t('بلوتوث APK', 'BT Invite'),
+                    count: 'Share',
+                    theme: theme,
+                    onTap: () async {
+                      await controller.inviteViaBluetooth();
+                      if (context.mounted) _showSmartReceiveSheet(context);
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              // Real Internal Storage Bar
+              InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: () => _openPicker(
+                  context,
+                  mode: FileBrowserMode.sendFiles,
+                  initialTab: 5,
                 ),
-                child: Text(
-                  s.t('إرسال ⚡', 'Send ⚡'),
-                  style: const TextStyle(fontSize: 12),
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: theme.surfaceElevated,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.smartphone_rounded,
+                            color: theme.primary,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              s.t('وحدة التخزين الداخلية', 'Internal Storage'),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                                color: theme.textPrimary,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            '${formatBytes(storage.usedBytes)} / ${formatBytes(storage.totalBytes)}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: theme.primary,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(99),
+                        child: LinearProgressIndicator(
+                          value: storage.usedRatio,
+                          minHeight: 6,
+                          color: theme.primary,
+                          backgroundColor: theme.background,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -123,7 +409,7 @@ class HomeTransferScreen extends StatelessWidget {
         ),
         const SizedBox(height: 14),
 
-        // Speed Profile Selector (Hyper-Turbo / Standard / Eco)
+        // 3. Speed Profile Selector (Hyper-Turbo / Standard / Eco)
         _SectionHeader(
           title: s.t('وضع سرعة النقل', 'Transfer Speed Profile'),
           trailing: Text(
@@ -169,7 +455,7 @@ class HomeTransferScreen extends StatelessWidget {
         ),
         const SizedBox(height: 12),
 
-        // Live Hyper-Turbo Speedometer
+        // 4. Live Hyper-Turbo Speedometer
         HyperTurboSpeedometer(
           theme: theme,
           speedMBps: controller.currentSpeedMBps,
@@ -182,7 +468,7 @@ class HomeTransferScreen extends StatelessWidget {
         ),
         const SizedBox(height: 14),
 
-        // Compatibility Modes (Native / Universal Web QR / LocalSend / PC-USB)
+        // 5. Compatibility Modes
         _SectionHeader(
           title: s.t(
             'وضع التوافق مع الأجهزة والبرامج الأخرى',
@@ -212,7 +498,7 @@ class HomeTransferScreen extends StatelessWidget {
                 theme: theme,
                 onTap: () {
                   controller.setCompatMode(CompatMode.universalWebBridge);
-                  _showWebDropQrModal(context);
+                  _showSmartReceiveSheet(context);
                 },
               ),
               const SizedBox(width: 8),
@@ -238,7 +524,7 @@ class HomeTransferScreen extends StatelessWidget {
         ),
         const SizedBox(height: 14),
 
-        // Animated 5GHz Radar Card
+        // 6. Animated 5GHz Radar Card
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -334,86 +620,7 @@ class HomeTransferScreen extends StatelessWidget {
         ),
         const SizedBox(height: 14),
 
-        // Quick Send Actions + Bluetooth APK Invite + QR Web Drop
-        _SectionHeader(
-          title: s.t('إرسال سريع ومشاركة التطبيق', 'Quick Send & App Invite'),
-          theme: theme,
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            _ActionTile(
-              icon: Icons.movie_creation_rounded,
-              label: s.t('فيديو 4K (بث مباشر)', '4K Video (Stream)'),
-              color: theme.primary,
-              theme: theme,
-              onTap: () => controller.launchTransfer(
-                fileName: 'Holiday_4K_HDR_60fps.mp4',
-                totalBytes: 1820 * 1024 * 1024,
-                category: 'Video 4K',
-                isStreamable: true,
-              ),
-            ),
-            _ActionTile(
-              icon: Icons.photo_library_rounded,
-              label: s.t('الاستوديو (EXIF محفوظ)', 'Studio (EXIF Safe)'),
-              color: theme.secondary,
-              theme: theme,
-              onTap: () => controller.launchTransfer(
-                fileName: 'Camera_Roll_320_Photos.tbundle',
-                totalBytes: 940 * 1024 * 1024,
-                category: 'Micro-Bundle (320 Photos)',
-                microBundleCount: 320,
-              ),
-            ),
-            _ActionTile(
-              icon: Icons.android_rounded,
-              label: s.t('تطبيقات + OBB', 'Apps + OBB'),
-              color: theme.success,
-              theme: theme,
-              onTap: () => controller.launchTransfer(
-                fileName: 'PUBG_Mobile_SplitAPKs_OBB.xapk',
-                totalBytes: 1840 * 1024 * 1024,
-                category: 'Split APK + OBB',
-                isStreamable: false,
-              ),
-            ),
-            _ActionTile(
-              icon: Icons.groups_rounded,
-              label: s.t('إرسال جماعي', 'Group Share'),
-              color: theme.accent,
-              theme: theme,
-              onTap: () => controller.launchTransfer(
-                fileName: 'Project_Presentation_Pack.zip',
-                totalBytes: 420 * 1024 * 1024,
-                category: 'Group Share',
-                isGroupShare: true,
-              ),
-            ),
-            _ActionTile(
-              icon: Icons.bluetooth_audio_rounded,
-              label: s.t('إرسال البرنامج بالبلوتوث', 'Send App via BT'),
-              color: const Color(0xFF38BDF8),
-              theme: theme,
-              onTap: () async {
-                await controller.inviteViaBluetooth();
-                if (context.mounted) _showWebDropQrModal(context);
-              },
-            ),
-            _ActionTile(
-              icon: Icons.qr_code_scanner_rounded,
-              label: s.t('Web Drop QR (لأي جهاز)', 'Web Drop QR'),
-              color: theme.primary,
-              theme: theme,
-              onTap: () => _showWebDropQrModal(context),
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
-
-        // Custom Destination Folder Selector (Internal / SD Card)
+        // 7. Direct Save Folder Quick Card
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -423,17 +630,29 @@ class HomeTransferScreen extends StatelessWidget {
           ),
           child: Row(
             children: [
-              Icon(Icons.folder_open_rounded, color: theme.primary),
+              Icon(
+                controller.receiveDirectToVault
+                    ? Icons.lock_rounded
+                    : Icons.folder_open_rounded,
+                color: controller.receiveDirectToVault
+                    ? theme.accent
+                    : theme.primary,
+              ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      s.t(
-                        'مجلد الحفظ المباشر (الذاكرة الداخلية / الكارت)',
-                        'Direct Save Folder (Internal / SD Card)',
-                      ),
+                      controller.receiveDirectToVault
+                          ? s.t(
+                              'الاستقبال مفعّل مباشرة على الخزنة الآمنة 🔒',
+                              'Receiving directly into Stealth Vault 🔒',
+                            )
+                          : s.t(
+                              'مجلد الحفظ المباشر (الذاكرة الداخلية / الكارت)',
+                              'Direct Save Folder (Internal / SD Card)',
+                            ),
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
@@ -441,7 +660,12 @@ class HomeTransferScreen extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      controller.destinationFolder,
+                      controller.receiveDirectToVault
+                          ? s.t(
+                              'الملفات المستلمة تُشفّر فوراً ولا تظهر في المعرض',
+                              'Incoming files encrypt instantly & stay hidden from Gallery',
+                            )
+                          : controller.destinationFolder,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -453,9 +677,12 @@ class HomeTransferScreen extends StatelessWidget {
                 ),
               ),
               OutlinedButton(
-                onPressed: () => _showFolderPickerSheet(context),
+                onPressed: () => _openPicker(
+                  context,
+                  mode: FileBrowserMode.pickDestinationFolder,
+                ),
                 child: Text(
-                  s.t('تغيير', 'Change'),
+                  s.t('مدير الملفات', 'Browse'),
                   style: const TextStyle(fontSize: 12),
                 ),
               ),
@@ -464,150 +691,220 @@ class HomeTransferScreen extends StatelessWidget {
         ),
         const SizedBox(height: 16),
 
-        // Active & Recent Transfers with Smart Resume + Stream-While-Transfer
-        _SectionHeader(
-          title: s.t(
-            'عمليات النقل النشطة والسجل (${controller.transfers.length})',
-            'Active & Recent Transfers (${controller.transfers.length})',
+        // 8. Active & Recent Transfers
+        if (controller.transfers.isNotEmpty) ...[
+          _SectionHeader(
+            title: s.t(
+              'عمليات النقل النشطة والسجل (${controller.transfers.length})',
+              'Active & Recent Transfers (${controller.transfers.length})',
+            ),
+            theme: theme,
           ),
-          theme: theme,
-        ),
-        const SizedBox(height: 8),
-        for (final tx in controller.transfers) ...[
-          _TransferCard(
-            tx: tx,
-            controller: controller,
-            onPreviewStream: () => _showStreamPreviewDialog(context, tx),
-          ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
+          for (final tx in controller.transfers) ...[
+            _TransferCard(
+              tx: tx,
+              controller: controller,
+              onPreviewStream: () => _showStreamPreviewDialog(context, tx),
+            ),
+            const SizedBox(height: 10),
+          ],
         ],
       ],
     );
   }
 
-  void _showFolderPickerSheet(BuildContext context) {
-    final s = controller.s;
-    final theme = controller.themeSpec;
+  /// Smart Receive Sheet with:
+  /// 1. Built-in Destination Folder Selector (opens real Device File Manager!)
+  /// 2. Direct Receive-to-Vault switch (Vault-to-Vault encrypted drop!)
+  /// 3. Live Web Drop / TurboDrop QR Code & LAN URL!
+  void _showSmartReceiveSheet(BuildContext context) {
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: theme.surface,
+      isScrollControlled: true,
+      backgroundColor: controller.themeSpec.surface,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
       ),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              s.t('اختر مجلد الحفظ المباشر', 'Choose Direct Save Folder'),
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w800,
-                color: theme.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 12),
-            for (final preset in controller.folderPresets)
-              ListTile(
-                leading: Icon(
-                  preset.contains('SDCard')
-                      ? Icons.sd_storage_rounded
-                      : Icons.folder_rounded,
-                  color: theme.primary,
-                ),
-                title: Text(
-                  preset,
-                  style: TextStyle(fontSize: 13, color: theme.textPrimary),
-                ),
-                trailing: controller.destinationFolder == preset
-                    ? Icon(Icons.check_circle, color: theme.success)
-                    : null,
-                onTap: () {
-                  controller.chooseDestinationFolder(preset);
-                  Navigator.pop(ctx);
-                },
-              ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: () async {
-                  await controller.chooseDestinationFolder(null);
-                  if (ctx.mounted) Navigator.pop(ctx);
-                },
-                icon: const Icon(Icons.create_new_folder_rounded),
-                label: Text(
-                  s.t(
-                    'استعراض مجلدات النظام (داخلي / SD)',
-                    'Browse System Folders (Internal / SD)',
+      builder: (ctx) => AnimatedBuilder(
+        animation: controller,
+        builder: (context, _) {
+          final s = controller.s;
+          final theme = controller.themeSpec;
+          final web = controller.webDropStatus;
+
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 26),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 42,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: theme.border,
+                      borderRadius: BorderRadius.circular(99),
+                    ),
                   ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Icon(Icons.south_west_rounded, color: theme.success),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          s.t(
+                            '📥 وضع الاستقبال الذكي (حدد مكان الحفظ)',
+                            '📥 Smart Receive (Choose Save Destination)',
+                          ),
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w900,
+                            color: theme.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
 
-  void _showWebDropQrModal(BuildContext context) {
-    final s = controller.s;
-    final theme = controller.themeSpec;
-    final web = controller.webDropStatus;
+                  // Built-in Destination Option 1: Direct to Encrypted Stealth Vault
+                  Material(
+                    color: controller.receiveDirectToVault
+                        ? theme.accent.withValues(alpha: 0.16)
+                        : theme.surfaceElevated,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                      side: BorderSide(
+                        color: controller.receiveDirectToVault
+                            ? theme.accent
+                            : theme.border,
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: SwitchListTile(
+                      value: controller.receiveDirectToVault,
+                      activeTrackColor: theme.accent,
+                      onChanged: controller.setReceiveDirectToVault,
+                      secondary: Icon(
+                        Icons.enhanced_encryption_rounded,
+                        color: theme.accent,
+                      ),
+                      title: Text(
+                        s.t(
+                          '🔒 الحفظ المباشر داخل الخزنة الآمنة (TurboVault)',
+                          '🔒 Save Directly to Encrypted Stealth Vault',
+                        ),
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: theme.textPrimary,
+                        ),
+                      ),
+                      subtitle: Text(
+                        s.t(
+                          'الملفات المستلمة تُشفّر لحظياً ولا تظهر أبداً في المعرض (مثالي للنقل بين أجهزة TurboDrop).',
+                          'Incoming files encrypt instantly and never appear in Gallery (ideal for TurboDrop-to-TurboDrop).',
+                        ),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: theme.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
 
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: theme.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        title: Row(
-          children: [
-            Icon(Icons.qr_code_2_rounded, color: theme.primary),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                s.t('Web Drop & مشاركة التطبيق', 'Web Drop & App Invite'),
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                  color: theme.textPrimary,
-                ),
+                  // Built-in Destination Option 2: Pick Custom Folder via Real File Manager
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: theme.surfaceElevated,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: theme.border),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.folder_rounded, color: theme.primary),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                s.t(
+                                  '📁 مكان حفظ الملفات المستلمة:',
+                                  '📁 Receive Destination Folder:',
+                                ),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: theme.textPrimary,
+                                ),
+                              ),
+                              Text(
+                                controller.destinationFolder,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: theme.primary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        FilledButton.tonal(
+                          onPressed: () async {
+                            await _openPicker(
+                              context,
+                              mode: FileBrowserMode.pickDestinationFolder,
+                            );
+                          },
+                          child: Text(
+                            s.t('فتح مدير الملفات', 'Pick Folder'),
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // Live QR Code & Web Drop Resilient Portal Link
+                  QrMatrixView(data: web.url, size: 164),
+                  const SizedBox(height: 10),
+                  SelectableText(
+                    web.url,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      color: theme.primary,
+                      fontSize: 14,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    s.t(
+                      'جاهز للاستقبال بسرعة Hyper-Turbo! أي هاتف (أندرويد / آيفون / كمبيوتر) يمسح الـ QR أو يفتح الرابط أعلاه لإرسال أو استلام ملفاتك فوراً بدون إنترنت.',
+                      'Ready for Hyper-Turbo Receive! Any phone or PC scans this QR or opens the URL above to transfer offline instantly.',
+                    ),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 11, color: theme.textSecondary),
+                  ),
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: Text(s.t('إغلاق', 'Done')),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            QrMatrixView(data: web.url, size: 170),
-            const SizedBox(height: 12),
-            SelectableText(
-              web.url,
-              style: TextStyle(
-                fontWeight: FontWeight.w700,
-                color: theme.primary,
-                fontSize: 13,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              s.t(
-                'امسح الرمز من أي آيفون أو أندرويد أو كمبيوتر لإرسال واستقبال الملفات فوراً من المتصفح بدون تثبيت تطبيق — أو لتحميل TurboDrop APK في ثانيتين!',
-                'Scan from any iPhone, Android, or PC to transfer via browser with zero install — or download TurboDrop APK in 2 seconds!',
-              ),
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: theme.textSecondary),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(s.t('إغلاق', 'Close')),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -621,7 +918,10 @@ class HomeTransferScreen extends StatelessWidget {
         backgroundColor: theme.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
         title: Text(
-          s.t('🎬 المشاهدة أثناء النقل (Stream-While-Transfer)', '🎬 Stream-While-Transfer'),
+          s.t(
+            '🎬 المشاهدة أثناء النقل (Stream-While-Transfer)',
+            '🎬 Stream-While-Transfer',
+          ),
           style: TextStyle(
             fontSize: 15,
             fontWeight: FontWeight.w800,
@@ -662,14 +962,6 @@ class HomeTransferScreen extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(height: 10),
-            Text(
-              s.t(
-                'البث الفوري يقرأ الشرائح المستلمة من محرك Hyper-Turbo مباشرة قبل اكتمال التحميل 100%.',
-                'Instant streaming plays received Hyper-Turbo chunks directly before transfer reaches 100%.',
-              ),
-              style: TextStyle(fontSize: 12, color: theme.textSecondary),
-            ),
           ],
         ),
         actions: [
@@ -678,6 +970,71 @@ class HomeTransferScreen extends StatelessWidget {
             child: Text(s.t('تم', 'Done')),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _CategoryTile extends StatelessWidget {
+  const _CategoryTile({
+    required this.icon,
+    required this.color,
+    required this.label,
+    required this.count,
+    required this.theme,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String label;
+  final String count;
+  final dynamic theme;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+        decoration: BoxDecoration(
+          color: theme.surfaceElevated,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: theme.border),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(icon, color: color, size: 20),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                color: theme.textPrimary,
+              ),
+            ),
+            if (count.isNotEmpty)
+              Text(
+                count,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 9, color: theme.textSecondary),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -824,64 +1181,6 @@ class _CompatPill extends StatelessWidget {
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
                 color: selected ? theme.primary : theme.textPrimary,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ActionTile extends StatelessWidget {
-  const _ActionTile({
-    required this.icon,
-    required this.label,
-    required this.color,
-    required this.theme,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final Color color;
-  final dynamic theme;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        width: 158,
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: theme.surface,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: theme.border),
-        ),
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(icon, color: color, size: 18),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                label,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: theme.textPrimary,
-                ),
               ),
             ),
           ],

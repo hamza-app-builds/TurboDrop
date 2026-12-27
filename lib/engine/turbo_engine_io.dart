@@ -21,6 +21,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
   int _port = 53318;
   String _localIp = '127.0.0.1';
   int _receivedCount = 0;
+  final Map<String, String> _sharedSendFiles = {};
 
   @override
   Stream<PeerDevice> get onPeerDiscovered => _peerController.stream;
@@ -149,6 +150,17 @@ class _IoTurboEngine implements TurboEnginePlatform {
   }
 
   @override
+  Future<void> setSharedSendQueue(List<String> filePaths) async {
+    for (final p in filePaths) {
+      final f = File(p);
+      if (await f.exists()) {
+        final name = _sanitizeName(f.uri.pathSegments.last);
+        _sharedSendFiles[name] = p;
+      }
+    }
+  }
+
+  @override
   Future<void> broadcastDiscoveryPing({
     required String deviceName,
     required CompatMode mode,
@@ -262,15 +274,29 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
     // List shared files available for resilient Range download from this device.
     if (path == '/api/turbodrop/files' && req.method == 'GET') {
-      final dir = _storageDir();
       final list = <Map<String, dynamic>>[];
+      final seen = <String>{};
+      for (final entry in _sharedSendFiles.entries) {
+        final f = File(entry.value);
+        if (await f.exists()) {
+          final stat = await f.stat();
+          seen.add(entry.key);
+          list.add({
+            'name': entry.key,
+            'sizeBytes': stat.size,
+            'etag': '"td-${stat.size}-${stat.modified.millisecondsSinceEpoch}"',
+          });
+        }
+      }
+      final dir = _storageDir();
       if (await dir.exists()) {
         await for (final entity in dir.list()) {
           if (entity is File &&
               !entity.path.endsWith('.tdpart') &&
               !entity.path.endsWith('.tdmeta.json')) {
-            final stat = await entity.stat();
             final name = entity.uri.pathSegments.last;
+            if (seen.contains(name)) continue;
+            final stat = await entity.stat();
             list.add({
               'name': name,
               'sizeBytes': stat.size,
@@ -291,7 +317,10 @@ class _IoTurboEngine implements TurboEnginePlatform {
         (req.method == 'GET' || req.method == 'HEAD')) {
       final rawName = req.uri.queryParameters['name'] ?? '';
       final safeName = _sanitizeName(rawName);
-      final file = File('${_storageDir().path}${Platform.pathSeparator}$safeName');
+      final queuedPath = _sharedSendFiles[safeName];
+      final file = queuedPath != null
+          ? File(queuedPath)
+          : File('${_storageDir().path}${Platform.pathSeparator}$safeName');
       if (safeName.isEmpty || !await file.exists()) {
         req.response.statusCode = HttpStatus.notFound;
         req.response.write('File not found');
