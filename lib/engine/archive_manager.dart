@@ -1,1 +1,2 @@
-export 'archive_manager_stub.dart'\n    if (dart.library.io) 'archive_manager_io.dart';\n
+export 'archive_manager_stub.dart'
+    if (dart.library.io) 'archive_manager_io.dart';
