@@ -296,7 +296,12 @@ class _IoVaultEngine implements VaultEngineDelegate {
       // not a completed viewing session. Burn only after a successful full-body
       // GET (no Range header) has been closed successfully.
       burnAfterSuccessfulFullRead =
-          entry.burnAfterView && req.method == 'GET' && range == null && totalLen > 0;
+          VaultPlaybackPolicy.shouldBurnAfterSuccessfulRead(
+        enabled: entry.burnAfterView,
+        method: req.method,
+        rangeHeader: range,
+        totalLength: totalLen,
+      );
     } on SecretBoxAuthenticationError {
       req.response.statusCode = HttpStatus.unauthorized;
     } catch (_) {

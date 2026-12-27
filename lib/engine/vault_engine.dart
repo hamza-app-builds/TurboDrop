@@ -10,6 +10,22 @@ import 'vault_engine_stub.dart'
     if (dart.library.js_interop) 'vault_engine_web.dart'
     as impl;
 
+
+/// Pure policy for burn-after-view. A media seek/range request is not a
+/// completed viewing session; only a full-body GET is eligible.
+class VaultPlaybackPolicy {
+  static bool shouldBurnAfterSuccessfulRead({
+    required bool enabled,
+    required String method,
+    required String? rangeHeader,
+    required int totalLength,
+  }) =>
+      enabled &&
+      method.toUpperCase() == 'GET' &&
+      rangeHeader == null &&
+      totalLength > 0;
+}
+
 enum VaultMediaKind { image, video, audio, document }
 
 class VaultEntry {
