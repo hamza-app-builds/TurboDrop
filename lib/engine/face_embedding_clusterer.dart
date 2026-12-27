@@ -152,22 +152,23 @@ class FaceEmbeddingClusterer {
 class _MutableFaceCluster {
   _MutableFaceCluster(FaceEmbeddingRecord first)
     : faces = [first],
-      centroid = List<double>.of(first.embedding);
+      sum = List<double>.of(first.embedding);
 
   final List<FaceEmbeddingRecord> faces;
-  List<double> centroid;
+  List<double> sum;
+
+  List<double> get centroid {
+    final length = _norm(sum);
+    return length <= 1e-12
+        ? List<double>.of(sum)
+        : sum.map((value) => value / length).toList(growable: false);
+  }
 
   void add(FaceEmbeddingRecord record) {
     faces.add(record);
-    final next = List<double>.generate(
-      centroid.length,
-      (index) => centroid[index] + record.embedding[index],
-      growable: false,
-    );
-    final length = _norm(next);
-    centroid = length <= 1e-12
-        ? next
-        : next.map((value) => value / length).toList(growable: false);
+    for (var index = 0; index < sum.length; index++) {
+      sum[index] += record.embedding[index];
+    }
   }
 }
 
