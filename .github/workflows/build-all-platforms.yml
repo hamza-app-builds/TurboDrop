@@ -4,10 +4,12 @@ on:
   push:
     branches: [ main ]
     tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify:
@@ -53,9 +55,9 @@ jobs:
           TURBODROP_KEY_PASS: ${{ secrets.TURBODROP_KEY_PASS }}
         run: |
           flutter build apk --release --flavor lite --dart-define=TURBODROP_EDITION=lite
-          cp build/app/outputs/flutter-apk/app-lite-release.apk TurboDrop-Lite-v3.0.0-Universal.apk
+          cp build/app/outputs/flutter-apk/app-lite-release.apk TurboDrop-Lite-v3.1.0-Universal.apk
           flutter build apk --release --flavor lite --split-per-abi --dart-define=TURBODROP_EDITION=lite
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-lite-release.apk TurboDrop-Lite-v3.0.0-arm64.apk
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-lite-release.apk TurboDrop-Lite-v3.1.0-arm64.apk
       - name: Build TurboDrop Ultra All-in-One APKs (Universal + arm64)
         env:
           TURBODROP_KEYSTORE_PASS: ${{ secrets.TURBODROP_KEYSTORE_PASS }}
@@ -63,13 +65,13 @@ jobs:
           TURBODROP_KEY_PASS: ${{ secrets.TURBODROP_KEY_PASS }}
         run: |
           flutter build apk --release --flavor ultra --dart-define=TURBODROP_EDITION=ultra
-          cp build/app/outputs/flutter-apk/app-ultra-release.apk TurboDrop-Ultra-v3.0.0-Universal.apk
+          cp build/app/outputs/flutter-apk/app-ultra-release.apk TurboDrop-Ultra-v3.1.0-Universal.apk
           flutter build apk --release --flavor ultra --split-per-abi --dart-define=TURBODROP_EDITION=ultra
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-ultra-release.apk TurboDrop-Ultra-v3.0.0-arm64.apk
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-ultra-release.apk TurboDrop-Ultra-v3.1.0-arm64.apk
       - name: Verify All APKs (v1+v2+v3 Signatures & CRC)
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)
-          for f in TurboDrop-*-v3.0.0-*.apk; do
+          for f in TurboDrop-*-v3.1.0-*.apk; do
             echo "=== Verifying $f ==="
             "$BT/apksigner" verify --verbose --print-certs "$f"
           done
@@ -78,15 +80,15 @@ jobs:
         with:
           name: TurboDrop-Lite-Android-APK
           path: |
-            TurboDrop-Lite-v3.0.0-Universal.apk
-            TurboDrop-Lite-v3.0.0-arm64.apk
+            TurboDrop-Lite-v3.1.0-Universal.apk
+            TurboDrop-Lite-v3.1.0-arm64.apk
       - name: Upload Separated Ultra APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: TurboDrop-Ultra-AllInOne-Android-APK
           path: |
-            TurboDrop-Ultra-v3.0.0-Universal.apk
-            TurboDrop-Ultra-v3.0.0-arm64.apk
+            TurboDrop-Ultra-v3.1.0-Universal.apk
+            TurboDrop-Ultra-v3.1.0-arm64.apk
 
   build-windows:
     name: Windows PC Build
@@ -147,7 +149,10 @@ jobs:
           path: TurboDrop-Web.tar.gz
 
   publish-direct-release:
-    name: Publish Direct APK & PC Download Links (Release v3.0.0)
+    if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+    name: Publish Direct APK & PC Download Links (Release v3.1.0)
     needs: [build-android, build-windows, build-linux, build-web]
     runs-on: ubuntu-latest
     steps:
@@ -155,20 +160,20 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
-      - name: Publish Officially Signed Direct APKs to GitHub Release v3.0.0
+      - name: Publish Officially Signed Direct APKs to GitHub Release v3.1.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! gh release view v3.0.0 >/dev/null 2>&1; then
-            gh release create v3.0.0 \
-              --title "TurboDrop v3.0.0 (تربو دروب — جسر الآيفون 🍎 + تشفير AES-256-GCM + مصادقة رمز الجلسة + ترحيل حقيقي)" \
-              --notes "إصدار TurboDrop v3.0.0 الضخم:\n• 🍎 دعم الإرسال والاستقبال المباشر مع أجهزة الآيفون (iPhone ↔ Android Bridge) بباركود ثنائي (Wi-Fi + بوابة Safari) بدون تثبيت تطبيق على الآيفون وبدون استهلاك باقة.\n• 🔐 ترقية الخزنة إلى تشفير عسكري AES-256-GCM + PBKDF2-HMAC-SHA256 مع فهرس مشفر بالكامل وحفظ آمن للـ PIN وإخفاء سجل المحاولات الخاطئة.\n• 🛡️ تحصين سيرفر النقل P2P برمز جلسة عشوائي (X-Turbo-Token / HTTP 401) ومنع تسريب مجلد الحفظ وتدفق مباشر من القرص بدون استهلاك الذاكرة + مسارات متوازية حقيقية (8/4/1) وإيقاف مؤقت واستكمال فعلي.\n• 📱 استبدال كل المحاكاة الوهمية بترحيل حقيقي لملفات الجهاز وتصدير جهات الاتصال (.vcf) وفاحص تكرار فعلي ببصمة SHA-256."
+          if ! gh release view v3.1.0 >/dev/null 2>&1; then
+            gh release create v3.1.0 \
+              --title "TurboDrop v3.1.0 (تربو دروب — جسر الآيفون 🍎 + تشفير AES-256-GCM + مصادقة رمز الجلسة + ترحيل حقيقي)" \
+              --notes "إصدار TurboDrop v3.1.0 الضخم:\n• 🍎 دعم الإرسال والاستقبال المباشر مع أجهزة الآيفون (iPhone ↔ Android Bridge) بباركود ثنائي (Wi-Fi + بوابة Safari) بدون تثبيت تطبيق على الآيفون وبدون استهلاك باقة.\n• 🔐 ترقية الخزنة إلى تشفير عسكري AES-256-GCM + PBKDF2-HMAC-SHA256 مع فهرس مشفر بالكامل وحفظ آمن للـ PIN وإخفاء سجل المحاولات الخاطئة.\n• 🛡️ تحصين سيرفر النقل P2P برمز جلسة عشوائي (X-Turbo-Token / HTTP 401) ومنع تسريب مجلد الحفظ وتدفق مباشر من القرص بدون استهلاك الذاكرة + مسارات متوازية حقيقية (8/4/1) وإيقاف مؤقت واستكمال فعلي.\n• 📱 استبدال كل المحاكاة الوهمية بترحيل حقيقي لملفات الجهاز وتصدير جهات الاتصال (.vcf) وفاحص تكرار فعلي ببصمة SHA-256."
           fi
-          gh release upload v3.0.0 --clobber \
-            release-assets/TurboDrop-Ultra-AllInOne-Android-APK/TurboDrop-Ultra-v3.0.0-arm64.apk \
-            release-assets/TurboDrop-Ultra-AllInOne-Android-APK/TurboDrop-Ultra-v3.0.0-Universal.apk \
-            release-assets/TurboDrop-Lite-Android-APK/TurboDrop-Lite-v3.0.0-arm64.apk \
-            release-assets/TurboDrop-Lite-Android-APK/TurboDrop-Lite-v3.0.0-Universal.apk \
+          gh release upload v3.1.0 --clobber \
+            release-assets/TurboDrop-Ultra-AllInOne-Android-APK/TurboDrop-Ultra-v3.1.0-arm64.apk \
+            release-assets/TurboDrop-Ultra-AllInOne-Android-APK/TurboDrop-Ultra-v3.1.0-Universal.apk \
+            release-assets/TurboDrop-Lite-Android-APK/TurboDrop-Lite-v3.1.0-arm64.apk \
+            release-assets/TurboDrop-Lite-Android-APK/TurboDrop-Lite-v3.1.0-Universal.apk \
             release-assets/TurboDrop-Windows-x64/TurboDrop-Windows-x64.zip \
             release-assets/TurboDrop-Linux-x64/TurboDrop-Linux-x64.tar.gz \
             release-assets/TurboDrop-Web/TurboDrop-Web.tar.gz
