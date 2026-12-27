@@ -39,12 +39,13 @@ jobs:
           cache: true
       - run: flutter pub get
       - name: Decode Permanent Official Release Keystore
-        if: ${{ secrets.TURBODROP_KEYSTORE_B64 != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.TURBODROP_KEYSTORE_B64 }}
         run: |
-          printf '%s' "$KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/android/app/turbodrop-release.jks"
-          echo "TURBODROP_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/app/turbodrop-release.jks" >> "$GITHUB_ENV"
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/android/app/turbodrop-release.jks"
+            echo "TURBODROP_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/app/turbodrop-release.jks" >> "$GITHUB_ENV"
+          fi
       - name: Build TurboDrop Lite APKs (Universal + arm64)
         env:
           TURBODROP_KEYSTORE_PASS: ${{ secrets.TURBODROP_KEYSTORE_PASS }}
