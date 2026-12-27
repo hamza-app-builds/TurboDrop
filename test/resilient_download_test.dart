@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -316,8 +317,20 @@ void main() {
       // Simulate storage corruption after the app process exits. The manifest
       // still marks this chunk complete, but resume must detect the CRC mismatch
       // and fetch it again rather than trusting stale checkpoint metadata.
+      final manifestFile = File('${first.finalPath}.tdmeta.json');
+      final manifest =
+          jsonDecode(await manifestFile.readAsString()) as Map<String, dynamic>;
+      final checkpoints = manifest['chunks'] as List<dynamic>;
+      final completed = checkpoints
+          .map((entry) => entry as Map<String, dynamic>)
+          .where((entry) => entry['completed'] == true)
+          .toList();
+      expect(completed, isNotEmpty);
+
+      // Damage a chunk that the persisted manifest explicitly marks complete.
+      final damagedIndex = completed.first['index'] as int;
       final damagedChunk = File(
-        '${first.finalPath}.tdpart_chunks${Platform.pathSeparator}chunk_1.bin',
+        '${first.finalPath}.tdpart_chunks${Platform.pathSeparator}chunk_$damagedIndex.bin',
       );
       expect(await damagedChunk.exists(), isTrue);
       final damagedBytes = await damagedChunk.readAsBytes();
