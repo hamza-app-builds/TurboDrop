@@ -53,7 +53,27 @@ class _IoTurboEngine implements TurboEnginePlatform {
   final Map<String, Map<int, int>> _incomingChunkLengths = {};
   final Set<String> _activeIncomingUploads = {};
   final Map<String, DateTime> _incomingUploadTouchedAt = {};
+  final Map<String, Future<void>> _incomingUploadLocks = {};
   final Map<String, ({String fileName, DateTime expiresAt})> _downloadTickets = {};
+
+  Future<T> _withIncomingUploadLock<T>(
+    String uploadId,
+    Future<T> Function() action,
+  ) async {
+    final previous = _incomingUploadLocks[uploadId] ?? Future<void>.value();
+    final release = Completer<void>();
+    final queued = previous.then((_) => release.future);
+    _incomingUploadLocks[uploadId] = queued;
+    await previous;
+    try {
+      return await action();
+    } finally {
+      release.complete();
+      if (identical(_incomingUploadLocks[uploadId], queued)) {
+        _incomingUploadLocks.remove(uploadId);
+      }
+    }
+  }
 
   String _generateSecureToken() => List.generate(
     16,
@@ -1721,30 +1741,41 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final chunkFile = File(
         '${stageDir.path}${Platform.pathSeparator}chunk_${chunkIdx.toString().padLeft(6, '0')}.part',
       );
-      final previousLength = await chunkFile.exists()
-          ? await chunkFile.length()
-          : 0;
-      final chunkLengths = _incomingChunkLengths.putIfAbsent(uploadId, () => {});
-      final knownPreviousLength = chunkLengths[chunkIdx] ?? previousLength;
-      final receivedNow = (_incomingBytesByUpload[uploadId] ?? 0) -
-          knownPreviousLength + bytes.length;
-      if (receivedNow > _maxUploadBytes ||
-          (totalBytes > 0 && receivedNow > totalBytes)) {
+      // Serialize per-upload accounting and disk writes. Parallel HTTP lanes
+      // must not race while replacing chunk lengths or updating aggregate bytes.
+      final chunkProgress = await _withIncomingUploadLock(uploadId, () async {
+        final previousLength = await chunkFile.exists()
+            ? await chunkFile.length()
+            : 0;
+        final chunkLengths =
+            _incomingChunkLengths.putIfAbsent(uploadId, () => {});
+        final knownPreviousLength = chunkLengths[chunkIdx] ?? previousLength;
+        final receivedNow = (_incomingBytesByUpload[uploadId] ?? 0) -
+            knownPreviousLength + bytes.length;
+        if (receivedNow > _maxUploadBytes ||
+            (totalBytes > 0 && receivedNow > totalBytes)) {
+          return null;
+        }
+        await chunkFile.writeAsBytes(bytes, flush: true);
+        chunkLengths[chunkIdx] = bytes.length;
+        _incomingUploadTouchedAt[uploadId] = DateTime.now();
+        _incomingBytesByUpload[uploadId] = receivedNow;
+        final watch = _incomingWatchByUpload.putIfAbsent(
+          uploadId,
+          () => Stopwatch()..start(),
+        );
+        final sec = max(watch.elapsedMilliseconds / 1000.0, 0.05);
+        final speed = (receivedNow / (1024 * 1024)) / sec;
+        return (receivedNow: receivedNow, speed: speed);
+      });
+      if (chunkProgress == null) {
         req.response.statusCode = HttpStatus.requestEntityTooLarge;
         req.response.write(jsonEncode({'ok': false, 'error': 'Upload exceeds declared size limit'}));
         await req.response.close();
         return;
       }
-      await chunkFile.writeAsBytes(bytes, flush: true);
-      chunkLengths[chunkIdx] = bytes.length;
-      _incomingUploadTouchedAt[uploadId] = DateTime.now();
-      _incomingBytesByUpload[uploadId] = receivedNow;
-      final watch = _incomingWatchByUpload.putIfAbsent(
-        uploadId,
-        () => Stopwatch()..start(),
-      );
-      final sec = max(watch.elapsedMilliseconds / 1000.0, 0.05);
-      final speed = (receivedNow / (1024 * 1024)) / sec;
+      final receivedNow = chunkProgress.receivedNow;
+      final speed = chunkProgress.speed;
 
       _incomingProgressController.add(
         RealTransferProgress(
@@ -1938,6 +1969,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final watch = _incomingWatchByUpload.remove(uploadId);
       _incomingBytesByUpload.remove(uploadId);
       _incomingChunkLengths.remove(uploadId);
+      _incomingUploadLocks.remove(uploadId);
       _activeIncomingUploads.remove(uploadId);
       _incomingUploadTouchedAt.remove(uploadId);
       final sec = max((watch?.elapsedMilliseconds ?? 100) / 1000.0, 0.05);
