@@ -4,6 +4,7 @@ import '../core/models.dart';
 import '../platform/native_bridge.dart';
 import '../screens/file_browser_screen.dart';
 import '../screens/document_reader_screen.dart';
+import '../screens/image_preview_screen.dart';
 import '../state/app_controller.dart';
 import 'file_thumb.dart';
 
@@ -277,6 +278,34 @@ Future<void> showTransferredFileActionsSheet({
                     ),
                     const SizedBox(height: 8),
                   ],
+
+                  // BUILT-IN IMAGE VIEWER
+                  if (filePath.isNotEmpty &&
+                      canOpenImageInBuiltInViewer(tx.fileName) &&
+                      !tx.isVaulted)
+                    _ActionTile(
+                      icon: Icons.image_search_rounded,
+                      color: theme.accent,
+                      title: s.t(
+                        '🖼️ عرض الصورة داخل TurboDrop',
+                        '🖼️ View image in TurboDrop',
+                      ),
+                      subtitle: s.t(
+                        'تكبير وتصغير وفحص الصورة محليًا',
+                        'Zoom and inspect the image locally',
+                      ),
+                      onTap: () async {
+                        Navigator.pop(ctx);
+                        await Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                            builder: (_) => ImagePreviewScreen(
+                              fileName: tx.fileName,
+                              filePath: filePath,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
 
                   // BUILT-IN OFFICE / PDF DOCUMENT READER
                   if (filePath.isNotEmpty &&
