@@ -107,6 +107,11 @@ void main() {
       final ticketUrl = Uri.parse('$base${grant['url']}');
       expect(ticketUrl.queryParameters.containsKey('token'), isFalse);
 
+      final headRequest = await client.headUrl(ticketUrl);
+      final headResponse = await headRequest.close();
+      expect(headResponse.statusCode, HttpStatus.ok);
+      await headResponse.drain<void>();
+
       req = await client.getUrl(ticketUrl);
       res = await req.close();
       expect(res.statusCode, HttpStatus.ok);

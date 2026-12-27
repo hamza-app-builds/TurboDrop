@@ -1425,7 +1425,11 @@ class _IoTurboEngine implements TurboEnginePlatform {
     if (path == '/api/turbodrop/download' &&
         (req.method == 'GET' || req.method == 'HEAD')) {
       final ticket = (req.uri.queryParameters['ticket'] ?? '').trim();
-      final grant = ticket.isEmpty ? null : _downloadTickets.remove(ticket);
+      final grant = ticket.isEmpty
+          ? null
+          : (req.method == 'HEAD'
+                ? _downloadTickets[ticket]
+                : _downloadTickets.remove(ticket));
       if (ticket.isNotEmpty &&
           (grant == null || !DateTime.now().isBefore(grant.expiresAt))) {
         await _sendUnauthorized(req);
