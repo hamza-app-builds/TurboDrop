@@ -574,7 +574,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
         transferredBytes: 0,
         totalBytes: totalBytes,
         speedMBps: 0,
-        activeStreams: concurrency,
+        activeStreams: 0,
         isOutgoing: true,
         completed: false,
       ),
@@ -735,7 +735,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
                 transferredBytes: min(sentBytes, totalBytes),
                 totalBytes: totalBytes,
                 speedMBps: mbps,
-                activeStreams: concurrency,
+                activeStreams: batchCount,
                 isOutgoing: true,
                 completed: false,
               ),
@@ -804,7 +804,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           transferredBytes: totalBytes,
           totalBytes: totalBytes,
           speedMBps: avgSpeed,
-          activeStreams: concurrency,
+          activeStreams: 0,
           isOutgoing: true,
           completed: true,
         ),
@@ -931,7 +931,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
             speedMBps: snapshot.speedMBps,
             activeStreams: (isCompleted || isPaused || isFailed)
                 ? 0
-                : (snapshot.state == DownloadState.downloading ? concurrency : 0),
+                : (snapshot.state == DownloadState.downloading
+                    ? min(
+                        concurrency,
+                        max(1, (totalBytes / min(speedProfile.chunkSizeKb * 1024, _maxChunkBytes)).ceil()),
+                      )
+                    : 0),
             isOutgoing: false,
             completed: isCompleted,
             paused: isPaused,
@@ -1622,7 +1627,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
               : receivedNow,
           totalBytes: totalBytes > 0 ? totalBytes : receivedNow,
           speedMBps: speed,
-          activeStreams: min(int.tryParse(req.headers.value('x-turbo-parallel-streams') ?? '') ?? 24, 32),
+          activeStreams: min(totalChunks, min(int.tryParse(req.headers.value('x-turbo-parallel-streams') ?? '') ?? 24, 32)),
           isOutgoing: false,
           completed: false,
         ),
@@ -1807,7 +1812,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           transferredBytes: totalLen,
           totalBytes: totalLen,
           speedMBps: avgSpeed,
-          activeStreams: min((decoded['parallelStreams'] as num?)?.toInt() ?? 24, 32),
+          activeStreams: 0,
           isOutgoing: false,
           completed: true,
         ),
