@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/edition.dart';
 import '../core/l10n.dart';
@@ -423,6 +424,8 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _initAsync() async {
+    await _loadTransferPreferences();
+    if (_disposed) return;
     _capabilities = await NativePlatformBridge.loadCapabilities();
     if (_disposed) return;
     _destinationFolder = _capabilities.defaultDownloadFolder;
@@ -1589,14 +1592,62 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  static const String _transferPriorityPreferenceKey =
+      'turbodrop.transfer_priority.v1';
+  static const String _laneSelectionPreferenceKey =
+      'turbodrop.transfer_lanes.v1';
+
+  Future<void> _loadTransferPreferences() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final savedPriority = preferences.getString(
+        _transferPriorityPreferenceKey,
+      );
+      final savedLanes = preferences.getString(_laneSelectionPreferenceKey);
+
+      _transferPriority = TransferPriority.values.firstWhere(
+        (value) => value.name == savedPriority,
+        orElse: () => TransferPriority.balanced,
+      );
+      _laneSelection = TransferLaneSelection.values.firstWhere(
+        (value) => value.name == savedLanes,
+        orElse: () => TransferLaneSelection.automatic,
+      );
+      _safeNotify();
+    } catch (_) {
+      // Storage may be unavailable on restricted/test platforms. Keep safe
+      // balanced defaults rather than preventing the transfer service startup.
+    }
+  }
+
+  Future<void> _persistTransferPreferences() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setString(
+        _transferPriorityPreferenceKey,
+        _transferPriority.name,
+      );
+      await preferences.setString(
+        _laneSelectionPreferenceKey,
+        _laneSelection.name,
+      );
+    } catch (_) {
+      // Preference persistence is best-effort; it must never block a transfer.
+    }
+  }
+
   void setTransferPriority(TransferPriority priority) {
+    if (_transferPriority == priority) return;
     _transferPriority = priority;
     _safeNotify();
+    unawaited(_persistTransferPreferences());
   }
 
   void setLaneSelection(TransferLaneSelection selection) {
+    if (_laneSelection == selection) return;
     _laneSelection = selection;
     _safeNotify();
+    unawaited(_persistTransferPreferences());
   }
 
   void setCompatMode(CompatMode mode) {
