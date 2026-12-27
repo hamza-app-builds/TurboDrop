@@ -315,14 +315,27 @@ class _IoTurboEngine implements TurboEnginePlatform {
   @override
   Future<void> setSharedSendQueue(List<String> filePaths) async {
     _sharedSendFiles.clear();
-    for (final p in filePaths) {
+    final seenPaths = <String>{};
+    for (final rawPath in filePaths) {
+      final p = rawPath.trim();
+      if (p.isEmpty || !seenPaths.add(p)) continue;
       final f = File(p);
-      if (await f.exists()) {
-        final name = _sanitizeName(f.uri.pathSegments.last);
-        _sharedSendFiles[name] = p;
-        _sharedFileCrcCache.remove(p);
-        _sharedFileCrcCacheKeys.remove(p);
+      if (!await f.exists()) continue;
+
+      final originalName = _sanitizeName(f.uri.pathSegments.last);
+      if (originalName.isEmpty) continue;
+      final dot = originalName.lastIndexOf('.');
+      final stem = dot > 0 ? originalName.substring(0, dot) : originalName;
+      final extension = dot > 0 ? originalName.substring(dot) : '';
+      var name = originalName;
+      var suffix = 2;
+      while (_sharedSendFiles.containsKey(name)) {
+        name = '$stem ($suffix)$extension';
+        suffix++;
       }
+      _sharedSendFiles[name] = p;
+      _sharedFileCrcCache.remove(p);
+      _sharedFileCrcCacheKeys.remove(p);
     }
   }
 
@@ -1231,7 +1244,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       req.response.write(
         jsonEncode({
           'app': 'TurboDrop',
-          'version': '3.1.2',
+          'version': '3.1.3',
           'deviceName': _deviceName,
           'platform': Platform.operatingSystem,
           'readyToReceive': _readyToReceive,
@@ -1830,14 +1843,24 @@ class _IoTurboEngine implements TurboEnginePlatform {
       }
 
       final finalFile = await _availableDestinationFile(dir, fileName);
-      await _writeUploadReceipt(
-        uploadId: uploadId,
-        originalName: fileName,
-        savedName: finalFile.uri.pathSegments.last,
-        sizeBytes: totalLen,
-        crc32: fullCrc,
-      );
+      // Commit the payload before publishing its durable success receipt. If
+      // receipt persistence fails, roll the payload back and retain staged
+      // chunks so the sender can safely retry without a false-success record.
       await partFile.rename(finalFile.path);
+      try {
+        await _writeUploadReceipt(
+          uploadId: uploadId,
+          originalName: fileName,
+          savedName: finalFile.uri.pathSegments.last,
+          sizeBytes: totalLen,
+          crc32: fullCrc,
+        );
+      } catch (_) {
+        try {
+          if (await finalFile.exists()) await finalFile.delete();
+        } catch (_) {}
+        rethrow;
+      }
       try {
         await stageDir.delete(recursive: true);
       } catch (_) {}

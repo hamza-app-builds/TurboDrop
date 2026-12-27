@@ -487,12 +487,29 @@ class _IoVaultEngine implements VaultEngineDelegate {
 
     final dir = Directory(destinationDir);
     if (!await dir.exists()) await dir.create(recursive: true);
-    final outFile = File(
-      '${dir.path}${Platform.pathSeparator}${entry.fileName}',
-    );
 
+    // Treat vault metadata as untrusted when choosing a filesystem path.
+    final requestedName = entry.fileName.replaceAll(String.fromCharCode(92), '/').split('/').last.trim();
+    final safeName = requestedName
+        .replaceAll(RegExp(r'[\x00-\x1F<>:"/\\|?*]'), '_')
+        .replaceAll(RegExp(r'^\.+'), '')
+        .trim();
+    if (safeName.isEmpty) return null;
+    final dot = safeName.lastIndexOf('.');
+    final stem = dot > 0 ? safeName.substring(0, dot) : safeName;
+    final extension = dot > 0 ? safeName.substring(dot) : '';
+    var outputName = safeName;
+    var suffix = 2;
+    var outFile = File('${dir.path}${Platform.pathSeparator}$outputName');
+    while (await outFile.exists() || await Directory(outFile.path).exists()) {
+      outputName = '$stem ($suffix)$extension';
+      suffix++;
+      outFile = File('${dir.path}${Platform.pathSeparator}$outputName');
+    }
+
+    final tempFile = File('${outFile.path}.tdrestore-${_rng.nextInt(1 << 32)}.tmp');
     final raf = await encFile.open();
-    final sink = outFile.openWrite(mode: FileMode.write);
+    final sink = tempFile.openWrite(mode: FileMode.write);
     try {
       final headerBytes = await raf.read(TurboVaultCipher.headerLength);
       final meta = TurboVaultCipher.parseHeader(headerBytes);
@@ -511,6 +528,9 @@ class _IoVaultEngine implements VaultEngineDelegate {
         final encChunk = await raf.read(
           expectedPlain + TurboVaultCipher.macLength,
         );
+        if (encChunk.length != expectedPlain + TurboVaultCipher.macLength) {
+          throw const FormatException('Vault entry is truncated.');
+        }
         final plain = await TurboVaultCipher.decryptChunk(
           encChunkWithMac: encChunk,
           key: fileKey,
@@ -522,11 +542,16 @@ class _IoVaultEngine implements VaultEngineDelegate {
         chunkIdx++;
       }
       await sink.flush();
+      await sink.close();
+      if (await outFile.exists()) {
+        throw const FileSystemException('Restore destination already exists.');
+      }
+      await tempFile.rename(outFile.path);
       return outFile.path;
     } catch (_) {
       try {
         await sink.close();
-        if (await outFile.exists()) await outFile.delete();
+        if (await tempFile.exists()) await tempFile.delete();
       } catch (_) {}
       return null;
     } finally {

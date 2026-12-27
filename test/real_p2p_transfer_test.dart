@@ -493,4 +493,42 @@ void main() {
     expect(authenticated.name, 'Auth Receiver');
   });
 
+
+  test('shared queue preserves same-named files from different folders', () async {
+    final root = await Directory.systemTemp.createTemp('td_duplicate_queue');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final firstDir = Directory('${root.path}/first')..createSync();
+    final secondDir = Directory('${root.path}/second')..createSync();
+    final first = File('${firstDir.path}/photo.jpg')..writeAsStringSync('first');
+    final second = File('${secondDir.path}/photo.jpg')..writeAsStringSync('second');
+
+    final engine = TurboEngine();
+    addTearDown(engine.dispose);
+    final status = await engine.startLocalServer(
+      deviceName: 'Duplicate Queue Test',
+      destinationFolder: root.path,
+      speedProfile: SpeedProfile.turboStandard,
+      preferredPort: 0,
+    );
+    await engine.setSharedSendQueue([first.path, second.path, first.path]);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final request = await client.getUrl(
+      Uri.parse('http://127.0.0.1:${status.port}/api/turbodrop/files'),
+    );
+    request.headers.set('X-Turbo-Token', status.sessionToken);
+    final response = await request.close();
+    expect(response.statusCode, HttpStatus.ok);
+    final payload = jsonDecode(await utf8.decoder.bind(response).join())
+        as Map<String, dynamic>;
+    final files = (payload['files'] as List<dynamic>)
+        .cast<Map<String, dynamic>>();
+    expect(files.map((file) => file['name']).toSet(),
+        {'photo.jpg', 'photo (2).jpg'});
+    expect(files, hasLength(2));
+  });
+
 }

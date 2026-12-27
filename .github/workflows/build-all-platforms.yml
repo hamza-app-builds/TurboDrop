@@ -65,9 +65,9 @@ jobs:
           TURBODROP_KEY_PASS: ${{ secrets.TURBODROP_KEY_PASS }}
         run: |
           flutter build apk --release --flavor lite --dart-define=TURBODROP_EDITION=lite
-          cp build/app/outputs/flutter-apk/app-lite-release.apk TurboDrop-Lite-v3.1.2-Universal.apk
+          cp build/app/outputs/flutter-apk/app-lite-release.apk TurboDrop-Lite-v3.1.3-Universal.apk
           flutter build apk --release --flavor lite --split-per-abi --dart-define=TURBODROP_EDITION=lite
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-lite-release.apk TurboDrop-Lite-v3.1.2-arm64.apk
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-lite-release.apk TurboDrop-Lite-v3.1.3-arm64.apk
       - name: Build TurboDrop Ultra All-in-One APKs (Universal + arm64)
         env:
           TURBODROP_KEYSTORE_PASS: ${{ secrets.TURBODROP_KEYSTORE_PASS }}
@@ -75,13 +75,13 @@ jobs:
           TURBODROP_KEY_PASS: ${{ secrets.TURBODROP_KEY_PASS }}
         run: |
           flutter build apk --release --flavor ultra --dart-define=TURBODROP_EDITION=ultra
-          cp build/app/outputs/flutter-apk/app-ultra-release.apk TurboDrop-Ultra-v3.1.2-Universal.apk
+          cp build/app/outputs/flutter-apk/app-ultra-release.apk TurboDrop-Ultra-v3.1.3-Universal.apk
           flutter build apk --release --flavor ultra --split-per-abi --dart-define=TURBODROP_EDITION=ultra
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-ultra-release.apk TurboDrop-Ultra-v3.1.2-arm64.apk
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-ultra-release.apk TurboDrop-Ultra-v3.1.3-arm64.apk
       - name: Verify All APKs (v1+v2+v3 Signatures & CRC)
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)
-          for f in TurboDrop-*-v3.1.2-*.apk; do
+          for f in TurboDrop-*-v3.1.3-*.apk; do
             echo "=== Verifying $f ==="
             "$BT/apksigner" verify --verbose --print-certs "$f"
           done
@@ -90,15 +90,15 @@ jobs:
         with:
           name: TurboDrop-Lite-Android-APK
           path: |
-            TurboDrop-Lite-v3.1.2-Universal.apk
-            TurboDrop-Lite-v3.1.2-arm64.apk
+            TurboDrop-Lite-v3.1.3-Universal.apk
+            TurboDrop-Lite-v3.1.3-arm64.apk
       - name: Upload Separated Ultra APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: TurboDrop-Ultra-AllInOne-Android-APK
           path: |
-            TurboDrop-Ultra-v3.1.2-Universal.apk
-            TurboDrop-Ultra-v3.1.2-arm64.apk
+            TurboDrop-Ultra-v3.1.3-Universal.apk
+            TurboDrop-Ultra-v3.1.3-arm64.apk
 
   build-windows:
     name: Windows PC Build

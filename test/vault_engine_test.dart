@@ -150,4 +150,35 @@ void main() {
       expect(controller.intruderLogs, isEmpty);
     },
   );
+
+  test('vault restore never overwrites an existing file or trusts stored path separators', () async {
+    final tempDir = await Directory.systemTemp.createTemp('td_vault_restore_collision');
+    addTearDown(() async {
+      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+    });
+    final vaultDir = '${tempDir.path}/vault';
+    final outputDir = Directory('${tempDir.path}/out')..createSync();
+    final engine = VaultEngine();
+    addTearDown(engine.dispose);
+    await engine.initialize(rootDir: vaultDir, pin: '7319');
+    final entry = await engine.importBytes(
+      plainBytes: Uint8List.fromList('vault payload'.codeUnits),
+      fileName: 'nested/../report.txt',
+      pin: '7319',
+      decoyMode: false,
+    );
+    final existing = File('${outputDir.path}/report.txt')
+      ..writeAsStringSync('keep original');
+    final restored = await engine.restoreEntryToFolder(
+      entry: entry,
+      pin: '7319',
+      destinationDir: outputDir.path,
+    );
+    expect(restored, isNotNull);
+    expect(restored, isNot(existing.path));
+    expect(await existing.readAsString(), 'keep original');
+    expect(await File(restored!).readAsString(), 'vault payload');
+    expect(File(restored).parent.path, outputDir.path);
+  });
+
 }
