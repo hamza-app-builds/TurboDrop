@@ -196,6 +196,7 @@ class TurboEngine {
     required String fileName,
     required String senderName,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
   }) => _delegate.sendRealFileToPeer(
@@ -204,6 +205,7 @@ class TurboEngine {
     fileName: fileName,
     senderName: senderName,
     speedProfile: speedProfile,
+    maxParallelStreams: maxParallelStreams,
     vaultToVault: vaultToVault,
     onProgress: onProgress,
   );
@@ -212,6 +214,7 @@ class TurboEngine {
     required PeerDevice peer,
     required String destinationFolder,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
     void Function(List<SessionManifestFile> manifest)? onManifestLoaded,
@@ -219,6 +222,7 @@ class TurboEngine {
     peer: peer,
     destinationFolder: destinationFolder,
     speedProfile: speedProfile,
+    maxParallelStreams: maxParallelStreams,
     vaultToVault: vaultToVault,
     onProgress: onProgress,
     onManifestLoaded: onManifestLoaded,

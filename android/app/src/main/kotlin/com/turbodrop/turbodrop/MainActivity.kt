@@ -118,6 +118,24 @@ class MainActivity : FlutterFragmentActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "setTransferForegroundService" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        val serviceIntent = Intent(this, TransferForegroundService::class.java)
+                        try {
+                            if (enabled) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    ContextCompat.startForegroundService(this, serviceIntent)
+                                } else {
+                                    startService(serviceIntent)
+                                }
+                            } else {
+                                stopService(serviceIntent)
+                            }
+                            result.success(true)
+                        } catch (error: Throwable) {
+                            result.success(false)
+                        }
+                    }
                     "getDeviceCapabilities" -> {
                         val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
                         val supports5Ghz = try {

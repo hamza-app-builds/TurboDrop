@@ -104,7 +104,10 @@ class TransferSessionScreen extends StatelessWidget {
         }
 
         final pct = (session.overallProgress * 100).clamp(0, 100).round();
-        final isDone = session.isFinished && !session.hasError;
+        final isDone = session.isFinished &&
+            !session.hasError &&
+            session.failedCount == 0 &&
+            session.completedCount == session.totalCount;
         final accent = session.hasError
             ? theme.danger
             : isDone
@@ -112,10 +115,11 @@ class TransferSessionScreen extends StatelessWidget {
             : theme.primary;
 
         final speedLabel = switch (controller.speedProfile) {
-          SpeedProfile.hyperTurbo => s.t('🔥 تربو التربو', '🔥 Hyper-Turbo'),
-          SpeedProfile.turboStandard => s.t('⚡ تربو قياسي', '⚡ Turbo'),
+          SpeedProfile.hyperTurbo => s.t('🚀 Turbo Plus', '🚀 Turbo Plus'),
+          SpeedProfile.turboStandard => s.t('⚡ Turbo Standard', '⚡ Turbo Standard'),
           SpeedProfile.ecoBackground => s.t('🌿 اقتصادي', '🌿 Eco'),
         };
+        final etaSeconds = session.estimatedRemainingSeconds;
 
         return Scaffold(
           appBar: AppBar(
@@ -286,6 +290,31 @@ class TransferSessionScreen extends StatelessWidget {
                             color: theme.textSecondary,
                           ),
                         ),
+                      ],
+                    ),
+
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 16,
+                      runSpacing: 6,
+                      children: [
+                        Text(
+                          '📥 ${s.t("متبقي", "Remaining")}: ${formatBytes(session.remainingBytes)}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: theme.textSecondary,
+                          ),
+                        ),
+                        if (etaSeconds != null)
+                          Text(
+                            '⏱️ ${s.t("المتبقي", "ETA")}: ${etaSeconds ~/ 60 > 0 ? "${etaSeconds ~/ 60} ${s.t("د", "m")} " : ""}${etaSeconds % 60} ${s.t("ث", "s")}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              color: accent,
+                            ),
+                          ),
                       ],
                     ),
 
@@ -633,6 +662,18 @@ class _SessionFileRow extends StatelessWidget {
                       tooltip: s.t('خيارات الملف', 'More Options'),
                     ),
                   ],
+                )
+              else if (isFailed &&
+                  item.isOutgoing &&
+                  controller.activeSession?.peer != null)
+                IconButton.filledTonal(
+                  onPressed: () => controller.retryTransferItem(item.id),
+                  tooltip: s.t('إعادة المحاولة', 'Retry'),
+                  icon: Icon(
+                    Icons.refresh_rounded,
+                    color: theme.primary,
+                    size: 20,
+                  ),
                 )
               else if (isActive || isPaused)
                 IconButton.filledTonal(

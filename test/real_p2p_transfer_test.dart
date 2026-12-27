@@ -8,6 +8,13 @@ import 'package:turbodrop/core/qr_payload.dart';
 import 'package:turbodrop/engine/turbo_engine.dart';
 
 void main() {
+  test('Speed profiles expose real 20/16/2 application lane budgets', () {
+    expect(SpeedProfile.hyperTurbo.maxStreams, 20);
+    expect(SpeedProfile.turboStandard.maxStreams, 16);
+    expect(SpeedProfile.ecoBackground.maxStreams, 2);
+  });
+
+
   test(
     'Security & Penetration Check: P2P server rejects unauthenticated requests (HTTP 401), never leaks destinationFolder files, and serves authenticated /ios iPhone Bridge',
     () async {
@@ -48,6 +55,14 @@ void main() {
       expect(res.statusCode, HttpStatus.unauthorized);
       await res.drain<void>();
 
+      // URL query tokens must never authorize API endpoints.
+      req = await client.getUrl(
+        Uri.parse('$base/api/turbodrop/files?token=${status.sessionToken}'),
+      );
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.unauthorized);
+      await res.drain<void>();
+
       // 2. Unauthenticated /api/turbodrop/download -> HTTP 401
       req = await client.getUrl(
         Uri.parse('$base/api/turbodrop/download?name=shared_photo.jpg'),
@@ -69,6 +84,7 @@ void main() {
       final infoBody = await utf8.decoder.bind(res).join();
       expect(infoBody.contains('destinationFolder'), isFalse);
       expect(infoBody.contains(secretDownloadDir.path), isFalse);
+      expect(infoBody.contains('pairingToken'), isFalse);
 
       // 5. Authenticated /api/turbodrop/files returns ONLY staged files — never destinationFolder!
       req = await client.getUrl(Uri.parse('$base/api/turbodrop/files'));
@@ -79,7 +95,35 @@ void main() {
       expect(filesBody.contains('shared_photo.jpg'), isTrue);
       expect(filesBody.contains('private_tax_return.pdf'), isFalse);
 
-      // 6. Authenticated /ios?token=... serves Apple-style Arabic iPhone Bridge!
+      // 6. Download tickets are short-lived, one-use, and never expose the session token.
+      req = await client.postUrl(Uri.parse('$base/api/turbodrop/download-ticket'));
+      req.headers.set('X-Turbo-Token', status.sessionToken);
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode({'name': 'shared_photo.jpg'}));
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.created);
+      final grant = jsonDecode(await utf8.decoder.bind(res).join())
+          as Map<String, dynamic>;
+      final ticketUrl = Uri.parse('$base${grant['url']}');
+      expect(ticketUrl.queryParameters.containsKey('token'), isFalse);
+
+      final headRequest = await client.headUrl(ticketUrl);
+      final headResponse = await headRequest.close();
+      expect(headResponse.statusCode, HttpStatus.ok);
+      await headResponse.drain<void>();
+
+      req = await client.getUrl(ticketUrl);
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.ok);
+      expect(await res.fold<List<int>>(<int>[], (all, bytes) => all..addAll(bytes)),
+          [1, 2, 3, 4, 5, 6, 7, 8]);
+
+      req = await client.getUrl(ticketUrl);
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.unauthorized);
+      await res.drain<void>();
+
+      // 7. Authenticated /ios?token=... serves Apple-style Arabic iPhone Bridge!
       req = await client.getUrl(
         Uri.parse('$base/ios?token=${status.sessionToken}'),
       );
@@ -88,6 +132,26 @@ void main() {
       final iosHtml = await utf8.decoder.bind(res).join();
       expect(iosHtml.contains('TurboDrop'), isTrue);
       expect(iosHtml.contains('iPhone'), isTrue);
+      expect(iosHtml.contains('MAX_STREAMS = 20'), isTrue);
+      expect(iosHtml.contains('/api/turbodrop/upload-status'), isTrue);
+      expect(iosHtml.contains('Promise.allSettled'), isTrue);
+      expect(iosHtml.contains('expectedCrc32'), isTrue);
+
+      // Authenticated upload endpoint rejects a chunk larger than its hard cap.
+      req = await client.postUrl(
+        Uri.parse('$base/api/turbodrop/upload-chunk?uploadId=oversized_test&chunk=0'),
+      );
+      req.headers.set('X-Turbo-Token', status.sessionToken);
+      req.headers.set('X-Turbo-Upload-Id', 'oversized_test');
+      req.headers.set('X-Turbo-Chunk-Index', '0');
+      req.headers.set('X-Turbo-Total-Chunks', '1');
+      req.headers.set('X-Turbo-Total-Bytes', '${8 * 1024 * 1024 + 1}');
+      req.headers.set('X-Turbo-File-Name', 'large.bin');
+      req.contentLength = 8 * 1024 * 1024 + 1;
+      req.add(Uint8List(8 * 1024 * 1024 + 1));
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.requestEntityTooLarge);
+      await res.drain<void>();
     },
   );
 
@@ -136,10 +200,11 @@ void main() {
       receiver.onIncomingProgress.listen(recvProgressEvents.add);
       receiver.onIncomingWebFile.listen(recvFiles.add);
 
-      // Probe Receiver (inherits pairingToken automatically when receive mode is active)
+      // Probe Receiver using the session token obtained from its explicit QR.
       final discoveredPeer = await sender.probePeerByIp(
         '127.0.0.1',
         port: recvStatus.port,
+        sessionToken: recvStatus.sessionToken,
       );
       expect(discoveredPeer, isNotNull);
       expect(discoveredPeer!.name, 'Receiver Phone B');
@@ -166,6 +231,44 @@ void main() {
       final landedFile = File('${receiverNewFolder.path}/real_family_photo.jpg');
       expect(await landedFile.exists(), isTrue);
       expect(await landedFile.readAsBytes(), equals(payload));
+
+      // A second transfer with the same filename must never delete the first file.
+      final secondPayload = Uint8List.fromList(
+        List<int>.generate(384 * 1024, (i) => (i * 17 + 91) & 0xFF),
+      );
+      final secondSrcFile = File('${senderDir.path}/second_source.bin');
+      await secondSrcFile.writeAsBytes(secondPayload, flush: true);
+      final secondResult = await sender.sendRealFileToPeer(
+        peer: discoveredPeer,
+        filePath: secondSrcFile.path,
+        fileName: 'real_family_photo.jpg',
+        senderName: 'Sender Phone A',
+        speedProfile: SpeedProfile.hyperTurbo,
+      );
+      expect(secondResult.success, isTrue, reason: secondResult.errorMessage);
+      expect(await landedFile.readAsBytes(), equals(payload));
+
+      final collisionSafeFile = File(
+        '${receiverNewFolder.path}/real_family_photo (1).jpg',
+      );
+      expect(await collisionSafeFile.exists(), isTrue);
+      expect(await collisionSafeFile.readAsBytes(), equals(secondPayload));
+
+      // Lost commit acknowledgements are idempotent: retrying the same transfer
+      // must return the saved receipt rather than create a third copy.
+      final repeatedResult = await sender.sendRealFileToPeer(
+        peer: discoveredPeer,
+        filePath: secondSrcFile.path,
+        fileName: 'real_family_photo.jpg',
+        senderName: 'Sender Phone A',
+        speedProfile: SpeedProfile.hyperTurbo,
+      );
+      expect(repeatedResult.success, isTrue, reason: repeatedResult.errorMessage);
+      expect(
+        await File('${receiverNewFolder.path}/real_family_photo (2).jpg').exists(),
+        isFalse,
+      );
+      expect(await collisionSafeFile.readAsBytes(), equals(secondPayload));
     },
   );
 
@@ -300,4 +403,168 @@ void main() {
       expect(await savedFile.readAsBytes(), equals(payload));
     },
   );
+
+  test(
+    'outgoing Hyper-Turbo upload opens at least 16 real concurrent HTTP chunk requests',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp('td_upload_lanes_test');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+      final payload = Uint8List.fromList(
+        List<int>.generate(17 * 1024 * 1024, (i) => (i * 31 + 7) & 0xFF),
+      );
+      final source = File('${tempDir.path}/many-lanes.bin');
+      await source.writeAsBytes(payload, flush: true);
+
+      var active = 0;
+      var peakActive = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        if (req.uri.path == '/api/turbodrop/upload-status') {
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({'ok': true, 'chunks': <String, String>{}}));
+          await req.response.close();
+          return;
+        }
+        if (req.uri.path == '/api/turbodrop/upload-chunk') {
+          active++;
+          if (active > peakActive) peakActive = active;
+          try {
+            await req.drain<void>();
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+            req.response.statusCode = HttpStatus.ok;
+            req.response.write('{"ok":true}');
+            await req.response.close();
+          } finally {
+            active--;
+          }
+          return;
+        }
+        if (req.uri.path == '/api/turbodrop/commit-upload') {
+          final body = jsonDecode(await utf8.decoder.bind(req).join())
+              as Map<String, dynamic>;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({
+            'ok': true,
+            'crc32': body['expectedCrc32'],
+          }));
+          await req.response.close();
+          return;
+        }
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+      });
+
+      final sender = TurboEngine();
+      addTearDown(sender.dispose);
+      final peer = PeerDevice(
+        id: 'fake-24-lane-peer',
+        name: 'Fake Receiver',
+        platform: DevicePlatformKind.android,
+        ip: '127.0.0.1',
+        port: server.port,
+        protocolLabel: 'Test',
+        linkBand: 'LAN',
+        estimatedMbps: 0,
+        sessionToken: 'test-session-token',
+        maxParallelStreams: 24,
+      );
+
+      final result = await sender.sendRealFileToPeer(
+        peer: peer,
+        filePath: source.path,
+        fileName: 'many-lanes.bin',
+        senderName: 'Test Sender',
+        speedProfile: SpeedProfile.hyperTurbo,
+      );
+
+      expect(result.success, isTrue, reason: result.errorMessage);
+      expect(peakActive, greaterThanOrEqualTo(16));
+      expect(peakActive, lessThanOrEqualTo(24));
+    },
+  );
+
+
+  test('peer probe authenticates a QR token instead of trusting public discovery', () async {
+    final root = await Directory.systemTemp.createTemp('td_pair_auth');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+
+    final receiver = TurboEngine();
+    final sender = TurboEngine();
+    addTearDown(receiver.dispose);
+    addTearDown(sender.dispose);
+
+    final status = await receiver.startLocalServer(
+      deviceName: 'Auth Receiver',
+      destinationFolder: root.path,
+      speedProfile: SpeedProfile.hyperTurbo,
+      preferredPort: 0,
+    );
+
+    final discovered = await sender.probePeerByIp(
+      '127.0.0.1',
+      port: status.port,
+    );
+    expect(discovered, isNotNull);
+    expect(discovered!.sessionToken, isEmpty);
+
+    final wrongToken = await sender.probePeerByIp(
+      status.localIp,
+      port: status.port,
+      sessionToken: List<String>.filled(32, '0').join(),
+    );
+    expect(wrongToken, isNull);
+
+    final authenticated = await sender.probePeerByIp(
+      status.localIp,
+      port: status.port,
+      sessionToken: status.sessionToken,
+    );
+    expect(authenticated, isNotNull);
+    expect(authenticated!.sessionToken, status.sessionToken);
+    expect(authenticated.name, 'Auth Receiver');
+  });
+
+
+  test('shared queue preserves same-named files from different folders', () async {
+    final root = await Directory.systemTemp.createTemp('td_duplicate_queue');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final firstDir = Directory('${root.path}/first')..createSync();
+    final secondDir = Directory('${root.path}/second')..createSync();
+    final first = File('${firstDir.path}/photo.jpg')..writeAsStringSync('first');
+    final second = File('${secondDir.path}/photo.jpg')..writeAsStringSync('second');
+
+    final engine = TurboEngine();
+    addTearDown(engine.dispose);
+    final status = await engine.startLocalServer(
+      deviceName: 'Duplicate Queue Test',
+      destinationFolder: root.path,
+      speedProfile: SpeedProfile.turboStandard,
+      preferredPort: 0,
+    );
+    await engine.setSharedSendQueue([first.path, second.path, first.path]);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final request = await client.getUrl(
+      Uri.parse('http://127.0.0.1:${status.port}/api/turbodrop/files'),
+    );
+    request.headers.set('X-Turbo-Token', status.sessionToken);
+    final response = await request.close();
+    expect(response.statusCode, HttpStatus.ok);
+    final payload = jsonDecode(await utf8.decoder.bind(response).join())
+        as Map<String, dynamic>;
+    final files = (payload['files'] as List<dynamic>)
+        .cast<Map<String, dynamic>>();
+    expect(files.map((file) => file['name']).toSet(),
+        {'photo.jpg', 'photo (2).jpg'});
+    expect(files, hasLength(2));
+  });
+
 }

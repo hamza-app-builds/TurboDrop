@@ -1,61 +1,52 @@
 # ⚡ TurboDrop (تربو دروب)
 
-**أسرع تطبيق نقل ملفات واستنساخ هواتف بالذكاء الصناعي المحلي — صفر إعلانات — لجميع الأجهزة (Android • iPhone iOS • Windows • macOS • Linux • Web Drop).**
+**تطبيق نقل ملفات متعدد المنصات — Android • iPhone iOS • Windows • macOS • Linux • Web Drop.**
 
-**Ad-free cross-platform Hyper-Turbo file sharing & full Phone Clone app with 100% offline On-Device AI.**
+**Ad-free cross-platform file sharing.** ميزات النقل والذكاء الصناعي تُعلن كجاهزة فقط بعد اجتياز اختبارات المنصة والأجهزة الفعلية.
 
 ---
 
-## 📦 نسختان جاهزتان (Lite & Ultra All-in-One)
+## 📦 نسختان (Lite & Ultra All-in-One)
 
 | Edition | Description | Android Build Command |
 |---|---|---|
-| **⚡ TurboDrop Lite** | خفيفة وسريعة مع الذكاء الأساسي المدمج (<2MB) + تحميل حزم الذكاء المتقدمة عند الطلب | `flutter build apk --release --flavor lite --dart-define=TURBODROP_EDITION=lite` |
-| **🚀 TurboDrop Ultra (All-in-One)** | **كل المميزات وحزم الذكاء الصناعي مدمجة في ملف APK واحد جاهز 100% بدون نت** | `flutter build apk --release --flavor ultra --dart-define=TURBODROP_EDITION=ultra` |
+| **TurboDrop Lite** | نسخة أخف مع الحزم الأساسية، والحزم الاختيارية حسب دعم الإصدار | `flutter build apk --release --flavor lite --dart-define=TURBODROP_EDITION=lite` |
+| **TurboDrop Ultra** | نسخة أكبر تضم الموارد التي يحددها إعداد البناء | `flutter build apk --release --flavor ultra --dart-define=TURBODROP_EDITION=ultra` |
 
----
+## 🔧 ما تم اختباره آلياً في فرع hardening
 
-## 🔥 أبرز المميزات (Highlights)
+- محرك نقل يعتمد على شرائح متوازية مع الاستكمال والتحقق من سلامة البيانات.
+- اختبارات Flutter للتحليل والوحدات، واختبارات بناء Android وWindows وLinux وWeb في GitHub Actions.
+- واجهة أولوية النقل (النقل أولاً / متوازن / الإنترنت أولاً) وخيارات 4/8/12/16/20 أو تلقائي مرتبطة بمحرك Android/سطح المكتب عبر حدّ تزامن قابل للتفاوض.
+- هذه المسارات طلبات تطبيقية متزامنة، وليست قنوات راديو Wi-Fi مستقلة. قياسات RTT وفقد الحزم والحرارة الحية واختبارات عدالة الإنترنت ما زالت تحتاج استكمالاً قبل وصفها بتحكم QoS تكيفي كامل. التفضيلات تُحفظ محلياً وتُستعاد عند بدء التطبيق.
+- نجاح البناء الآلي لا يثبت وحده التوافق الكامل مع كل أجهزة Android أو جودة الإنترنت أثناء نقل محلي متزامن.
 
-- **🔥 وضع «تربو التربو» (Hyper-Turbo Engine):** حتى 16 قناة نقل متوازية + أولوية تردد 5GHz/Wi-Fi 6 + Micro-File Bundling لتسريع نقل آلاف الصور + Smart Resume للاستكمال التلقائي + Zero-Corruption Checksum.
-- **📲 إرسال التطبيق بالبلوتوث + QR Web Drop:** إرسال `TurboDrop.apk` بالبلوتوث لمن لا يملك التطبيق، أو فتح خادم Web Drop المدمج (QR Code) للنقل عبر المتصفح في ثانيتين.
-- **🔄 أوضاع التوافق المتعددة:** TurboDrop Native • Universal Web QR Bridge • LocalSend v2 Open Protocol • PC / USB Turbo Bridge.
-- **📁 اختيار مجلد الحفظ المباشر:** حفظ مباشر على الذاكرة الداخلية أو كارت الميموري (SD Card).
-- **📱 استنساخ الهاتف الكامل (Phone Clone):** الاستوديو كامل بحفظ تواريخ EXIF الأصلية + جهات الاتصال + التطبيقات وملفات Split APKs/OBB + مجلد النسخ الاحتياطي المحلي لواتساب (`Databases` + `Media`).
-- **🧠 منظومة الذكاء الصناعي المحلي (On-Device AI — أوفلاين 100%):**
-  - AI Turbo Auto-Tuner & Link Medic
-  - AI Face-Pick Share & AI Smart Redact (طمس البيانات السرية قبل الإرسال)
-  - AI Phone Clone Doctor (تنظيف المكرر والصور المهزوزة ودمج جهات الاتصال)
-  - AI APK & Threat Shield (فحص صلاحيات التطبيقات قبل التثبيت)
-  - Predictive Zero-Tap Drop & Offline Smart Command Bar (عربي + إنجليزي)
-- **🔒 الخزنة السرية (Stealth Vault) + التدمير الذاتي (Burn-After-Read).**
-- **🌐 النقل عبر الإنترنت (Remote Drop) مغلق افتراضياً:** صفر ميجابايت استهلاك باقة في الوضع المحلي، ويُفعّل اختيارياً بكود 6 أرقام عند الحاجة.
-- **🎨 5 ثيمات مدمجة + عربي (RTL) وإنجليزي (LTR):** Turbo Neon • AMOLED Pitch Black • Arctic Minimal • Emerald Royale • Solar Velocity.
+## 🧠 ميزات الذكاء الاصطناعي
 
----
+- OCR عربي محلي متاح من معاينة الصور على Android/iOS فقط؛ لم يُدمج بعد في قارئ المستندات أو فهرسة ملفات PDF الممسوحة.
+- **AI Face-Pick Share (تجميع صور الشخص نفسه): قيد التنفيذ/التحقق، وليست ميزة معتمدة للاستخدام بعد.** يلزم كاشف وجوه + نموذج بصمة وجه محلي مرخّص + اختبارات دقة وخصوصية على أجهزة فعلية. وجود الاسم في الوثائق لا يعني أن التعرف على الشخص يعمل حالياً.
+- لا يتم رفع صور الوجوه إلى خدمة خارجية ضمن التصميم المستهدف. لا تُفعّل معالجة سحابية دون موافقة صريحة.
 
-## 📄 الوثيقة الشاملة للمشروع
+## 📶 حماية استخدام الإنترنت أثناء النقل
 
-اقرأ الوثيقة الكاملة للمعمارية والمواصفات في [`docs/TURBODROP_BLUEPRINT.md`](docs/TURBODROP_BLUEPRINT.md).
+- النقل المحلي لا يرسل الملفات إلى خادم إنترنت، لكن مشاركة نفس شبكة Wi-Fi مع تنزيلات أو مكالمات إنترنت قد تؤثر في الأداء بسبب سعة الراوتر والهواء المحدودة.
+- تم تنفيذ أول طبقة **Transfer Priority & Lane Policy** وربط اختيار المسارات بواجهة المستخدم ومحرك نقل Android/سطح المكتب. الحدّ الحالي يُحسب من اختيار المستخدم وقدرة الطرفين وتقدير سرعة الرابط؛ تغذية RTT وفقد الحزم والحرارة الحية، واختبارات ضغط الإنترنت وعدالة الشبكة ما زالت مطلوبة؛ الاختيارات اليدوية تُحفظ محلياً وتُستعاد بين الجلسات.
+- لا نعد بتأثير صفري على الإنترنت؛ الهدف هو تقليل التأثير والتكيف معه وقياسه.
 
----
+## 📄 وثائق المشروع
 
-## 🛠️ التشغيل والبناء محلياً
+- [الوثيقة الشاملة للمشروع](docs/TURBODROP_BLUEPRINT.md)
+- [مواصفات AI Face-Pick وحماية الإنترنت أثناء النقل](docs/AI_FACE_PICK_AND_NETWORK_QOS.md)
+- [خطة تنفيذ جميع الميزات وقبولها وحالة التنفيذ](docs/TURBODROP_ALL_FEATURES_IMPLEMENTATION.md)
+- File Center: built-in PDF/Office/CSV/text/Markdown reader, zoomable JPG/JPEG/PNG/WebP/GIF/BMP image preview, ZIP creation, and ZIP/RAR/7z/TAR-family extraction on native platforms. RAR creation is not offered; web archive save integration remains pending.
+
+## 🛠️ البناء والاختبار
 
 ```bash
-# Run unit & widget tests
+flutter pub get
+flutter analyze
 flutter test
-
-# Build Android Lite APK
-flutter build apk --release --flavor lite --dart-define=TURBODROP_EDITION=lite
-
-# Build Android Ultra All-in-One APK
 flutter build apk --release --flavor ultra --dart-define=TURBODROP_EDITION=ultra
-
-# Build Desktop & Web
-flutter build windows --release --dart-define=TURBODROP_EDITION=ultra
-flutter build macos --release --dart-define=TURBODROP_EDITION=ultra
-flutter build linux --release --dart-define=TURBODROP_EDITION=ultra
-flutter build ios --release --no-codesign --dart-define=TURBODROP_EDITION=ultra
-flutter build web --release --dart-define=TURBODROP_EDITION=ultra
 ```
+
+**تنبيه الإصدار:** لا تعتبر أي APK إصداراً نهائياً قبل التحقق من التوقيع والتثبيت والتشغيل ونقل الملفات والاستكمال على أجهزة حقيقية.

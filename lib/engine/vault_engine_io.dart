@@ -210,6 +210,9 @@ class _IoVaultEngine implements VaultEngineDelegate {
     }
 
     final raf = await encFile.open();
+    var burnAfterSuccessfulFullRead = false;
+    final pinForBurn = _activePin;
+    final decoyForBurn = _activeDecoy;
     try {
       final headerBytes = await raf.read(TurboVaultCipher.headerLength);
       final meta = TurboVaultCipher.parseHeader(headerBytes);
@@ -289,12 +292,11 @@ class _IoVaultEngine implements VaultEngineDelegate {
       }
       await req.response.flush();
 
-      // Real Burn-After-View enforcement on media streams once final byte is served!
-      if (entry.burnAfterView && end >= totalLen - 1) {
-        Future<void>.delayed(const Duration(seconds: 2), () {
-          shredEntry(entry.id, pin: _activePin, decoyMode: _activeDecoy);
-        });
-      }
+      // A Range request that happens to include the final byte can be a seek,
+      // not a completed viewing session. Burn only after a successful full-body
+      // GET (no Range header) has been closed successfully.
+      burnAfterSuccessfulFullRead =
+          entry.burnAfterView && req.method == 'GET' && range == null && totalLen > 0;
     } on SecretBoxAuthenticationError {
       req.response.statusCode = HttpStatus.unauthorized;
     } catch (_) {
@@ -302,6 +304,11 @@ class _IoVaultEngine implements VaultEngineDelegate {
     } finally {
       await raf.close();
       await req.response.close();
+      if (burnAfterSuccessfulFullRead) {
+        Future<void>.delayed(const Duration(seconds: 2), () {
+          shredEntry(entry.id, pin: pinForBurn, decoyMode: decoyForBurn);
+        });
+      }
     }
   }
 
@@ -487,12 +494,29 @@ class _IoVaultEngine implements VaultEngineDelegate {
 
     final dir = Directory(destinationDir);
     if (!await dir.exists()) await dir.create(recursive: true);
-    final outFile = File(
-      '${dir.path}${Platform.pathSeparator}${entry.fileName}',
-    );
 
+    // Treat vault metadata as untrusted when choosing a filesystem path.
+    final requestedName = entry.fileName.replaceAll(String.fromCharCode(92), '/').split('/').last.trim();
+    final safeName = requestedName
+        .replaceAll(RegExp(r'[\x00-\x1F<>:"/\\|?*]'), '_')
+        .replaceAll(RegExp(r'^\.+'), '')
+        .trim();
+    if (safeName.isEmpty) return null;
+    final dot = safeName.lastIndexOf('.');
+    final stem = dot > 0 ? safeName.substring(0, dot) : safeName;
+    final extension = dot > 0 ? safeName.substring(dot) : '';
+    var outputName = safeName;
+    var suffix = 2;
+    var outFile = File('${dir.path}${Platform.pathSeparator}$outputName');
+    while (await outFile.exists() || await Directory(outFile.path).exists()) {
+      outputName = '$stem ($suffix)$extension';
+      suffix++;
+      outFile = File('${dir.path}${Platform.pathSeparator}$outputName');
+    }
+
+    final tempFile = File('${outFile.path}.tdrestore-${_rng.nextInt(1 << 32)}.tmp');
     final raf = await encFile.open();
-    final sink = outFile.openWrite(mode: FileMode.write);
+    final sink = tempFile.openWrite(mode: FileMode.write);
     try {
       final headerBytes = await raf.read(TurboVaultCipher.headerLength);
       final meta = TurboVaultCipher.parseHeader(headerBytes);
@@ -511,6 +535,9 @@ class _IoVaultEngine implements VaultEngineDelegate {
         final encChunk = await raf.read(
           expectedPlain + TurboVaultCipher.macLength,
         );
+        if (encChunk.length != expectedPlain + TurboVaultCipher.macLength) {
+          throw const FormatException('Vault entry is truncated.');
+        }
         final plain = await TurboVaultCipher.decryptChunk(
           encChunkWithMac: encChunk,
           key: fileKey,
@@ -522,11 +549,16 @@ class _IoVaultEngine implements VaultEngineDelegate {
         chunkIdx++;
       }
       await sink.flush();
+      await sink.close();
+      if (await outFile.exists()) {
+        throw const FileSystemException('Restore destination already exists.');
+      }
+      await tempFile.rename(outFile.path);
       return outFile.path;
     } catch (_) {
       try {
         await sink.close();
-        if (await outFile.exists()) await outFile.delete();
+        if (await tempFile.exists()) await tempFile.delete();
       } catch (_) {}
       return null;
     } finally {
@@ -537,8 +569,9 @@ class _IoVaultEngine implements VaultEngineDelegate {
     }
   }
 
-  /// Full-file cryptographic shred: overwrites ENTIRE encrypted file with
-  /// random bytes + zeros before unlinking so recovery tools cannot reconstruct it.
+  /// Best-effort logical overwrite before unlinking. Flash storage controllers,
+  /// wear-leveling, snapshots, and backups can retain old physical blocks; this
+  /// operation is NOT a guarantee of secure erasure.
   @override
   Future<void> shredEntry(
     String entryId, {
@@ -549,7 +582,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
     if (await f.exists()) {
       try {
         final len = await f.length();
-        final raf = await f.open(mode: FileMode.writeOnlyAppend);
+        final raf = await f.open(mode: FileMode.writeOnly);
         try {
           await raf.setPosition(0);
           final wipeBuf = Uint8List(256 * 1024);

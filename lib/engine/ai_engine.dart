@@ -84,19 +84,25 @@ class TurboAiEngine {
     required PeerDevice? peer,
     required bool isManySmallFiles,
   }) {
-    final is5Ghz = peer?.supports5Ghz ?? true;
-    final baseMbps = peer?.estimatedMbps ?? 866;
-    final streams = profile.maxStreams;
+    final is5Ghz = peer?.supports5Ghz ?? false;
+    // Never invent a link speed when no peer measurement is available.
+    final baseMbps = peer?.estimatedMbps ?? 0;
+    final streams = profile.maxStreams > 20 ? 20 : profile.maxStreams;
     final chunkKb = isManySmallFiles ? 256 : profile.chunkSizeKb;
     final rawMBps = (baseMbps / 8.0) * 0.72 * profile.peakSpeedMultiplier;
-    final predicted = rawMBps.clamp(6.0, 120.0);
+    final predicted = rawMBps <= 0 ? 0.0 : rawMBps.clamp(0.0, 120.0).toDouble();
 
-    final diagAr = is5Ghz
-        ? 'Link Medic: تم ضبط $streams مسارات متوازية حقيقية وحجم شريحة ${chunkKb}KB للربط المباشر 5GHz بدون إنترنت.'
-        : 'Link Medic: قناة 2.4GHz — تم ضبط $streams مسار متوازي (${chunkKb}KB)؛ يُنصح بهوتسبوت 5GHz لأعلى سرعة.';
-    final diagEn = is5Ghz
-        ? 'Link Medic: Tuned $streams real parallel lanes (${chunkKb}KB chunks) for offline 5GHz transfer.'
-        : 'Link Medic: 2.4GHz channel — tuned $streams parallel lane(s) (${chunkKb}KB); use 5GHz Hotspot for peak speed.';
+    final linkKnown = peer != null && baseMbps > 0;
+    final diagAr = !linkKnown
+        ? 'Link Medic: لم تُقَس سرعة الجهاز الآخر بعد؛ تم اختيار $streams مسارات كحد أقصى، والسرعة المتوقعة ستظهر بعد قياس الرابط.'
+        : is5Ghz
+            ? 'Link Medic: تم ضبط $streams مسارات تطبيقية متزامنة وحجم شريحة ${chunkKb}KB على رابط 5GHz.'
+            : 'Link Medic: رابط 2.4GHz — تم ضبط $streams مساراً تطبيقياً متزامناً بحجم شريحة ${chunkKb}KB.';
+    final diagEn = !linkKnown
+        ? 'Link Medic: peer link speed is not measured yet; selected up to $streams application lanes. A speed estimate will appear after link measurement.'
+        : is5Ghz
+            ? 'Link Medic: tuned up to $streams concurrent application lanes with ${chunkKb}KB chunks on a 5GHz link.'
+            : 'Link Medic: 2.4GHz link — tuned up to $streams concurrent application lanes with ${chunkKb}KB chunks.';
 
     return AiTunerRecommendation(
       optimalStreams: streams,
@@ -137,16 +143,15 @@ class TurboAiEngine {
     }
     score = score.clamp(15, 99);
 
-    final verdictAr = score >= 85
-        ? 'فحص الصلاحيات: طبيعي — صلاحيات متوافقة مع وظيفة التطبيق.'
-        : score >= 60
-        ? 'تنبيه صلاحيات — يطلب (${flagged.join("، ")}) يُنصح بمراجعتها.'
-        : 'تحذير أمني! يطلب صلاحيات حساسة (${flagged.join("، ")}) غير معتادة لهذا النوع.';
-    final verdictEn = score >= 85
-        ? 'Permission Audit: Normal — permissions match expected app behavior.'
-        : score >= 60
-        ? 'Caution — requests elevated permissions (${flagged.join(", ")}).'
-        : 'Security Alert! Unusual sensitive permissions (${flagged.join(", ")}) for this app type.';
+    // This is a permission heuristic only. It does NOT inspect code, signatures,
+    // runtime behavior, network traffic, or malware indicators and must never
+    // be presented as a clean bill of health.
+    final verdictAr = flagged.isEmpty
+        ? 'مراجعة الصلاحيات فقط: لم تُرصد الصلاحيات المحددة في قائمة التنبيه. هذا ليس فحص برمجيات خبيثة ولا يثبت أن التطبيق آمن.'
+        : 'مراجعة الصلاحيات فقط: رُصدت صلاحيات تستحق المراجعة (${flagged.join("، ")}). هذا ليس حكماً بأن التطبيق خبيث.';
+    final verdictEn = flagged.isEmpty
+        ? 'Permission review only: no permissions from this limited watchlist were found. This is not a malware scan and does not establish that the app is safe.'
+        : 'Permission review only: permissions require review (${flagged.join(", ")}). This is not a malware verdict.';
 
     return ApkShieldReport(
       appName: appName,

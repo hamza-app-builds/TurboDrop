@@ -97,6 +97,7 @@ class _WebTurboEngine implements TurboEnginePlatform {
     required String fileName,
     required String senderName,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
   }) async {
@@ -111,6 +112,7 @@ class _WebTurboEngine implements TurboEnginePlatform {
     required PeerDevice peer,
     required String destinationFolder,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
     void Function(List<SessionManifestFile> manifest)? onManifestLoaded,

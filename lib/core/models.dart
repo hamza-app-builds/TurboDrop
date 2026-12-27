@@ -4,14 +4,14 @@ enum SpeedProfile {
   ecoBackground;
 
   int get maxStreams => switch (this) {
-    SpeedProfile.hyperTurbo => 8,
-    SpeedProfile.turboStandard => 4,
-    SpeedProfile.ecoBackground => 1,
+    SpeedProfile.hyperTurbo => 20,
+    SpeedProfile.turboStandard => 16,
+    SpeedProfile.ecoBackground => 2,
   };
 
   int get chunkSizeKb => switch (this) {
     SpeedProfile.hyperTurbo => 1024,
-    SpeedProfile.turboStandard => 512,
+    SpeedProfile.turboStandard => 768,
     SpeedProfile.ecoBackground => 256,
   };
 
@@ -44,6 +44,7 @@ class PeerDevice {
     required this.linkBand,
     required this.estimatedMbps,
     this.sessionToken = '',
+    this.maxParallelStreams = 20,
     this.isTrusted = false,
     this.supports5Ghz = true,
     this.supportsWebDrop = true,
@@ -58,6 +59,7 @@ class PeerDevice {
   final String linkBand;
   final int estimatedMbps;
   final String sessionToken;
+  final int maxParallelStreams;
   final bool isTrusted;
   final bool supports5Ghz;
   final bool supportsWebDrop;
@@ -78,6 +80,7 @@ class PeerDevice {
       linkBand: linkBand ?? this.linkBand,
       estimatedMbps: estimatedMbps ?? this.estimatedMbps,
       sessionToken: sessionToken ?? this.sessionToken,
+      maxParallelStreams: maxParallelStreams,
       isTrusted: isTrusted ?? this.isTrusted,
       supports5Ghz: supports5Ghz,
       supportsWebDrop: supportsWebDrop,

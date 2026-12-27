@@ -10,6 +10,50 @@ import 'package:turbodrop/state/app_controller.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('burn-after-view does not shred when a player merely seeks to the final byte range', () async {
+    final previousOverrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = previousOverrides);
+
+    final root = await Directory.systemTemp.createTemp('td_vault_burn_seek');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final engine = VaultEngine();
+    addTearDown(engine.dispose);
+    await engine.initialize(rootDir: '${root.path}/vault', pin: '7319');
+    final entry = await engine.importBytes(
+      plainBytes: Uint8List.fromList(
+        List<int>.generate(512 * 1024, (i) => i & 0xFF),
+      ),
+      fileName: 'seek-test.mp4',
+      pin: '7319',
+      decoyMode: false,
+      burnAfterView: true,
+    );
+    final url = await engine.buildPrivateStreamUrl(entry: entry, pin: '7319');
+    expect(url, isNotNull);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final seekRequest = await client.getUrl(Uri.parse(url!));
+    seekRequest.headers.set(HttpHeaders.rangeHeader, 'bytes=500000-524287');
+    final seekResponse = await seekRequest.close();
+    expect(seekResponse.statusCode, HttpStatus.partialContent);
+    await seekResponse.drain<void>();
+    await Future<void>.delayed(const Duration(milliseconds: 2200));
+    expect(await engine.loadEntries(decoyMode: false, pin: '7319'), hasLength(1));
+
+    final fullRequest = await client.getUrl(Uri.parse(url));
+    final fullResponse = await fullRequest.close();
+    expect(fullResponse.statusCode, HttpStatus.ok);
+    await fullResponse.drain<void>();
+    await Future<void>.delayed(const Duration(milliseconds: 2200));
+    expect(await engine.loadEntries(decoyMode: false, pin: '7319'), isEmpty);
+  });
+
+
+
   test(
     'AES-256-GCM TDV2 Vault encrypts files & index, detects 1-bit tampering, rejects wrong PIN, streams HTTP Range from RAM, restores, and shreds',
     () async {
@@ -136,32 +180,49 @@ void main() {
   );
 
   test(
-    'AppController supports Main PIN, Decoy Ghost PIN (0000), and Masked Intruder Log (never logs plaintext PIN)',
+    'AppController rejects legacy predictable PIN defaults until explicit vault setup',
     () async {
       final controller = AppController(autoStartServer: false);
       addTearDown(controller.dispose);
 
-      // Wrong PIN logs masked intruder alert and keeps vault locked.
-      final wrong = await controller.unlockVaultWithPin('9999');
-      expect(wrong, isFalse);
+      expect(controller.hasVaultPinSetup, isFalse);
+
+      // Neither historic default PIN may unlock a fresh, unconfigured vault.
+      expect(await controller.unlockVaultWithPin('2026'), isFalse);
+      expect(await controller.unlockVaultWithPin('0000'), isFalse);
       expect(controller.vaultUnlocked, isFalse);
-      expect(controller.intruderLogs.length, 1);
-      expect(controller.intruderLogs.first.maskedAttempt, '••••');
-      expect(controller.intruderLogs.first.noteEn.contains('9999'), isFalse);
-
-      // Decoy PIN opens Ghost Vault mode cleanly.
-      final decoy = await controller.unlockVaultWithPin('0000');
-      expect(decoy, isTrue);
-      expect(controller.vaultUnlocked, isTrue);
-      expect(controller.vaultDecoyActive, isTrue);
-
-      await controller.lockVault();
-      expect(controller.vaultUnlocked, isFalse);
-
-      // Main PIN opens Real Vault.
-      final real = await controller.unlockVaultWithPin('2026');
-      expect(real, isTrue);
-      expect(controller.vaultDecoyActive, isFalse);
+      expect(controller.intruderLogs, isEmpty);
     },
   );
+
+  test('vault restore never overwrites an existing file or trusts stored path separators', () async {
+    final tempDir = await Directory.systemTemp.createTemp('td_vault_restore_collision');
+    addTearDown(() async {
+      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+    });
+    final vaultDir = '${tempDir.path}/vault';
+    final outputDir = Directory('${tempDir.path}/out')..createSync();
+    final engine = VaultEngine();
+    addTearDown(engine.dispose);
+    await engine.initialize(rootDir: vaultDir, pin: '7319');
+    final entry = await engine.importBytes(
+      plainBytes: Uint8List.fromList('vault payload'.codeUnits),
+      fileName: 'nested/../report.txt',
+      pin: '7319',
+      decoyMode: false,
+    );
+    final existing = File('${outputDir.path}/report.txt')
+      ..writeAsStringSync('keep original');
+    final restored = await engine.restoreEntryToFolder(
+      entry: entry,
+      pin: '7319',
+      destinationDir: outputDir.path,
+    );
+    expect(restored, isNotNull);
+    expect(restored, isNot(existing.path));
+    expect(await existing.readAsString(), 'keep original');
+    expect(await File(restored!).readAsString(), 'vault payload');
+    expect(File(restored).parent.path, outputDir.path);
+  });
+
 }
