@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/models.dart';
-import '../core/qr_payload.dart';
 import '../core/themes.dart';
 import '../engine/turbo_engine.dart';
 import '../platform/native_bridge.dart';
