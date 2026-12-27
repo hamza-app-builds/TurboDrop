@@ -11,6 +11,7 @@ import '../core/themes.dart';
 import '../engine/ai_engine.dart';
 import '../engine/download_service.dart';
 import '../engine/turbo_engine.dart';
+import '../engine/transfer_policy.dart';
 import '../engine/vault_engine.dart';
 import '../platform/native_bridge.dart';
 
@@ -114,6 +115,8 @@ class AppController extends ChangeNotifier {
   TurboThemeId _themeId = TurboThemeId.turboNeon;
   late TurboDropEdition _edition;
   SpeedProfile _speedProfile = SpeedProfile.hyperTurbo;
+  TransferPriority _transferPriority = TransferPriority.balanced;
+  TransferLaneSelection _laneSelection = TransferLaneSelection.automatic;
   CompatMode _compatMode = CompatMode.turboDropNative;
 
   bool _preserveExifDates = true;
@@ -233,6 +236,17 @@ class AppController extends ChangeNotifier {
   TurboThemeSpec get themeSpec => TurboThemes.byId(_themeId);
   TurboDropEdition get edition => _edition;
   SpeedProfile get speedProfile => _speedProfile;
+  TransferPriority get transferPriority => _transferPriority;
+  TransferLaneSelection get laneSelection => _laneSelection;
+  TransferPolicyDecision get transferPolicy => TransferPolicy.decide(
+    priority: _transferPriority,
+    selection: _laneSelection,
+    network: TransferNetworkSnapshot(
+      peerMaxStreams: selectedPeer?.maxParallelStreams ?? 20,
+      estimatedMbps: selectedPeer?.estimatedMbps ?? 866,
+    ),
+    profileMaxStreams: _speedProfile.maxStreams,
+  );
   CompatMode get compatMode => _compatMode;
   NativeCapabilities get capabilities => _capabilities;
   DeviceStorageOverview get storageOverview => _storageOverview;
@@ -972,6 +986,7 @@ class AppController extends ChangeNotifier {
         fileName: f.name,
         senderName: _deviceName,
         speedProfile: _speedProfile,
+        maxParallelStreams: transferPolicy.applicationLanes,
         vaultToVault: vaultToVault,
         onProgress: (prog) => _applyLiveProgress(prog, localFilePath: f.path),
       );
@@ -1286,6 +1301,7 @@ class AppController extends ChangeNotifier {
       peer: senderPeer,
       destinationFolder: _destinationFolder,
       speedProfile: _speedProfile,
+      maxParallelStreams: transferPolicy.applicationLanes,
       vaultToVault: vaultToVault || _receiveDirectToVault,
       onManifestLoaded: (manifest) {
         if (_activeSession == null) return;
@@ -1568,6 +1584,16 @@ class AppController extends ChangeNotifier {
       NativePlatformBridge.prioritizeWifi5Ghz();
     }
     notifyListeners();
+  }
+
+  void setTransferPriority(TransferPriority priority) {
+    _transferPriority = priority;
+    _safeNotify();
+  }
+
+  void setLaneSelection(TransferLaneSelection selection) {
+    _laneSelection = selection;
+    _safeNotify();
   }
 
   void setCompatMode(CompatMode mode) {
