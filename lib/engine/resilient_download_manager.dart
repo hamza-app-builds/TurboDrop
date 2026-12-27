@@ -192,6 +192,21 @@ class ArchiveIntegrityValidator {
 /// 5. Exponential-backoff auto-reconnect on dropped Wi-Fi / 4G / TCP reset.
 /// 6. Full-file CRC32 + ZIP/APK EOCD structural verification before atomic rename.
 class ResilientDownloadManager {
+  Future<File> _availableDestination(File requested) async {
+    if (!await requested.exists()) return requested;
+    final name = requested.uri.pathSegments.last;
+    final dot = name.lastIndexOf('.');
+    final stem = dot > 0 ? name.substring(0, dot) : name;
+    final extension = dot > 0 ? name.substring(dot) : '';
+    var suffix = 1;
+    File candidate;
+    do {
+      candidate = File(
+        '${requested.parent.path}${Platform.pathSeparator}$stem (${suffix++})$extension',
+      );
+    } while (await candidate.exists());
+    return candidate;
+  }
   ResilientDownloadManager({
     this.chunkSizeBytes = 1024 * 1024, // 1 MB chunks for fast 4G recovery
     this.maxRetriesPerChunk = 6,
@@ -231,7 +246,8 @@ class ResilientDownloadManager {
       await dir.create(recursive: true);
     }
 
-    final finalFile = File('${dir.path}${Platform.pathSeparator}$resolvedName');
+    final requestedFile = File('${dir.path}${Platform.pathSeparator}$resolvedName');
+    final finalFile = await _availableDestination(requestedFile);
     final partFile = File('${finalFile.path}.tdpart');
     final metaFile = File('${finalFile.path}.tdmeta.json');
 
@@ -678,10 +694,7 @@ class ResilientDownloadManager {
       );
     }
 
-    // Atomic commit: replace destination only after 100% verification passes!
-    if (await finalFile.exists()) {
-      await finalFile.delete();
-    }
+    // Atomic commit to a collision-free path; never silently delete user data.
     await partFile.rename(finalFile.path);
     if (await metaFile.exists()) await metaFile.delete();
     if (await chunkDir.exists()) await chunkDir.delete(recursive: true);
@@ -753,7 +766,6 @@ class ResilientDownloadManager {
         if (!ok) {
           throw const HttpException('Archive structural check failed');
         }
-        if (await finalFile.exists()) await finalFile.delete();
         await partFile.rename(finalFile.path);
         return emit(
           state: DownloadState.completed,
