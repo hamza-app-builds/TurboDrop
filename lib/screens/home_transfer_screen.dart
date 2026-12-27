@@ -509,7 +509,7 @@ class HomeTransferScreen extends StatelessWidget {
             _SpeedChip(
               selected: controller.speedProfile == SpeedProfile.hyperTurbo,
               title: s.speedHyperTitle,
-              subtitle: '16x • 5GHz',
+              subtitle: '24x',
               theme: theme,
               highlight: true,
               onTap: () => controller.setSpeedProfile(SpeedProfile.hyperTurbo),
@@ -518,7 +518,7 @@ class HomeTransferScreen extends StatelessWidget {
             _SpeedChip(
               selected: controller.speedProfile == SpeedProfile.turboStandard,
               title: s.speedTurboTitle,
-              subtitle: '8x',
+              subtitle: '16x',
               theme: theme,
               onTap: () =>
                   controller.setSpeedProfile(SpeedProfile.turboStandard),
