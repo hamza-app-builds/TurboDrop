@@ -4,6 +4,28 @@
 
 Provide one bidirectional sharing experience across iPhone, iPad, Android, Windows, macOS, Linux, and browser clients. Do not claim AirDrop interoperability or imitate Apple's private on-the-wire protocol.
 
+## Current transfer-engine work on this branch
+
+The current hardening branch raises the actual transfer budgets to:
+- Hyper-Turbo: up to 24 simultaneous HTTP chunk/range requests.
+- Turbo Standard: up to 16 simultaneous requests.
+- Eco: 2 simultaneous requests.
+- The sender negotiates against the peer's advertised maximum and never exceeds 32 lanes.
+
+These are concurrent requests, not a claim that the Wi-Fi radio creates 24 physical channels. More lanes are used only when both peers advertise support; real throughput still depends on Wi-Fi hardware, router, thermal state, storage speed, and the peer.
+
+Reliability behavior being implemented:
+- Outgoing uploads use stable transfer IDs and ask the receiver for durable chunk CRCs before sending. Matching chunks are skipped on retry.
+- Incoming upload chunks are staged separately, retained for up to 24 hours, and committed only after total size, full-file CRC32, and ZIP/APK structural checks pass.
+- Completion receipts make commit retries idempotent if the network drops after the receiver saved the file but before the sender received the success response.
+- Pull downloads use parallel HTTP Range requests, per-chunk files, ETag checks, CRC32 verification, and a persistent manifest. A fresh manager instance can resume verified chunks without starting over.
+- The iPhone Safari Web Drop upload path now sends up to 24 chunks concurrently, retries failed chunks, reuses its session upload ID, and checks the complete file checksum before commit.
+
+Important limitations:
+- CRC32 detects accidental corruption; it is not a cryptographic authenticity proof. A future authenticated encrypted transport and cryptographic file digest are still required for hostile-network threat models.
+- The no-install iPhone Safari download link remains a browser-managed single-stream download. Durable multi-lane downloads to iPhone storage require the native iOS app path and its Files integration.
+- No 24-lane throughput claim is considered device-certified until physical iPhone/Android/router tests measure it.
+
 ## iOS constraints and supported integration
 
 - Use Apple's Network framework for browsing, listening, and connections. Advertise a narrow Bonjour service such as `_turbodrop._tcp`; include `NSLocalNetworkUsageDescription` and the exact `NSBonjourServices` entries.
