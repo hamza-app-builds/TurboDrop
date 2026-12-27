@@ -174,7 +174,8 @@ Not yet complete:
 - Web Drop/Safari upload still has its separate browser-side concurrency path;
   it is not yet governed by this preference control.
 - Added a File Center tab and integrated the MIT-licensed Document Viewer Plus
-  reader for PDF, DOC/DOCX, PPT/PPTX, XLS/XLSX, CSV, TXT and Markdown. It can
+  reader for PDF, DOC/DOCX, PPT/PPTX, XLS/XLSX, CSV, TXT and Markdown. Added
+  a separate local image viewer for JPG/JPEG/PNG/WebP/GIF/BMP with zoom. It can
   open locally picked documents and transferred documents. It is not a promise
   to render every proprietary/damaged file perfectly; unsupported formats need
   the external-app fallback. Arabic OCR is not yet wired into this reader.
@@ -214,3 +215,17 @@ been completed.
 - Added a pure Dart face-embedding clustering core and regression tests.
   It does not yet perform image decoding, face detection, or embedding
   inference.
+
+
+### File Center media preview additions (2026-12-27)
+
+- The File Center picker now routes supported raster image files to a dedicated
+  zoomable local image viewer, and document formats to the document reader.
+- Transferred supported images expose the same in-app preview action.
+- Image formats are limited to JPG/JPEG/PNG/WebP/GIF/BMP. HEIC, RAW camera
+  formats, archives, executables, and unsupported/proprietary formats use an
+  external-app fallback instead of being falsely claimed as universally
+  readable.
+- File Center previews enforce a 100 MiB input limit; image decode dimensions
+  are bounded to reduce memory spikes. Existing native audio/video playback
+  remains available from transferred-file actions where the platform supports it.
