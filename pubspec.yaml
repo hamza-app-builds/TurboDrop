@@ -1,7 +1,7 @@
 name: turbodrop
 description: "TurboDrop (تربو دروب) - Ad-free cross-platform Hyper-Turbo file sharing & phone clone app with On-Device AI (Lite & Ultra All-in-One editions)."
 publish_to: 'none'
-version: 2.4.0+8
+version: 3.0.0+9
 
 environment:
   sdk: ^3.14.0
@@ -11,6 +11,7 @@ dependencies:
     sdk: flutter
   material_ui: ^1.1.0
   cupertino_icons: ^1.0.8
+  cryptography: ^2.7.0
 
 dev_dependencies:
   flutter_test:

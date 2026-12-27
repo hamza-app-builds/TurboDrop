@@ -59,8 +59,11 @@ android {
     buildTypes {
         release {
             val ksPath = System.getenv("TURBODROP_KEYSTORE_PATH")
+            val isCi = System.getenv("CI") == "true"
             signingConfig = if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
                 signingConfigs.getByName("release")
+            } else if (isCi) {
+                throw GradleException("Missing TURBODROP_KEYSTORE_PATH in CI release build — refusing to sign release APK with debug key!")
             } else {
                 signingConfigs.getByName("debug")
             }

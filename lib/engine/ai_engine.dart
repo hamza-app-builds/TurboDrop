@@ -1,4 +1,5 @@
 import '../core/models.dart';
+import '../platform/native_bridge.dart';
 
 class AiTunerRecommendation {
   const AiTunerRecommendation({
@@ -60,31 +61,42 @@ class ApkShieldReport {
   final List<String> flaggedPermissions;
 }
 
-/// 100% On-Device Offline AI Engine (Core <2MB heuristics + Modular/Ultra packs).
+class DuplicateFileGroup {
+  const DuplicateFileGroup({
+    required this.sha256,
+    required this.sizeBytes,
+    required this.files,
+  });
+
+  final String sha256;
+  final int sizeBytes;
+  final List<DeviceFileEntry> files;
+
+  int get reclaimableBytes =>
+      files.length > 1 ? sizeBytes * (files.length - 1) : 0;
+}
+
+/// 100% On-Device Offline Smart Engine (Real Link Tuner, APK Static Permission Audit & Command Router).
 class TurboAiEngine {
-  /// AI Turbo Auto-Tuner & Link Medic.
+  /// Real Link Medic & Parallel-Lane Tuner matching TurboEngine's actual concurrency.
   static AiTunerRecommendation tuneForLink({
     required SpeedProfile profile,
     required PeerDevice? peer,
     required bool isManySmallFiles,
   }) {
     final is5Ghz = peer?.supports5Ghz ?? true;
-    final baseMbps = peer?.estimatedMbps ?? 1200;
-    final streams = switch (profile) {
-      SpeedProfile.hyperTurbo => is5Ghz ? 16 : 8,
-      SpeedProfile.turboStandard => 8,
-      SpeedProfile.ecoBackground => 2,
-    };
-    final chunkKb = isManySmallFiles ? 512 : profile.chunkSizeKb;
-    final rawMBps = (baseMbps / 8.0) * 0.84 * profile.peakSpeedMultiplier;
-    final predicted = rawMBps.clamp(8.5, 225.0);
+    final baseMbps = peer?.estimatedMbps ?? 866;
+    final streams = profile.maxStreams;
+    final chunkKb = isManySmallFiles ? 256 : profile.chunkSizeKb;
+    final rawMBps = (baseMbps / 8.0) * 0.72 * profile.peakSpeedMultiplier;
+    final predicted = rawMBps.clamp(6.0, 120.0);
 
     final diagAr = is5Ghz
-        ? 'Link Medic: قناة 5GHz/Wi-Fi 6 ممتازة — تم تفعيل $streams قناة متوازية وحزم ${chunkKb}KB لأقصى سرعة فيزيائية.'
-        : 'Link Medic: تم رصد تردد 2.4GHz مزدحم — يُنصح بتفعيل Wi-Fi Direct 5GHz لمضاعفة السرعة 4x.';
+        ? 'Link Medic: تم ضبط $streams مسارات متوازية حقيقية وحجم شريحة ${chunkKb}KB للربط المباشر 5GHz بدون إنترنت.'
+        : 'Link Medic: قناة 2.4GHz — تم ضبط $streams مسار متوازي (${chunkKb}KB)؛ يُنصح بهوتسبوت 5GHz لأعلى سرعة.';
     final diagEn = is5Ghz
-        ? 'Link Medic: Clean 5GHz/Wi-Fi 6 channel — tuned $streams parallel streams (${chunkKb}KB chunks) for peak throughput.'
-        : 'Link Medic: Congested 2.4GHz band detected — switch to 5GHz Wi-Fi Direct for 4x speed boost.';
+        ? 'Link Medic: Tuned $streams real parallel lanes (${chunkKb}KB chunks) for offline 5GHz transfer.'
+        : 'Link Medic: 2.4GHz channel — tuned $streams parallel lane(s) (${chunkKb}KB); use 5GHz Hotspot for peak speed.';
 
     return AiTunerRecommendation(
       optimalStreams: streams,
@@ -97,7 +109,7 @@ class TurboAiEngine {
     );
   }
 
-  /// AI APK & Threat Shield: analyzes permission risk combinations locally.
+  /// Static APK Permission Audit: analyzes real Android manifest permissions locally.
   static ApkShieldReport inspectApk({
     required String appName,
     required String packageName,
@@ -126,12 +138,12 @@ class TurboAiEngine {
     score = score.clamp(15, 99);
 
     final verdictAr = score >= 85
-        ? 'آمن تماماً — صلاحيات طبيعية ومتوافقة مع وظيفة التطبيق.'
+        ? 'فحص الصلاحيات: طبيعي — صلاحيات متوافقة مع وظيفة التطبيق.'
         : score >= 60
-        ? 'متوسط — يطلب صلاحيات إضافية (${flagged.join("، ")}) يُنصح بمراجعتها.'
-        : 'تحذير أمني! التطبيق يطلب صلاحيات حساسة غير مبررة (${flagged.join("، ")}).';
+        ? 'تنبيه صلاحيات — يطلب (${flagged.join("، ")}) يُنصح بمراجعتها.'
+        : 'تحذير أمني! يطلب صلاحيات حساسة (${flagged.join("، ")}) غير معتادة لهذا النوع.';
     final verdictEn = score >= 85
-        ? 'Verified Safe — permissions match expected app behavior.'
+        ? 'Permission Audit: Normal — permissions match expected app behavior.'
         : score >= 60
         ? 'Caution — requests elevated permissions (${flagged.join(", ")}).'
         : 'Security Alert! Unusual sensitive permissions (${flagged.join(", ")}) for this app type.';
@@ -146,7 +158,7 @@ class TurboAiEngine {
     );
   }
 
-  /// Natural Arabic & English Offline Smart Command Bar parser.
+  /// Natural Arabic & English Offline Smart Command Router (routes to REAL app actions!).
   static AiCommandAction parseSmartCommand(String rawInput) {
     final text = rawInput.trim().toLowerCase();
     final toVault =
@@ -154,6 +166,11 @@ class TurboAiEngine {
         text.contains('سري') ||
         text.contains('vault') ||
         text.contains('private');
+    final isIphone =
+        text.contains('ايفون') ||
+        text.contains('آيفون') ||
+        text.contains('iphone') ||
+        text.contains('ios');
     final isLaptop =
         text.contains('لابتوب') ||
         text.contains('كمبيوتر') ||
@@ -171,39 +188,51 @@ class TurboAiEngine {
         text.contains('duplicate') ||
         text.contains('clean');
 
+    if (isIphone) {
+      return const AiCommandAction(
+        intentId: 'iphone_bridge',
+        summaryAr:
+            'تم فهم الأمر: فتح جسر الآيفون (iPhone ↔ Android Bridge) بالباركود الثنائي لنقل الصور والفيديوهات بدون تثبيت تطبيق على الآيفون.',
+        summaryEn:
+            'Command understood: opening Android ↔ iPhone Dual-QR Bridge for zero-install Safari transfer.',
+        actionLabelAr: 'فتح جسر الآيفون الآن 🍎',
+        actionLabelEn: 'Open iPhone Bridge 🍎',
+        enableHyperTurbo: true,
+      );
+    }
     if (toVault) {
       return const AiCommandAction(
         intentId: 'vault_route',
         summaryAr:
-            'تم فهم الأمر: تجهيز نقل الملفات الحساسة مباشرة إلى «الخزنة السرية» مع تفعيل طمس البيانات (Smart Redact) تلقائياً.',
+            'تم فهم الأمر: فتح منتقي الملفات لإرسالها أو استيرادها مشفّرة (AES-256-GCM) داخل خزنة TurboVault الآمنة.',
         summaryEn:
-            'Command understood: routing sensitive files straight to Stealth Vault with AI Smart Redact enabled.',
-        actionLabelAr: 'تفعيل النقل للخزنة الآن 🔒',
-        actionLabelEn: 'Route to Vault Now 🔒',
+            'Command understood: opening file picker to import or send directly into AES-256-GCM TurboVault.',
+        actionLabelAr: 'اختيار ملفات للخزنة الآن 🔒',
+        actionLabelEn: 'Pick Files for Vault 🔒',
         routeToVault: true,
         enableHyperTurbo: true,
       );
     }
     if (isClean) {
       return const AiCommandAction(
-        intentId: 'clone_doctor',
+        intentId: 'duplicate_scan',
         summaryAr:
-            'تم فهم الأمر: تشغيل «طبيب الاستنساخ الذكي» لفحص وتخطي الصور المهزوزة والملفات المكررة وتوفير 4.8 GB قبل النقل.',
+            'تم فهم الأمر: تشغيل فاحص التكرار الحقيقي (SHA-256) على صورك وفيديوهاتك ومستنداتك للعثور على النسخ المتطابقة 100%.',
         summaryEn:
-            'Command understood: launching AI Clone Doctor to filter blurry shots & duplicates, saving ~4.8 GB.',
-        actionLabelAr: 'تشغيل التنظيف الذكي 🩺',
-        actionLabelEn: 'Run AI Cleanup 🩺',
+            'Command understood: running real SHA-256 duplicate file scan on your device media.',
+        actionLabelAr: 'بدء فحص التكرار الحقيقي (SHA-256) 🔍',
+        actionLabelEn: 'Run Real SHA-256 Duplicate Scan 🔍',
       );
     }
     if (isVideo) {
       return AiCommandAction(
         intentId: 'send_videos',
         summaryAr:
-            'تم فهم الأمر: تجميع الفيديوهات الكبيرة بوضع «تربو التربو» (16 قناة) مع تفعيل المشاهدة أثناء النقل (Stream-While-Transfer).',
+            'تم فهم الأمر: فتح تبويب الفيديوهات بوضع «تربو التربو» (8 مسارات متوازية حقيقية) لاختيار وإرسال فيديوهاتك فوراً.',
         summaryEn:
-            'Command understood: staging large videos in Hyper-Turbo (16 streams) with Stream-While-Transfer ready.',
-        actionLabelAr: 'بدء إرسال الفيديوهات 🔥',
-        actionLabelEn: 'Launch Video Hyper-Turbo 🔥',
+            'Command understood: opening Videos picker in Hyper-Turbo (8 real parallel lanes) to send right away.',
+        actionLabelAr: 'اختيار وإرسال الفيديوهات 🔥',
+        actionLabelEn: 'Pick & Send Videos 🔥',
         targetPeerHint: isLaptop ? 'PC' : null,
         enableHyperTurbo: true,
       );
@@ -212,11 +241,11 @@ class TurboAiEngine {
       return AiCommandAction(
         intentId: 'send_photos',
         summaryAr:
-            'تم فهم الأمر: تجهيز صور اليوم مع تخطي لقطات الشاشة وحفظ تواريخ EXIF الأصلية وإرسالها عبر Micro-Bundling في ~1.2 ثانية.',
+            'تم فهم الأمر: فتح معرض الصور بوضع «تربو التربو» لاختيار صورك الحقيقية وإرسالها عبر الرادار أو المتصفح بدون إنترنت.',
         summaryEn:
-            'Command understood: bundling today’s photos (excluding screenshots, preserving EXIF dates) via Micro-Bundling (~1.2s).',
-        actionLabelAr: 'إرسال الصور الآن ⚡',
-        actionLabelEn: 'Send Photos Now ⚡',
+            'Command understood: opening Photos picker in Hyper-Turbo to send real photos over offline LAN.',
+        actionLabelAr: 'اختيار وإرسال الصور ⚡',
+        actionLabelEn: 'Pick & Send Photos ⚡',
         targetPeerHint: isLaptop ? 'PC' : null,
         enableHyperTurbo: true,
       );
@@ -224,11 +253,11 @@ class TurboAiEngine {
     return const AiCommandAction(
       intentId: 'turbo_boost',
       summaryAr:
-          'تم تحليل الأمر: تفعيل «تربو التربو» + Link Medic على تردد 5GHz لتحضير أسرع نقل فوري للأجهزة القريبة.',
+          'تم تفعيل وضع «تربو التربو» (8 مسارات متوازية حقيقية) — اضغط لاختيار ملفاتك الحقيقية وبدء النقل.',
       summaryEn:
-          'Analyzed: activating Hyper-Turbo + 5GHz Link Medic for maximum speed to nearby peers.',
-      actionLabelAr: 'تشغيل تربو التربو 🔥',
-      actionLabelEn: 'Engage Hyper-Turbo 🔥',
+          'Hyper-Turbo (8 real parallel lanes) activated — tap to select real files and start sending.',
+      actionLabelAr: 'اختيار ملفات للإرسال 🔥',
+      actionLabelEn: 'Pick Files to Send 🔥',
       enableHyperTurbo: true,
     );
   }

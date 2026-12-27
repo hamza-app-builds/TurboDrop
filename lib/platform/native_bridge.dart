@@ -531,6 +531,40 @@ class NativePlatformBridge {
     return false;
   }
 
+  static Future<String?> computeFileSha256(String filePath) async {
+    if (!kIsWeb && filePath.isNotEmpty) {
+      try {
+        return await _channel.invokeMethod<String>('computeFileSha256', {
+          'filePath': filePath,
+        });
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  static Future<({bool ok, String path, int count, int sizeBytes, String? error})>
+  exportContactsToVcf() async {
+    if (!kIsWeb) {
+      try {
+        final map = await _channel.invokeMapMethod<String, dynamic>(
+          'exportContactsToVcf',
+        );
+        if (map != null) {
+          return (
+            ok: map['ok'] == true,
+            path: (map['path'] ?? '').toString(),
+            count: (map['count'] as num?)?.toInt() ?? 0,
+            sizeBytes: (map['sizeBytes'] as num?)?.toInt() ?? 0,
+            error: map['error']?.toString(),
+          );
+        }
+      } catch (e) {
+        return (ok: false, path: '', count: 0, sizeBytes: 0, error: e.toString());
+      }
+    }
+    return (ok: false, path: '', count: 0, sizeBytes: 0, error: 'Unsupported');
+  }
+
   static Future<bool> requestTransferPermissions() async {
     if (!kIsWeb) {
       try {

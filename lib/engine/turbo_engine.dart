@@ -13,6 +13,7 @@ class WebDropStatus {
     required this.localIp,
     required this.port,
     required this.receivedFilesCount,
+    this.sessionToken = '',
   });
 
   final bool isRunning;
@@ -20,6 +21,11 @@ class WebDropStatus {
   final String localIp;
   final int port;
   final int receivedFilesCount;
+  final String sessionToken;
+
+  String get iphoneBridgeUrl => sessionToken.isEmpty
+      ? 'http://$localIp:$port/ios'
+      : 'http://$localIp:$port/ios?token=$sessionToken';
 }
 
 class IncomingWebFile {
@@ -51,6 +57,7 @@ class RealTransferProgress {
     required this.activeStreams,
     required this.isOutgoing,
     required this.completed,
+    this.paused = false,
     this.failed = false,
     this.errorMessage,
   });
@@ -64,6 +71,7 @@ class RealTransferProgress {
   final int activeStreams;
   final bool isOutgoing;
   final bool completed;
+  final bool paused;
   final bool failed;
   final String? errorMessage;
 
@@ -113,7 +121,7 @@ class IncomingTransferSession {
   final List<SessionManifestFile> files;
 }
 
-/// Real cross-platform Hyper-Turbo P2P & Web Drop engine facade.
+/// Real cross-platform Hyper-Turbo P2P, Android ↔ iPhone & Web Drop engine facade.
 class TurboEngine {
   TurboEngine() : _delegate = impl.createTurboEnginePlatform();
 
@@ -125,6 +133,14 @@ class TurboEngine {
       _delegate.onIncomingProgress;
   Stream<IncomingTransferSession> get onIncomingSession =>
       _delegate.onIncomingSession;
+
+  String get sessionToken => _delegate.sessionToken;
+
+  void setTransferPaused(String transferId, bool paused) =>
+      _delegate.setTransferPaused(transferId, paused);
+
+  bool isTransferPaused(String transferId) =>
+      _delegate.isTransferPaused(transferId);
 
   Future<WebDropStatus> startLocalServer({
     required String deviceName,
@@ -156,8 +172,11 @@ class TurboEngine {
   Future<List<PeerDevice>> scanLanPeers({required String deviceName}) =>
       _delegate.scanLanPeers(deviceName: deviceName);
 
-  Future<PeerDevice?> probePeerByIp(String ip, {int port = 53318}) =>
-      _delegate.probePeerByIp(ip, port: port);
+  Future<PeerDevice?> probePeerByIp(
+    String ip, {
+    int port = 53318,
+    String sessionToken = '',
+  }) => _delegate.probePeerByIp(ip, port: port, sessionToken: sessionToken);
 
   Future<bool> notifySessionStart({
     required PeerDevice peer,

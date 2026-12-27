@@ -7,6 +7,7 @@ import '../widgets/file_actions_sheet.dart';
 import '../widgets/qr_matrix.dart';
 import '../widgets/radar_speedometer.dart';
 import 'file_browser_screen.dart';
+import 'iphone_bridge_screen.dart';
 import 'transfer_radar_screen.dart';
 
 class HomeTransferScreen extends StatelessWidget {
@@ -208,6 +209,72 @@ class HomeTransferScreen extends StatelessWidget {
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 10),
+
+        // 1B. DEDICATED ANDROID <-> IPHONE DIRECT BRIDGE BUTTON (Zero App Store Install!)
+        Material(
+          color: theme.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: BorderSide(color: theme.accent.withValues(alpha: 0.55)),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () {
+              Navigator.of(context).push<Object?>(
+                MaterialPageRoute<Object?>(
+                  builder: (_) => IphoneBridgeScreen(controller: controller),
+                ),
+              );
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    radius: 19,
+                    backgroundColor: theme.accent.withValues(alpha: 0.16),
+                    child: Icon(
+                      Icons.phone_iphone_rounded,
+                      color: theme.accent,
+                      size: 21,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s.t(
+                            '🍎 إرسال واستقبال مع أجهزة الآيفون (iPhone ↔ Android)',
+                            '🍎 Send & Receive with iPhone (iPhone ↔ Android)',
+                          ),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w900,
+                            fontSize: 13,
+                            color: theme.textPrimary,
+                          ),
+                        ),
+                        Text(
+                          s.t(
+                            'بدون إنترنت وبدون تثبيت برنامج على الآيفون (عبر كاميرا الآيفون و Safari)',
+                            'Zero internet & zero App Store install via iPhone Camera + Safari',
+                          ),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: theme.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.chevron_right_rounded, color: theme.accent),
+                ],
+              ),
+            ),
+          ),
         ),
         const SizedBox(height: 14),
 

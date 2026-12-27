@@ -24,6 +24,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
+import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.WindowManager
@@ -42,8 +43,10 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterFragmentActivity() {
@@ -519,6 +522,98 @@ class MainActivity : FlutterFragmentActivity() {
                                 result.success(true)
                             } catch (_: Throwable) {
                                 result.success(false)
+                            }
+                        }
+                    }
+
+                    "computeFileSha256" -> {
+                        val filePath = call.argument<String>("filePath") ?: ""
+                        ioExecutor.execute {
+                            try {
+                                val f = File(filePath)
+                                if (!f.exists() || f.isDirectory) {
+                                    runOnUiThread { result.success(null) }
+                                    return@execute
+                                }
+                                val md = MessageDigest.getInstance("SHA-256")
+                                val buf = ByteArray(128 * 1024)
+                                FileInputStream(f).use { fis ->
+                                    var n = fis.read(buf)
+                                    while (n > 0) {
+                                        md.update(buf, 0, n)
+                                        n = fis.read(buf)
+                                    }
+                                }
+                                val hex = md.digest().joinToString("") { "%02x".format(it) }
+                                runOnUiThread { result.success(hex) }
+                            } catch (_: Throwable) {
+                                runOnUiThread { result.success(null) }
+                            }
+                        }
+                    }
+
+                    "exportContactsToVcf" -> {
+                        if (ContextCompat.checkSelfPermission(
+                                this,
+                                Manifest.permission.READ_CONTACTS
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.READ_CONTACTS),
+                                REQ_TRANSFER_PERMS
+                            )
+                            result.success(mapOf("ok" to false, "error" to "permission_requested"))
+                            return@setMethodCallHandler
+                        }
+                        ioExecutor.execute {
+                            try {
+                                val sb = StringBuilder()
+                                var count = 0
+                                val seen = HashSet<String>()
+                                val projection = arrayOf(
+                                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                                )
+                                contentResolver.query(
+                                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                                    projection,
+                                    null,
+                                    null,
+                                    "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
+                                )?.use { cursor ->
+                                    val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                                    val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                                    while (cursor.moveToNext()) {
+                                        val name = (if (nameIdx >= 0) cursor.getString(nameIdx) else "")?.trim() ?: ""
+                                        val num = (if (numIdx >= 0) cursor.getString(numIdx) else "")?.trim() ?: ""
+                                        if (num.isEmpty()) continue
+                                        val dedupKey = "${name.lowercase()}|${num.replace(Regex("[\\s\\-()]"), "")}"
+                                        if (!seen.add(dedupKey)) continue
+                                        sb.append("BEGIN:VCARD\r\n")
+                                        sb.append("VERSION:3.0\r\n")
+                                        sb.append("FN:${if (name.isEmpty()) num else name}\r\n")
+                                        sb.append("TEL;TYPE=CELL:$num\r\n")
+                                        sb.append("END:VCARD\r\n")
+                                        count++
+                                    }
+                                }
+                                val outFile = File(cacheDir, "TurboDrop_Contacts.vcf")
+                                outFile.writeText(sb.toString(), Charsets.UTF_8)
+                                runOnUiThread {
+                                    result.success(
+                                        mapOf(
+                                            "ok" to true,
+                                            "path" to outFile.absolutePath,
+                                            "count" to count,
+                                            "sizeBytes" to outFile.length()
+                                        )
+                                    )
+                                }
+                            } catch (t: Throwable) {
+                                runOnUiThread {
+                                    result.success(mapOf("ok" to false, "error" to (t.message ?: "Export failed")))
+                                }
                             }
                         }
                     }

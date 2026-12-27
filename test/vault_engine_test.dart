@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:turbodrop/engine/vault_engine.dart';
 import 'package:turbodrop/state/app_controller.dart';
@@ -9,13 +11,13 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
-    'TurboVaultCipher encrypts, streams via localhost HTTP Range from RAM, restores, and shreds cleanly',
+    'AES-256-GCM TDV2 Vault encrypts files & index, detects 1-bit tampering, rejects wrong PIN, streams HTTP Range from RAM, restores, and shreds',
     () async {
       final prevOverrides = HttpOverrides.current;
       HttpOverrides.global = null;
       addTearDown(() => HttpOverrides.global = prevOverrides);
 
-      final tempDir = await Directory.systemTemp.createTemp('td_vault_test');
+      final tempDir = await Directory.systemTemp.createTemp('td_vault_v3');
       addTearDown(() async {
         if (await tempDir.exists()) await tempDir.delete(recursive: true);
       });
@@ -26,33 +28,71 @@ void main() {
       final engine = VaultEngine();
       addTearDown(engine.dispose);
       await engine.initialize(rootDir: vaultDir, pin: '2026');
+      await engine.savePinHashes(mainPin: '2026', decoyPin: '0000');
 
       // Verify `.nomedia` exists so Android Gallery NEVER scans Vault files.
       expect(await File('$vaultDir/.nomedia').exists(), isTrue);
 
+      // Verify salted PBKDF2 PIN persistence survives a fresh VaultEngine restart!
+      final restartedEngine = VaultEngine();
+      addTearDown(restartedEngine.dispose);
+      await restartedEngine.initialize(rootDir: vaultDir, pin: '2026');
+      expect(await restartedEngine.hasPersistedPinConfig(), isTrue);
+      expect(await restartedEngine.verifyPin('2026'), 'main');
+      expect(await restartedEngine.verifyPin('0000'), 'decoy');
+      expect(await restartedEngine.verifyPin('9999'), isNull);
+
       final sampleMedia = Uint8List.fromList(
-        List<int>.generate(120 * 1024, (i) => (i * 19 + 3) & 0xFF),
+        List<int>.generate(300 * 1024, (i) => (i * 19 + 3) & 0xFF),
       );
       final entry = await engine.importBytes(
         plainBytes: sampleMedia,
-        fileName: 'private_clip.mp4',
+        fileName: 'top_secret_family_video.mp4',
         pin: '2026',
         decoyMode: false,
       );
 
-      // Encrypted file on disk must NOT equal plaintext!
-      final diskBytes = await File('$vaultDir/${entry.id}.tdv').readAsBytes();
-      expect(diskBytes.length, sampleMedia.length);
+      // 1. Encrypted file on disk must use TDV2 AES-256-GCM container (header + MAC tags).
+      final blobFile = File('$vaultDir/${entry.id}.tdv');
+      final diskBytes = await blobFile.readAsBytes();
+      expect(utf8.decode(diskBytes.sublist(0, 4)), 'TDV2');
+      expect(diskBytes.length, greaterThan(sampleMedia.length));
       expect(diskBytes, isNot(equals(sampleMedia)));
 
-      // In-memory decrypt must match original byte-for-byte.
+      // 2. Encrypted vault index on disk must NOT expose plaintext filenames!
+      final indexBytes =
+          await File('$vaultDir/vault_main_index.tdv2').readAsBytes();
+      final indexTextLossy = latin1.decode(indexBytes);
+      expect(indexTextLossy.contains('top_secret_family_video.mp4'), isFalse);
+
+      // 3. Wrong PIN MUST fail AES-GCM authentication!
+      await expectLater(
+        () => TurboVaultCipher.decryptBytes(
+          containerBytes: diskBytes,
+          pin: '1111',
+        ),
+        throwsA(isA<SecretBoxAuthenticationError>()),
+      );
+
+      // 4. Flipping a single bit in ciphertext MUST fail AES-GCM MAC verification!
+      final tampered = Uint8List.fromList(diskBytes);
+      tampered[TurboVaultCipher.headerLength + 10] ^= 0x01;
+      await expectLater(
+        () => TurboVaultCipher.decryptBytes(
+          containerBytes: tampered,
+          pin: '2026',
+        ),
+        throwsA(isA<SecretBoxAuthenticationError>()),
+      );
+
+      // 5. In-memory decrypt with correct PIN matches original byte-for-byte.
       final decrypted = await engine.decryptBytesInMemory(
         entry: entry,
         pin: '2026',
       );
       expect(decrypted, equals(sampleMedia));
 
-      // Localhost RAM streaming server must support HTTP Range seeking cleanly!
+      // 6. Localhost RAM streaming server supports O(1) seekable HTTP Range across 256KB AES-GCM chunks!
       final streamUrl = await engine.buildPrivateStreamUrl(
         entry: entry,
         pin: '2026',
@@ -62,7 +102,8 @@ void main() {
       final client = HttpClient();
       addTearDown(() => client.close(force: true));
       final req = await client.getUrl(Uri.parse(streamUrl!));
-      req.headers.set(HttpHeaders.rangeHeader, 'bytes=1000-4999');
+      // Cross chunk boundary (chunk 0 ends at 262144, chunk 1 starts at 262144)!
+      req.headers.set(HttpHeaders.rangeHeader, 'bytes=260000-270000');
       final res = await req.close();
       expect(res.statusCode, HttpStatus.partialContent);
 
@@ -70,9 +111,12 @@ void main() {
       await for (final c in res) {
         streamed.add(c);
       }
-      expect(streamed.takeBytes(), equals(sampleMedia.sublist(1000, 5000)));
+      expect(
+        streamed.takeBytes(),
+        equals(sampleMedia.sublist(260000, 270001)),
+      );
 
-      // Restore to folder must match original byte-for-byte.
+      // 7. Restore to folder matches original byte-for-byte.
       final restoredPath = await engine.restoreEntryToFolder(
         entry: entry,
         pin: '2026',
@@ -81,24 +125,29 @@ void main() {
       expect(restoredPath, isNotNull);
       expect(await File(restoredPath!).readAsBytes(), equals(sampleMedia));
 
-      // Shredding must remove encrypted blob and index entry.
-      await engine.shredEntry(entry.id);
-      expect(await File('$vaultDir/${entry.id}.tdv').exists(), isFalse);
-      expect(await engine.loadEntries(decoyMode: false), isEmpty);
+      // 8. Shredding overwrites and removes encrypted blob & index entry.
+      await engine.shredEntry(entry.id, pin: '2026', decoyMode: false);
+      expect(await blobFile.exists(), isFalse);
+      expect(
+        await engine.loadEntries(decoyMode: false, pin: '2026'),
+        isEmpty,
+      );
     },
   );
 
   test(
-    'AppController supports Main PIN, Decoy Ghost PIN (0000), and Intruder Log',
+    'AppController supports Main PIN, Decoy Ghost PIN (0000), and Masked Intruder Log (never logs plaintext PIN)',
     () async {
       final controller = AppController(autoStartServer: false);
       addTearDown(controller.dispose);
 
-      // Wrong PIN logs intruder alert and keeps vault locked.
+      // Wrong PIN logs masked intruder alert and keeps vault locked.
       final wrong = await controller.unlockVaultWithPin('9999');
       expect(wrong, isFalse);
       expect(controller.vaultUnlocked, isFalse);
       expect(controller.intruderLogs.length, 1);
+      expect(controller.intruderLogs.first.maskedAttempt, '••••');
+      expect(controller.intruderLogs.first.noteEn.contains('9999'), isFalse);
 
       // Decoy PIN opens Ghost Vault mode cleanly.
       final decoy = await controller.unlockVaultWithPin('0000');

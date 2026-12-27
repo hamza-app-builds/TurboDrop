@@ -8,6 +8,11 @@ abstract class TurboEnginePlatform {
   Stream<RealTransferProgress> get onIncomingProgress;
   Stream<IncomingTransferSession> get onIncomingSession;
 
+  String get sessionToken;
+
+  void setTransferPaused(String transferId, bool paused);
+  bool isTransferPaused(String transferId);
+
   Future<WebDropStatus> startLocalServer({
     required String deviceName,
     required String destinationFolder,
@@ -28,7 +33,11 @@ abstract class TurboEnginePlatform {
 
   Future<List<PeerDevice>> scanLanPeers({required String deviceName});
 
-  Future<PeerDevice?> probePeerByIp(String ip, {int port = 53318});
+  Future<PeerDevice?> probePeerByIp(
+    String ip, {
+    int port = 53318,
+    String sessionToken = '',
+  });
 
   Future<bool> notifySessionStart({
     required PeerDevice peer,
@@ -66,6 +75,7 @@ class _StubEngine implements TurboEnginePlatform {
   final _files = StreamController<IncomingWebFile>.broadcast();
   final _inProgress = StreamController<RealTransferProgress>.broadcast();
   final _sessions = StreamController<IncomingTransferSession>.broadcast();
+  final Set<String> _paused = {};
 
   @override
   Stream<PeerDevice> get onPeerDiscovered => _peers.stream;
@@ -78,6 +88,21 @@ class _StubEngine implements TurboEnginePlatform {
 
   @override
   Stream<IncomingTransferSession> get onIncomingSession => _sessions.stream;
+
+  @override
+  String get sessionToken => '';
+
+  @override
+  void setTransferPaused(String transferId, bool paused) {
+    if (paused) {
+      _paused.add(transferId);
+    } else {
+      _paused.remove(transferId);
+    }
+  }
+
+  @override
+  bool isTransferPaused(String transferId) => _paused.contains(transferId);
 
   @override
   Future<WebDropStatus> startLocalServer({
@@ -115,8 +140,11 @@ class _StubEngine implements TurboEnginePlatform {
       const [];
 
   @override
-  Future<PeerDevice?> probePeerByIp(String ip, {int port = 53318}) async =>
-      null;
+  Future<PeerDevice?> probePeerByIp(
+    String ip, {
+    int port = 53318,
+    String sessionToken = '',
+  }) async => null;
 
   @override
   Future<bool> notifySessionStart({

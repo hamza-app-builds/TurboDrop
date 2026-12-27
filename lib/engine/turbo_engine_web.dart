@@ -10,6 +10,7 @@ class _WebTurboEngine implements TurboEnginePlatform {
   final _files = StreamController<IncomingWebFile>.broadcast();
   final _inProgress = StreamController<RealTransferProgress>.broadcast();
   final _sessions = StreamController<IncomingTransferSession>.broadcast();
+  final Set<String> _paused = {};
 
   @override
   Stream<PeerDevice> get onPeerDiscovered => _peers.stream;
@@ -24,6 +25,21 @@ class _WebTurboEngine implements TurboEnginePlatform {
   Stream<IncomingTransferSession> get onIncomingSession => _sessions.stream;
 
   @override
+  String get sessionToken => 'web-session';
+
+  @override
+  void setTransferPaused(String transferId, bool paused) {
+    if (paused) {
+      _paused.add(transferId);
+    } else {
+      _paused.remove(transferId);
+    }
+  }
+
+  @override
+  bool isTransferPaused(String transferId) => _paused.contains(transferId);
+
+  @override
   Future<WebDropStatus> startLocalServer({
     required String deviceName,
     required String destinationFolder,
@@ -36,6 +52,7 @@ class _WebTurboEngine implements TurboEnginePlatform {
       localIp: '192.168.1.42',
       port: preferredPort,
       receivedFilesCount: 0,
+      sessionToken: sessionToken,
     );
   }
 
@@ -59,8 +76,11 @@ class _WebTurboEngine implements TurboEnginePlatform {
       const [];
 
   @override
-  Future<PeerDevice?> probePeerByIp(String ip, {int port = 53318}) async =>
-      null;
+  Future<PeerDevice?> probePeerByIp(
+    String ip, {
+    int port = 53318,
+    String sessionToken = '',
+  }) async => null;
 
   @override
   Future<bool> notifySessionStart({

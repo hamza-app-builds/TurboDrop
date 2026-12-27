@@ -253,8 +253,8 @@ class _VaultRemoteScreenState extends State<VaultRemoteScreen> {
                         ),
                         Text(
                           s.t(
-                            'تشفير حقيقي • إخفاء تام (.nomedia) • مشغّل فيديو وصوت مدمج • منع سكرين شوت',
-                            'Real Cipher • Hidden (.nomedia) • Built-in Video/Audio Player • Anti-Screenshot',
+                            'تشفير AES-256-GCM + PBKDF2 • فهرس مشفر • إخفاء (.nomedia) • مشغّل خاص • منع سكرين شوت',
+                            'AES-256-GCM + PBKDF2 • Encrypted Index • Hidden (.nomedia) • Private Player • Anti-Screenshot',
                           ),
                           style: TextStyle(
                             fontSize: 10,
@@ -1037,12 +1037,12 @@ class _VaultRemoteScreenState extends State<VaultRemoteScreen> {
             child: Text(s.t('إلغاء', 'Cancel')),
           ),
           FilledButton(
-            onPressed: () {
-              c.updateVaultPins(
+            onPressed: () async {
+              await c.updateVaultPins(
                 newMainPin: mainPin.text.trim(),
                 newDecoyPin: decoyPin.text.trim(),
               );
-              Navigator.pop(ctx);
+              if (ctx.mounted) Navigator.pop(ctx);
             },
             child: Text(s.t('حفظ', 'Save')),
           ),

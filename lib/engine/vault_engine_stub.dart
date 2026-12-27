@@ -4,7 +4,19 @@ import 'vault_engine.dart';
 abstract class VaultEngineDelegate {
   Future<void> initialize({required String rootDir, required String pin});
 
-  Future<List<VaultEntry>> loadEntries({required bool decoyMode});
+  Future<bool> hasPersistedPinConfig();
+
+  Future<void> savePinHashes({
+    required String mainPin,
+    required String decoyPin,
+  });
+
+  Future<String?> verifyPin(String enteredPin);
+
+  Future<List<VaultEntry>> loadEntries({
+    required bool decoyMode,
+    required String pin,
+  });
 
   Future<VaultEntry?> importRealFile({
     required String sourcePath,
@@ -40,7 +52,11 @@ abstract class VaultEngineDelegate {
     required String destinationDir,
   });
 
-  Future<void> shredEntry(String entryId);
+  Future<void> shredEntry(
+    String entryId, {
+    required String pin,
+    required bool decoyMode,
+  });
 
   Future<void> dispose();
 }

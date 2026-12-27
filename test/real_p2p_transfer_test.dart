@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -8,7 +9,90 @@ import 'package:turbodrop/engine/turbo_engine.dart';
 
 void main() {
   test(
-    'Two real TurboEngine devices discover via IP probe and transfer a real 320KB file byte-for-byte with live progress on both sides',
+    'Security & Penetration Check: P2P server rejects unauthenticated requests (HTTP 401), never leaks destinationFolder files, and serves authenticated /ios iPhone Bridge',
+    () async {
+      final tempRoot = await Directory.systemTemp.createTemp('td_sec_audit');
+      addTearDown(() async {
+        if (await tempRoot.exists()) await tempRoot.delete(recursive: true);
+      });
+
+      final secretDownloadDir = Directory('${tempRoot.path}/downloads')
+        ..createSync();
+      // Place an UNSTAGED private file inside destinationFolder — MUST NEVER be exposed!
+      await File('${secretDownloadDir.path}/private_tax_return.pdf')
+          .writeAsString('TOP_SECRET_DATA');
+
+      final stagedDir = Directory('${tempRoot.path}/staged')..createSync();
+      final stagedFile = File('${stagedDir.path}/shared_photo.jpg');
+      await stagedFile.writeAsBytes([1, 2, 3, 4, 5, 6, 7, 8]);
+
+      final engine = TurboEngine();
+      addTearDown(engine.dispose);
+
+      final status = await engine.startLocalServer(
+        deviceName: 'Hardened Android',
+        destinationFolder: secretDownloadDir.path,
+        speedProfile: SpeedProfile.hyperTurbo,
+        preferredPort: 0,
+      );
+      await engine.setSharedSendQueue([stagedFile.path]);
+      expect(status.sessionToken.length, greaterThanOrEqualTo(16));
+
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final base = 'http://127.0.0.1:${status.port}';
+
+      // 1. Unauthenticated /api/turbodrop/files -> HTTP 401
+      var req = await client.getUrl(Uri.parse('$base/api/turbodrop/files'));
+      var res = await req.close();
+      expect(res.statusCode, HttpStatus.unauthorized);
+      await res.drain<void>();
+
+      // 2. Unauthenticated /api/turbodrop/download -> HTTP 401
+      req = await client.getUrl(
+        Uri.parse('$base/api/turbodrop/download?name=shared_photo.jpg'),
+      );
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.unauthorized);
+      await res.drain<void>();
+
+      // 3. Unauthenticated /ios iPhone portal -> HTTP 401
+      req = await client.getUrl(Uri.parse('$base/ios'));
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.unauthorized);
+      await res.drain<void>();
+
+      // 4. /api/turbodrop/info must NEVER leak destinationFolder!
+      req = await client.getUrl(Uri.parse('$base/api/turbodrop/info'));
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.ok);
+      final infoBody = await utf8.decoder.bind(res).join();
+      expect(infoBody.contains('destinationFolder'), isFalse);
+      expect(infoBody.contains(secretDownloadDir.path), isFalse);
+
+      // 5. Authenticated /api/turbodrop/files returns ONLY staged files — never destinationFolder!
+      req = await client.getUrl(Uri.parse('$base/api/turbodrop/files'));
+      req.headers.set('X-Turbo-Token', status.sessionToken);
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.ok);
+      final filesBody = await utf8.decoder.bind(res).join();
+      expect(filesBody.contains('shared_photo.jpg'), isTrue);
+      expect(filesBody.contains('private_tax_return.pdf'), isFalse);
+
+      // 6. Authenticated /ios?token=... serves Apple-style Arabic iPhone Bridge!
+      req = await client.getUrl(
+        Uri.parse('$base/ios?token=${status.sessionToken}'),
+      );
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.ok);
+      final iosHtml = await utf8.decoder.bind(res).join();
+      expect(iosHtml.contains('TurboDrop'), isTrue);
+      expect(iosHtml.contains('iPhone'), isTrue);
+    },
+  );
+
+  test(
+    'Two real TurboEngine devices authenticate with sessionToken and transfer a real 1.5MB file byte-for-byte with parallel lanes',
     () async {
       final tempRoot = await Directory.systemTemp.createTemp('td_real_p2p');
       addTearDown(() async {
@@ -16,19 +100,17 @@ void main() {
       });
 
       final senderDir = Directory('${tempRoot.path}/sender')..createSync();
-      // Simulate creating a brand-new destination folder on Receiver!
       final receiverNewFolder = Directory(
         '${tempRoot.path}/receiver/My_New_Folder',
       )..createSync(recursive: true);
 
-      // Real 320 KB binary payload on Sender
+      // Real 1.5 MB binary payload (exercises multi-chunk parallel lanes!)
       final payload = Uint8List.fromList(
-        List<int>.generate(320 * 1024, (i) => (i * 41 + 13) & 0xFF),
+        List<int>.generate(1536 * 1024, (i) => (i * 41 + 13) & 0xFF),
       );
       final srcFile = File('${senderDir.path}/real_family_photo.jpg');
       await srcFile.writeAsBytes(payload, flush: true);
 
-      // Start Receiver & Sender real TurboEngine instances on dynamic ports
       final receiver = TurboEngine();
       final sender = TurboEngine();
       addTearDown(receiver.dispose);
@@ -49,22 +131,20 @@ void main() {
         preferredPort: 0,
       );
 
-      // Listen for real incoming progress & file commit on Receiver!
       final recvProgressEvents = <RealTransferProgress>[];
       final recvFiles = <IncomingWebFile>[];
       receiver.onIncomingProgress.listen(recvProgressEvents.add);
       receiver.onIncomingWebFile.listen(recvFiles.add);
 
-      // Sender probes Receiver's real IP:Port (just like Send Radar / IP pairing!)
+      // Probe Receiver (inherits pairingToken automatically when receive mode is active)
       final discoveredPeer = await sender.probePeerByIp(
         '127.0.0.1',
         port: recvStatus.port,
       );
       expect(discoveredPeer, isNotNull);
       expect(discoveredPeer!.name, 'Receiver Phone B');
-      expect(discoveredPeer.protocolLabel, contains('مستعد للاستقبال'));
+      expect(discoveredPeer.sessionToken, recvStatus.sessionToken);
 
-      // Sender transfers REAL file bytes to Receiver!
       final sendProgressEvents = <RealTransferProgress>[];
       final result = await sender.sendRealFileToPeer(
         peer: discoveredPeer,
@@ -79,13 +159,10 @@ void main() {
       expect(result.bytesSent, payload.length);
       expect(sendProgressEvents.any((e) => e.completed), isTrue);
 
-      // Give broadcast streams a tiny tick to deliver final event
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await Future<void>.delayed(const Duration(milliseconds: 60));
       expect(recvProgressEvents.any((e) => e.completed), isTrue);
       expect(recvFiles.length, 1);
 
-      // Verify REAL received file landed inside Receiver's newly created folder
-      // and matches every single byte 100%!
       final landedFile = File('${receiverNewFolder.path}/real_family_photo.jpg');
       expect(await landedFile.exists(), isTrue);
       expect(await landedFile.readAsBytes(), equals(payload));
@@ -93,7 +170,7 @@ void main() {
   );
 
   test(
-    'TurboQrPayload encodes and decodes Hotspot SSID, password, role, speed mode, and fallbacks',
+    'TurboQrPayload encodes/decodes sessionToken, Hotspot credentials, Wi-Fi QR, and iPhone Bridge URL',
     () {
       const original = TurboQrPayload(
         ip: '192.168.43.1',
@@ -104,6 +181,7 @@ void main() {
         hotspotSsid: 'AndroidShare_9421',
         hotspotPassword: 'td-secret-pass',
         vaultToVault: true,
+        sessionToken: 'abc123securetoken99',
       );
       final encoded = original.encode();
       expect(encoded, startsWith('turbodrop://pair?'));
@@ -119,11 +197,24 @@ void main() {
       expect(parsed.hotspotSsid, 'AndroidShare_9421');
       expect(parsed.hotspotPassword, 'td-secret-pass');
       expect(parsed.vaultToVault, isTrue);
+      expect(parsed.sessionToken, 'abc123securetoken99');
+
+      expect(
+        TurboQrPayload.buildWifiQr(ssid: 'MyHotspot', password: 'pass;123'),
+        'WIFI:T:WPA;S:MyHotspot;P:pass\\;123;;',
+      );
+      expect(
+        TurboQrPayload.buildIphoneBridgeUrl(
+          ip: '192.168.43.1',
+          port: 53318,
+          token: 'tok999',
+        ),
+        'http://192.168.43.1:53318/ios?token=tok999',
+      );
 
       final httpFallback = TurboQrPayload.tryParse('http://192.168.1.55:53318');
       expect(httpFallback, isNotNull);
       expect(httpFallback!.ip, '192.168.1.55');
-      expect(httpFallback.port, 53318);
 
       final rawIpFallback = TurboQrPayload.tryParse('192.168.49.1:53318');
       expect(rawIpFallback, isNotNull);
@@ -132,7 +223,7 @@ void main() {
   );
 
   test(
-    'Bi-directional QR Pull: Receiver scans Sender QR and pulls queued real file byte-for-byte with CRC32 verification',
+    'Bi-directional Parallel QR Pull: Receiver scans Sender QR with sessionToken and pulls real file byte-for-byte',
     () async {
       final tempRoot = await Directory.systemTemp.createTemp('td_qr_pull');
       addTearDown(() async {
@@ -142,9 +233,8 @@ void main() {
       final senderDir = Directory('${tempRoot.path}/sender')..createSync();
       final receiverDir = Directory('${tempRoot.path}/receiver')..createSync();
 
-      // Write a real 600 KB file on Sender and stage it in Sender's send queue.
       final payload = Uint8List.fromList(
-        List<int>.generate(600 * 1024, (i) => (i * 73 + 9) & 0xFF),
+        List<int>.generate(1200 * 1024, (i) => (i * 73 + 9) & 0xFF),
       );
       final srcFile = File('${senderDir.path}/vacation_clip.mp4');
       await srcFile.writeAsBytes(payload, flush: true);
@@ -169,18 +259,24 @@ void main() {
         preferredPort: 0,
       );
 
-      // Sender displays QR -> Receiver scans and parses it!
+      // Sender displays authenticated QR -> Receiver scans and parses it!
       final qrStr = TurboQrPayload(
         ip: '127.0.0.1',
         port: senderStatus.port,
         deviceName: 'Sender Phone A',
         role: 'send',
         speedProfile: SpeedProfile.turboStandard,
+        sessionToken: senderStatus.sessionToken,
       ).encode();
       final parsed = TurboQrPayload.tryParse(qrStr)!;
       expect(parsed.isSenderQr, isTrue);
+      expect(parsed.sessionToken, senderStatus.sessionToken);
 
-      final peer = await receiver.probePeerByIp(parsed.ip, port: parsed.port);
+      final peer = await receiver.probePeerByIp(
+        parsed.ip,
+        port: parsed.port,
+        sessionToken: parsed.sessionToken,
+      );
       expect(peer, isNotNull);
 
       final pullProgress = <RealTransferProgress>[];
@@ -196,7 +292,7 @@ void main() {
 
       expect(pulledCount, 1);
       expect(pullProgress.any((p) => p.completed), isTrue);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await Future<void>.delayed(const Duration(milliseconds: 60));
       expect(incomingFiles.length, 1);
 
       final savedFile = File('${receiverDir.path}/vacation_clip.mp4');

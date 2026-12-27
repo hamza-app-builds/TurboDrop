@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import '../core/models.dart';
 import 'resilient_download_manager.dart';
@@ -11,9 +12,14 @@ import 'turbo_engine_stub.dart';
 TurboEnginePlatform createTurboEnginePlatform() => _IoTurboEngine();
 
 class _IoTurboEngine implements TurboEnginePlatform {
+  static const int _maxChunkBytes = 8 * 1024 * 1024; // 8 MB hard cap per chunk
+
   HttpServer? _server;
   RawDatagramSocket? _udpSocket;
   Timer? _beaconTimer;
+
+  final Random _secureRng = Random.secure();
+  final Set<String> _pausedTransfers = {};
 
   final _peerController = StreamController<PeerDevice>.broadcast();
   final _fileController = StreamController<IncomingWebFile>.broadcast();
@@ -29,10 +35,32 @@ class _IoTurboEngine implements TurboEnginePlatform {
   List<String> _allLocalIps = [];
   int _receivedCount = 0;
   bool _readyToReceive = false;
+  late String _sessionToken = _generateSecureToken();
 
   final Map<String, String> _sharedSendFiles = {};
   final Map<String, int> _incomingBytesByUpload = {};
   final Map<String, Stopwatch> _incomingWatchByUpload = {};
+
+  String _generateSecureToken() => List.generate(
+    16,
+    (_) => _secureRng.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ).join();
+
+  bool _constantTimeEquals(String a, String b) {
+    if (a.isEmpty || a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+    }
+    return diff == 0;
+  }
+
+  bool _isAuthorized(HttpRequest req) {
+    final hdr = (req.headers.value('x-turbo-token') ?? '').trim();
+    final qp = (req.uri.queryParameters['token'] ?? '').trim();
+    final supplied = hdr.isNotEmpty ? hdr : qp;
+    return _constantTimeEquals(supplied, _sessionToken);
+  }
 
   @override
   Stream<PeerDevice> get onPeerDiscovered => _peerController.stream;
@@ -49,6 +77,36 @@ class _IoTurboEngine implements TurboEnginePlatform {
       _sessionController.stream;
 
   @override
+  String get sessionToken => _sessionToken;
+
+  @override
+  void setTransferPaused(String transferId, bool paused) {
+    if (paused) {
+      _pausedTransfers.add(transferId);
+    } else {
+      _pausedTransfers.remove(transferId);
+    }
+  }
+
+  @override
+  bool isTransferPaused(String transferId) =>
+      _pausedTransfers.contains(transferId);
+
+  Future<void> _waitWhilePaused(
+    String transferId,
+    void Function() onPausedTick,
+  ) async {
+    var notified = false;
+    while (_pausedTransfers.contains(transferId)) {
+      if (!notified) {
+        notified = true;
+        onPausedTick();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+    }
+  }
+
+  @override
   Future<WebDropStatus> startLocalServer({
     required String deviceName,
     required String destinationFolder,
@@ -60,6 +118,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     await _refreshLocalIps();
 
     if (_server == null) {
+      _sessionToken = _generateSecureToken();
       try {
         _server = await HttpServer.bind(InternetAddress.anyIPv4, preferredPort);
       } catch (_) {
@@ -77,10 +136,11 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
     return WebDropStatus(
       isRunning: true,
-      url: 'http://$_localIp:$_port',
+      url: 'http://$_localIp:$_port/ios?token=$_sessionToken',
       localIp: _localIp,
       port: _port,
       receivedFilesCount: _receivedCount,
+      sessionToken: _sessionToken,
     );
   }
 
@@ -112,7 +172,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
       }
     } catch (_) {}
     _allLocalIps = found;
-    // Prefer Hotspot SoftAP (192.168.43.x / 192.168.49.x) then standard Wi-Fi LAN IPs.
     _localIp = found.firstWhere(
       (ip) => ip.startsWith('192.168.43.') || ip.startsWith('192.168.49.'),
       orElse: () => found.firstWhere(
@@ -141,7 +200,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
             final decoded = jsonDecode(utf8.decode(dg.data));
             if (decoded is Map<String, dynamic>) {
               final alias =
-                  (decoded['alias'] ?? decoded['deviceName'] ?? 'TurboDrop Peer')
+                  (decoded['alias'] ??
+                          decoded['deviceName'] ??
+                          'TurboDrop Peer')
                       .toString();
               final ready = decoded['readyToReceive'] == true;
               final protocol = ready
@@ -168,7 +229,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
                 ),
               );
 
-              // Reply directly to discovery probes so sender sees us instantly!
               if (decoded['isReply'] != true) {
                 _sendUdpAnnouncementTo(dg.address, isReply: true);
               }
@@ -188,10 +248,10 @@ class _IoTurboEngine implements TurboEnginePlatform {
       'deviceModel': Platform.operatingSystem,
       'protocol': _readyToReceive
           ? 'TurboDrop Ready to Receive'
-          : 'TurboDrop Hyper-Turbo v2',
+          : 'TurboDrop Hyper-Turbo v3',
       'readyToReceive': _readyToReceive,
       'port': _port,
-      'maxStreams': 16,
+      'maxStreams': 8,
       'announce': true,
       'isReply': isReply,
     });
@@ -226,7 +286,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
         deviceName: _deviceName,
         mode: CompatMode.turboDropNative,
       );
-      // Periodically announce our ready-to-receive beacon every 2s while radar is open!
       _beaconTimer = Timer.periodic(const Duration(seconds: 2), (_) {
         broadcastDiscoveryPing(
           deviceName: _deviceName,
@@ -263,7 +322,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
         targets.add('${parts[0]}.${parts[1]}.${parts[2]}.1');
       }
     }
-    // Common Android Mobile Hotspot & Wi-Fi Direct gateway IPs
     targets.addAll([
       '192.168.43.1',
       '192.168.43.255',
@@ -278,8 +336,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
     }
   }
 
-  /// Active HTTP /24 subnet radar sweep — discovers REAL TurboDrop devices
-  /// even when routers/mobile hotspots block UDP broadcast packets!
   @override
   Future<List<PeerDevice>> scanLanPeers({required String deviceName}) async {
     _deviceName = deviceName;
@@ -297,7 +353,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final parts = local.split('.');
       if (parts.length != 4) continue;
       final prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
-      // Prioritize gateway (.1) and common DHCP range first!
       for (var host = 1; host <= 254; host++) {
         final ip = '$prefix.$host';
         if (!seenIps.contains(ip)) {
@@ -305,14 +360,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
         }
       }
     }
-    // Also probe common Android Hotspot gateway if not already included.
     for (final gw in ['192.168.43.1', '192.168.49.1', '192.168.137.1']) {
       if (!seenIps.contains(gw) && !candidateIps.contains(gw)) {
         candidateIps.insert(0, gw);
       }
     }
 
-    // Probe in fast parallel batches of 32 hosts with 320ms connect timeout.
     const batchSize = 32;
     for (var i = 0; i < candidateIps.length; i += batchSize) {
       final batch = candidateIps.sublist(
@@ -333,10 +386,19 @@ class _IoTurboEngine implements TurboEnginePlatform {
   }
 
   @override
-  Future<PeerDevice?> probePeerByIp(String ip, {int port = 53318}) async {
+  Future<PeerDevice?> probePeerByIp(
+    String ip, {
+    int port = 53318,
+    String sessionToken = '',
+  }) async {
     final cleanIp = ip.trim();
     if (cleanIp.isEmpty) return null;
-    final peer = await _quickProbeHttpPeer(cleanIp, port, timeoutMs: 2500);
+    final peer = await _quickProbeHttpPeer(
+      cleanIp,
+      port,
+      timeoutMs: 2500,
+      knownToken: sessionToken,
+    );
     if (peer != null) {
       _peerController.add(peer);
     }
@@ -347,9 +409,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
     String ip,
     int port, {
     required int timeoutMs,
+    String knownToken = '',
   }) async {
-    // Fast TCP reachability check first so dead hosts fail quickly without
-    // lingering HttpClient sockets.
     Socket? tcp;
     try {
       tcp = await Socket.connect(
@@ -368,6 +429,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final req = await client.getUrl(
         Uri.parse('http://$ip:$port/api/turbodrop/info'),
       );
+      if (knownToken.isNotEmpty) {
+        req.headers.set('X-Turbo-Token', knownToken);
+      }
       final res = await req.close().timeout(const Duration(seconds: 2));
       if (res.statusCode != HttpStatus.ok) {
         await res.drain<void>();
@@ -377,6 +441,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final json = jsonDecode(body) as Map<String, dynamic>;
       final name = (json['deviceName'] ?? 'TurboDrop Device').toString();
       final ready = json['readyToReceive'] == true;
+      final peerToken = knownToken.isNotEmpty
+          ? knownToken
+          : (json['pairingToken'] ?? '').toString();
       return PeerDevice(
         id: 'lan_$ip:$port',
         name: name,
@@ -388,6 +455,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
             : 'TurboDrop LAN Connected',
         linkBand: ready ? '5GHz Ready to Receive' : '5GHz Direct LAN',
         estimatedMbps: 1200,
+        sessionToken: peerToken,
       );
     } catch (_) {
       return null;
@@ -396,8 +464,51 @@ class _IoTurboEngine implements TurboEnginePlatform {
     }
   }
 
-  /// Sends REAL bytes of a real file from disk to a discovered peer over HTTP
-  /// parallel chunks with IEEE CRC32 per chunk, exponential retry, and live progress!
+  @override
+  Future<bool> notifySessionStart({
+    required PeerDevice peer,
+    required String sessionId,
+    required String senderName,
+    required List<SessionManifestFile> files,
+  }) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final uri = Uri.parse(
+        'http://${peer.ip}:${peer.port}/api/turbodrop/session-start',
+      );
+      final req = await client.postUrl(uri);
+      if (peer.sessionToken.isNotEmpty) {
+        req.headers.set('X-Turbo-Token', peer.sessionToken);
+      }
+      req.headers.contentType = ContentType.json;
+      req.write(
+        jsonEncode({
+          'sessionId': sessionId,
+          'senderName': senderName,
+          'files': files
+              .map(
+                (f) => {
+                  'name': f.fileName,
+                  'sizeBytes': f.sizeBytes,
+                  'category': f.category,
+                },
+              )
+              .toList(),
+        }),
+      );
+      final res = await req.close().timeout(const Duration(seconds: 6));
+      await res.drain<void>();
+      return res.statusCode == HttpStatus.ok;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Sends REAL bytes of a file in parallel authenticated lanes matching [speedProfile.maxStreams]
+  /// (8x Hyper-Turbo, 4x Standard, 1x Eco) with per-chunk IEEE CRC32 & real Pause/Resume!
   @override
   Future<RealSendResult> sendRealFileToPeer({
     required PeerDevice peer,
@@ -417,20 +528,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
     }
 
     final totalBytes = await file.length();
-    final chunkSize = switch (speedProfile) {
-      SpeedProfile.hyperTurbo => 1024 * 1024, // 1 MB chunks
-      SpeedProfile.turboStandard => 512 * 1024,
-      SpeedProfile.ecoBackground => 256 * 1024,
-    };
-    final concurrency = switch (speedProfile) {
-      SpeedProfile.hyperTurbo => 4,
-      SpeedProfile.turboStandard => 2,
-      SpeedProfile.ecoBackground => 1,
-    };
+    final chunkSize = speedProfile.chunkSizeKb * 1024;
+    final concurrency = speedProfile.maxStreams;
 
     final totalChunks = max(1, (totalBytes / chunkSize).ceil());
     final uploadId =
-        'tx_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(9999)}';
+        'tx_${DateTime.now().millisecondsSinceEpoch}_${_secureRng.nextInt(9999)}';
     final sw = Stopwatch()..start();
     var sentBytes = 0;
 
@@ -453,8 +556,25 @@ class _IoTurboEngine implements TurboEnginePlatform {
       ..maxConnectionsPerHost = concurrency + 2;
 
     try {
-      // Upload chunks in parallel batches for real Hyper-Turbo throughput!
       for (var baseIdx = 0; baseIdx < totalChunks; baseIdx += concurrency) {
+        // Real Pause / Resume check between batches!
+        await _waitWhilePaused(uploadId, () {
+          onProgress?.call(
+            RealTransferProgress(
+              transferId: uploadId,
+              fileName: fileName,
+              peerName: peer.name,
+              transferredBytes: sentBytes,
+              totalBytes: totalBytes,
+              speedMBps: 0,
+              activeStreams: 0,
+              isOutgoing: true,
+              completed: false,
+              paused: true,
+            ),
+          );
+        });
+
         final batchCount = min(concurrency, totalChunks - baseIdx);
         final futures = <Future<void>>[];
 
@@ -483,6 +603,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
                   '?uploadId=$uploadId&chunk=$chunkIdx&crc32=$crc',
                 );
                 final req = await client.postUrl(uri);
+                if (peer.sessionToken.isNotEmpty) {
+                  req.headers.set('X-Turbo-Token', peer.sessionToken);
+                }
                 req.headers.set('X-Turbo-Upload-Id', uploadId);
                 req.headers.set('X-Turbo-Chunk-Index', '$chunkIdx');
                 req.headers.set('X-Turbo-Total-Chunks', '$totalChunks');
@@ -542,11 +665,13 @@ class _IoTurboEngine implements TurboEnginePlatform {
         await Future.wait(futures);
       }
 
-      // Atomic commit on receiver (assembles chunks, validates ZIP/APK EOCD & saves!)
       final commitUri = Uri.parse(
         'http://${peer.ip}:${peer.port}/api/turbodrop/commit-upload',
       );
       final commitReq = await client.postUrl(commitUri);
+      if (peer.sessionToken.isNotEmpty) {
+        commitReq.headers.set('X-Turbo-Token', peer.sessionToken);
+      }
       commitReq.headers.contentType = ContentType.json;
       commitReq.write(
         jsonEncode({
@@ -625,53 +750,14 @@ class _IoTurboEngine implements TurboEnginePlatform {
       );
       return RealSendResult(success: false, errorMessage: e.toString());
     } finally {
+      _pausedTransfers.remove(uploadId);
       client.close(force: true);
     }
   }
 
-  @override
-  Future<bool> notifySessionStart({
-    required PeerDevice peer,
-    required String sessionId,
-    required String senderName,
-    required List<SessionManifestFile> files,
-  }) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 6);
-    try {
-      final uri = Uri.parse(
-        'http://${peer.ip}:${peer.port}/api/turbodrop/session-start',
-      );
-      final req = await client.postUrl(uri);
-      req.headers.contentType = ContentType.json;
-      req.write(
-        jsonEncode({
-          'sessionId': sessionId,
-          'senderName': senderName,
-          'files': files
-              .map(
-                (f) => {
-                  'name': f.fileName,
-                  'sizeBytes': f.sizeBytes,
-                  'category': f.category,
-                },
-              )
-              .toList(),
-        }),
-      );
-      final res = await req.close().timeout(const Duration(seconds: 6));
-      await res.drain<void>();
-      return res.statusCode == HttpStatus.ok;
-    } catch (_) {
-      return false;
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  /// Pulls all files currently queued on a Sender peer over HTTP Range chunks
-  /// with per-chunk IEEE CRC32 verification and live progress callbacks.
-  /// Used when the Receiver scans the Sender's QR code!
+  /// Pulls all queued files from a Sender peer in REAL PARALLEL LANES (8x/4x/1x)
+  /// writing verified HTTP Range chunks directly to disk offsets with IEEE CRC32
+  /// verification and real Pause/Resume support!
   @override
   Future<int> pullQueuedFilesFromPeer({
     required PeerDevice peer,
@@ -688,19 +774,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
       await targetDir.create(recursive: true);
     }
 
-    final chunkSize = switch (speedProfile) {
-      SpeedProfile.hyperTurbo => 1024 * 1024,
-      SpeedProfile.turboStandard => 512 * 1024,
-      SpeedProfile.ecoBackground => 256 * 1024,
-    };
-    final activeStreams = switch (speedProfile) {
-      SpeedProfile.hyperTurbo => 4,
-      SpeedProfile.turboStandard => 2,
-      SpeedProfile.ecoBackground => 1,
-    };
+    final chunkSize = speedProfile.chunkSizeKb * 1024;
+    final concurrency = speedProfile.maxStreams;
 
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 12);
+      ..connectionTimeout = const Duration(seconds: 12)
+      ..maxConnectionsPerHost = concurrency + 2;
     var pulledCount = 0;
 
     try {
@@ -708,6 +787,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
         'http://${peer.ip}:${peer.port}/api/turbodrop/files?queuedOnly=1',
       );
       final listReq = await client.getUrl(listUri);
+      if (peer.sessionToken.isNotEmpty) {
+        listReq.headers.set('X-Turbo-Token', peer.sessionToken);
+      }
       final listRes = await listReq.close().timeout(
         const Duration(seconds: 10),
       );
@@ -742,7 +824,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
         if (safeName.isEmpty) continue;
 
         final transferId =
-            'pull_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(9999)}';
+            'pull_${DateTime.now().millisecondsSinceEpoch}_${_secureRng.nextInt(9999)}';
         final partFile = File(
           '${targetDir.path}${Platform.pathSeparator}$safeName.tdpart',
         );
@@ -754,6 +836,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
         void emitProgress({
           required bool completed,
+          bool paused = false,
           bool failed = false,
           String? errorMessage,
         }) {
@@ -763,12 +846,13 @@ class _IoTurboEngine implements TurboEnginePlatform {
             transferId: transferId,
             fileName: safeName,
             peerName: peer.name,
-            transferredBytes: downloaded,
+            transferredBytes: min(downloaded, totalBytes),
             totalBytes: totalBytes,
-            speedMBps: failed ? 0 : speed,
-            activeStreams: (completed || failed) ? 0 : activeStreams,
+            speedMBps: (failed || paused) ? 0 : speed,
+            activeStreams: (completed || failed || paused) ? 0 : concurrency,
             isOutgoing: false,
             completed: completed,
+            paused: paused,
             failed: failed,
             errorMessage: errorMessage,
           );
@@ -779,77 +863,109 @@ class _IoTurboEngine implements TurboEnginePlatform {
         emitProgress(completed: false);
 
         try {
-          final sink = partFile.openWrite();
-          try {
-            if (totalBytes == 0) {
-              // Empty file — write 0 bytes cleanly.
-            } else {
-              var offset = 0;
-              while (offset < totalBytes) {
-                final end = min(offset + chunkSize - 1, totalBytes - 1);
-                List<int>? verifiedChunk;
-                Object? lastErr;
-
-                for (var attempt = 1; attempt <= 5; attempt++) {
-                  try {
-                    final dlUri = Uri.parse(
-                      'http://${peer.ip}:${peer.port}/api/turbodrop/download'
-                      '?name=${Uri.encodeQueryComponent(safeName)}',
-                    );
-                    final req = await client.getUrl(dlUri);
-                    req.headers.set(
-                      HttpHeaders.rangeHeader,
-                      'bytes=$offset-$end',
-                    );
-                    if (etag != null && etag.isNotEmpty) {
-                      req.headers.set('If-Range', etag);
-                    }
-                    final res = await req.close().timeout(
-                      const Duration(seconds: 25),
-                    );
-                    if (res.statusCode != HttpStatus.partialContent &&
-                        res.statusCode != HttpStatus.ok) {
-                      await res.drain<void>();
-                      lastErr = 'HTTP ${res.statusCode}';
-                    } else {
-                      final bytes = <int>[];
-                      await for (final part in res) {
-                        bytes.addAll(part);
-                      }
-                      final expectedCrc = (res.headers.value('x-chunk-crc32') ??
-                              res.headers.value('x-file-crc32') ??
-                              '')
-                          .toUpperCase();
-                      final actualCrc = Crc32.hex(bytes);
-                      if (expectedCrc.isNotEmpty && expectedCrc != actualCrc) {
-                        lastErr = 'CRC32 mismatch at byte $offset';
-                      } else {
-                        verifiedChunk = bytes;
-                        break;
-                      }
-                    }
-                  } catch (e) {
-                    lastErr = e;
-                  }
-                  await Future<void>.delayed(
-                    Duration(milliseconds: 220 * attempt),
-                  );
-                }
-
-                if (verifiedChunk == null) {
-                  throw HttpException(
-                    'Failed pulling chunk at $offset: $lastErr',
-                  );
-                }
-                sink.add(verifiedChunk);
-                offset += verifiedChunk.length;
-                downloaded = offset;
-                emitProgress(completed: false);
-              }
+          if (totalBytes == 0) {
+            await partFile.writeAsBytes(const [], flush: true);
+          } else {
+            final totalChunks = max(1, (totalBytes / chunkSize).ceil());
+            // Pre-allocate exact target file size for parallel random-access writes!
+            final preRaf = await partFile.open(mode: FileMode.write);
+            try {
+              await preRaf.truncate(totalBytes);
+            } finally {
+              await preRaf.close();
             }
-          } finally {
-            await sink.flush();
-            await sink.close();
+
+            for (var base = 0; base < totalChunks; base += concurrency) {
+              await _waitWhilePaused(
+                transferId,
+                () => emitProgress(completed: false, paused: true),
+              );
+
+              final batchCount = min(concurrency, totalChunks - base);
+              final batchFutures = <Future<void>>[];
+
+              for (var k = 0; k < batchCount; k++) {
+                final chunkIdx = base + k;
+                final start = chunkIdx * chunkSize;
+                final end = min(start + chunkSize - 1, totalBytes - 1);
+
+                batchFutures.add(() async {
+                  List<int>? verifiedChunk;
+                  Object? lastErr;
+
+                  for (var attempt = 1; attempt <= 5; attempt++) {
+                    try {
+                      final dlUri = Uri.parse(
+                        'http://${peer.ip}:${peer.port}/api/turbodrop/download'
+                        '?name=${Uri.encodeQueryComponent(safeName)}',
+                      );
+                      final req = await client.getUrl(dlUri);
+                      if (peer.sessionToken.isNotEmpty) {
+                        req.headers.set('X-Turbo-Token', peer.sessionToken);
+                      }
+                      req.headers.set(
+                        HttpHeaders.rangeHeader,
+                        'bytes=$start-$end',
+                      );
+                      if (etag != null && etag.isNotEmpty) {
+                        req.headers.set('If-Range', etag);
+                      }
+                      final res = await req.close().timeout(
+                        const Duration(seconds: 25),
+                      );
+                      if (res.statusCode != HttpStatus.partialContent &&
+                          res.statusCode != HttpStatus.ok) {
+                        await res.drain<void>();
+                        lastErr = 'HTTP ${res.statusCode}';
+                      } else {
+                        final bytes = <int>[];
+                        await for (final part in res) {
+                          bytes.addAll(part);
+                        }
+                        final expectedCrc =
+                            (res.headers.value('x-chunk-crc32') ??
+                                    res.headers.value('x-file-crc32') ??
+                                    '')
+                                .toUpperCase();
+                        final actualCrc = Crc32.hex(bytes);
+                        if (expectedCrc.isNotEmpty &&
+                            expectedCrc != actualCrc) {
+                          lastErr = 'CRC32 mismatch at byte $start';
+                        } else {
+                          verifiedChunk = bytes;
+                          break;
+                        }
+                      }
+                    } catch (e) {
+                      lastErr = e;
+                    }
+                    await Future<void>.delayed(
+                      Duration(milliseconds: 220 * attempt),
+                    );
+                  }
+
+                  if (verifiedChunk == null) {
+                    throw HttpException(
+                      'Failed pulling chunk $chunkIdx: $lastErr',
+                    );
+                  }
+
+                  final writeRaf = await partFile.open(
+                    mode: FileMode.writeOnlyAppend,
+                  );
+                  try {
+                    await writeRaf.setPosition(start);
+                    await writeRaf.writeFrom(verifiedChunk);
+                  } finally {
+                    await writeRaf.close();
+                  }
+
+                  downloaded += verifiedChunk.length;
+                  emitProgress(completed: false);
+                }());
+              }
+              await Future.wait(batchFutures);
+            }
           }
 
           if (await finalFile.exists()) {
@@ -857,8 +973,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
           }
           await partFile.rename(finalFile.path);
 
-          final fullBytes = await finalFile.readAsBytes();
-          final crcHex = Crc32.hex(fullBytes);
+          final crcHex = await _streamFileCrc32(finalFile);
+          final finalLen = await finalFile.length();
           _receivedCount++;
           pulledCount++;
 
@@ -866,7 +982,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           _fileController.add(
             IncomingWebFile(
               fileName: safeName,
-              sizeBytes: fullBytes.length,
+              sizeBytes: finalLen,
               savedPath: finalFile.path,
               checksumHex: crcHex,
               senderName: peer.name,
@@ -884,6 +1000,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
             failed: true,
             errorMessage: e.toString(),
           );
+        } finally {
+          _pausedTransfers.remove(transferId);
         }
       }
       return pulledCount;
@@ -892,6 +1010,15 @@ class _IoTurboEngine implements TurboEnginePlatform {
     } finally {
       client.close(force: true);
     }
+  }
+
+  /// Computes full IEEE CRC32 in streaming 256KB blocks (zero OOM on multi-GB files!).
+  Future<String> _streamFileCrc32(File file) async {
+    var crc = 0;
+    await for (final chunk in file.openRead()) {
+      crc = Crc32.compute(chunk, crc);
+    }
+    return crc.toRadixString(16).padLeft(8, '0').toUpperCase();
   }
 
   Directory _storageDir() => Directory(
@@ -903,20 +1030,43 @@ class _IoTurboEngine implements TurboEnginePlatform {
   String _sanitizeName(String raw) =>
       raw.replaceAll(RegExp(r'[^a-zA-Z0-9._\-\u0600-\u06FF ]'), '_');
 
-  Future<void> _handleRequest(HttpRequest req) async {
-    req.response.headers.set('Access-Control-Allow-Origin', '*');
+  void _applyRestrictedCors(HttpRequest req) {
+    final origin = req.headers.value('origin');
+    if (origin != null &&
+        (origin == 'http://$_localIp:$_port' ||
+            origin == 'http://127.0.0.1:$_port' ||
+            origin == 'http://localhost:$_port')) {
+      req.response.headers.set('Access-Control-Allow-Origin', origin);
+      req.response.headers.set('Vary', 'Origin');
+    }
     req.response.headers.set(
       'Access-Control-Allow-Methods',
       'GET, HEAD, POST, OPTIONS',
     );
     req.response.headers.set(
       'Access-Control-Allow-Headers',
-      'Content-Type, Range, If-Range, X-Turbo-File-Name, X-Turbo-Sender-Name, X-Turbo-Upload-Id, X-Turbo-Chunk-Index, X-Turbo-Total-Chunks, X-Turbo-Total-Bytes, X-Chunk-CRC32, X-Turbo-Destination',
+      'Content-Type, Range, If-Range, X-Turbo-Token, X-Turbo-File-Name, X-Turbo-Sender-Name, X-Turbo-Upload-Id, X-Turbo-Chunk-Index, X-Turbo-Total-Chunks, X-Turbo-Total-Bytes, X-Chunk-CRC32',
     );
     req.response.headers.set(
       'Access-Control-Expose-Headers',
       'Accept-Ranges, Content-Range, Content-Length, ETag, X-Chunk-CRC32, X-File-CRC32',
     );
+  }
+
+  Future<void> _sendUnauthorized(HttpRequest req) async {
+    req.response.statusCode = HttpStatus.unauthorized;
+    req.response.headers.contentType = ContentType.json;
+    req.response.write(
+      jsonEncode({
+        'ok': false,
+        'error': 'Unauthorized: valid TurboDrop session token required',
+      }),
+    );
+    await req.response.close();
+  }
+
+  Future<void> _handleRequest(HttpRequest req) async {
+    _applyRestrictedCors(req);
 
     if (req.method == 'OPTIONS') {
       req.response.statusCode = HttpStatus.noContent;
@@ -925,41 +1075,74 @@ class _IoTurboEngine implements TurboEnginePlatform {
     }
 
     final path = req.uri.path;
-    if (path == '/' || path == '/web-drop') {
-      req.response.headers.contentType = ContentType.html;
-      req.response.write(_buildResilientWebDropPortalHtml(_deviceName));
-      await req.response.close();
-      return;
-    }
 
+    // 1. Minimal Discovery Info Endpoint (NEVER leaks destinationFolder or file lists!)
     if (path == '/api/turbodrop/info') {
       req.response.headers.contentType = ContentType.json;
       req.response.write(
         jsonEncode({
           'app': 'TurboDrop',
-          'version': '2.4.0',
+          'version': '3.0.0',
           'deviceName': _deviceName,
           'platform': Platform.operatingSystem,
           'readyToReceive': _readyToReceive,
+          // Only expose pairing token over LAN discovery while user explicitly has
+          // Receive Radar open; when Receive screen is closed, QR token is required!
+          if (_readyToReceive) 'pairingToken': _sessionToken,
           'queuedFilesCount': _sharedSendFiles.length,
-          'hyperTurboMaxStreams': 16,
-          'resilientDownloadManager': true,
-          'destinationFolder': _destinationFolder,
-          'receivedCount': _receivedCount,
+          'maxParallelStreams': 8,
+          'iphoneBridgeReady': true,
         }),
       );
       await req.response.close();
       return;
     }
 
+    if (path == '/api/localsend/v2/info') {
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(
+        jsonEncode({
+          'alias': _deviceName,
+          'version': '2.0',
+          'deviceModel': 'TurboDrop (${Platform.operatingSystem})',
+          'deviceType': Platform.isAndroid || Platform.isIOS
+              ? 'mobile'
+              : 'desktop',
+          'fingerprint': 'turbodrop-${_deviceName.hashCode}',
+          'download': true,
+        }),
+      );
+      await req.response.close();
+      return;
+    }
+
+    // ALL routes below require cryptographic session token authentication!
+    if (!_isAuthorized(req)) {
+      await _sendUnauthorized(req);
+      return;
+    }
+
+    // 2. Apple-Grade Bidirectional Android ↔ iPhone Safari Bridge (/ios, /, /web-drop)
+    if (path == '/' || path == '/ios' || path == '/web-drop') {
+      req.response.headers.contentType = ContentType.html;
+      req.response.write(
+        _buildIphoneAndWebDropPortalHtml(_deviceName, _sessionToken),
+      );
+      await req.response.close();
+      return;
+    }
+
+    // 3. Batch Transfer Manifest Handshake -> opens SHAREit-style Live Transfer Screen!
     if (path == '/api/turbodrop/session-start' && req.method == 'POST') {
       try {
         final body = await utf8.decoder.bind(req).join();
         final decoded = jsonDecode(body) as Map<String, dynamic>;
         final sessionId =
-            (decoded['sessionId'] ?? 'sess_${DateTime.now().millisecondsSinceEpoch}')
+            (decoded['sessionId'] ??
+                    'sess_${DateTime.now().millisecondsSinceEpoch}')
                 .toString();
-        final senderName = (decoded['senderName'] ?? 'Nearby Device').toString();
+        final senderName = (decoded['senderName'] ?? 'Nearby Device')
+            .toString();
         final rawList = (decoded['files'] as List<dynamic>?) ?? const [];
         final files = rawList
             .whereType<Map<dynamic, dynamic>>()
@@ -990,58 +1173,18 @@ class _IoTurboEngine implements TurboEnginePlatform {
       return;
     }
 
-    if (path == '/api/localsend/v2/info') {
-      req.response.headers.contentType = ContentType.json;
-      req.response.write(
-        jsonEncode({
-          'alias': _deviceName,
-          'version': '2.0',
-          'deviceModel': 'TurboDrop (${Platform.operatingSystem})',
-          'deviceType': Platform.isAndroid || Platform.isIOS
-              ? 'mobile'
-              : 'desktop',
-          'fingerprint': 'turbodrop-${_deviceName.hashCode}',
-          'download': true,
-        }),
-      );
-      await req.response.close();
-      return;
-    }
-
+    // 4. Strictly serve ONLY explicitly shared files (NEVER expose destinationFolder!)
     if (path == '/api/turbodrop/files' && req.method == 'GET') {
-      final queuedOnly = req.uri.queryParameters['queuedOnly'] == '1';
       final list = <Map<String, dynamic>>[];
-      final seen = <String>{};
       for (final entry in _sharedSendFiles.entries) {
         final f = File(entry.value);
         if (await f.exists()) {
           final stat = await f.stat();
-          seen.add(entry.key);
           list.add({
             'name': entry.key,
             'sizeBytes': stat.size,
             'etag': '"td-${stat.size}-${stat.modified.millisecondsSinceEpoch}"',
           });
-        }
-      }
-      if (!queuedOnly) {
-        final dir = _storageDir();
-        if (await dir.exists()) {
-          await for (final entity in dir.list()) {
-            if (entity is File &&
-                !entity.path.endsWith('.tdpart') &&
-                !entity.path.endsWith('.tdmeta.json')) {
-              final name = entity.uri.pathSegments.last;
-              if (seen.contains(name)) continue;
-              final stat = await entity.stat();
-              list.add({
-                'name': name,
-                'sizeBytes': stat.size,
-                'etag':
-                    '"td-${stat.size}-${stat.modified.millisecondsSinceEpoch}"',
-              });
-            }
-          }
         }
       }
       req.response.headers.contentType = ContentType.json;
@@ -1050,15 +1193,20 @@ class _IoTurboEngine implements TurboEnginePlatform {
       return;
     }
 
+    // 5. True Streaming Download (Range + Full Stream, ZERO full-file RAM buffering!)
     if (path == '/api/turbodrop/download' &&
         (req.method == 'GET' || req.method == 'HEAD')) {
       final rawName = req.uri.queryParameters['name'] ?? '';
       final safeName = _sanitizeName(rawName);
       final queuedPath = _sharedSendFiles[safeName];
-      final file = queuedPath != null
-          ? File(queuedPath)
-          : File('${_storageDir().path}${Platform.pathSeparator}$safeName');
-      if (safeName.isEmpty || !await file.exists()) {
+      if (safeName.isEmpty || queuedPath == null) {
+        req.response.statusCode = HttpStatus.notFound;
+        req.response.write('File not shared');
+        await req.response.close();
+        return;
+      }
+      final file = File(queuedPath);
+      if (!await file.exists()) {
         req.response.statusCode = HttpStatus.notFound;
         req.response.write('File not found');
         await req.response.close();
@@ -1095,9 +1243,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
         final start = int.tryParse(spec[0]) ?? 0;
         final end = (spec.length > 1 && spec[1].isNotEmpty)
             ? min(int.tryParse(spec[1]) ?? (totalLen - 1), totalLen - 1)
-            : totalLen - 1;
+            : min(start + _maxChunkBytes - 1, totalLen - 1);
 
-        if (start < 0 || start >= totalLen || end < start) {
+        if (start < 0 ||
+            start >= totalLen ||
+            end < start ||
+            (end - start + 1) > _maxChunkBytes) {
           req.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
           req.response.headers.set('Content-Range', 'bytes */$totalLen');
           await req.response.close();
@@ -1124,16 +1275,15 @@ class _IoTurboEngine implements TurboEnginePlatform {
         }
       }
 
-      final allBytes = await file.readAsBytes();
+      // Full download (e.g. iPhone Safari 1-tap download) — pure disk-to-socket stream!
       req.response.statusCode = HttpStatus.ok;
-      req.response.headers.contentLength = allBytes.length;
-      req.response.headers.set('X-File-CRC32', Crc32.hex(allBytes));
-      req.response.add(allBytes);
+      req.response.headers.contentLength = totalLen;
+      await req.response.addStream(file.openRead());
       await req.response.close();
       return;
     }
 
-    // Real Chunked Upload Receiver with live progress updates on Receiver UI!
+    // 6. Authenticated Chunked Upload Receiver with 8 MB hard chunk size cap!
     if (path == '/api/turbodrop/upload-chunk' && req.method == 'POST') {
       final uploadId = _sanitizeName(
         req.headers.value('x-turbo-upload-id') ??
@@ -1163,12 +1313,30 @@ class _IoTurboEngine implements TurboEnginePlatform {
                   '')
               .toUpperCase();
 
-      final chunks = <int>[];
+      final chunks = BytesBuilder(copy: false);
+      var byteCount = 0;
+      var exceeded = false;
       await for (final data in req) {
-        chunks.addAll(data);
+        byteCount += data.length;
+        if (byteCount > _maxChunkBytes) {
+          exceeded = true;
+          break;
+        }
+        chunks.add(data);
       }
 
-      final actualCrc = Crc32.hex(chunks);
+      if (exceeded) {
+        req.response.statusCode = HttpStatus.requestEntityTooLarge;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(
+          jsonEncode({'ok': false, 'error': 'Chunk exceeds 8 MB safety limit'}),
+        );
+        await req.response.close();
+        return;
+      }
+
+      final bytes = chunks.takeBytes();
+      final actualCrc = Crc32.hex(bytes);
       if (expectedCrc.isNotEmpty && expectedCrc != actualCrc) {
         req.response.statusCode = HttpStatus.conflict;
         req.response.headers.contentType = ContentType.json;
@@ -1193,130 +1361,147 @@ class _IoTurboEngine implements TurboEnginePlatform {
         await stageDir.create(recursive: true);
       }
       final chunkFile = File(
-        '${stageDir.path}${Platform.pathSeparator}chunk_$chunkIdx.bin',
+        '${stageDir.path}${Platform.pathSeparator}chunk_${chunkIdx.toString().padLeft(6, '0')}.part',
       );
-      await chunkFile.writeAsBytes(chunks, flush: true);
+      await chunkFile.writeAsBytes(bytes, flush: true);
 
-      // Broadcast real live receive progress to Receiver UI!
-      final sw = _incomingWatchByUpload.putIfAbsent(
+      final receivedNow = (_incomingBytesByUpload[uploadId] ?? 0) + bytes.length;
+      _incomingBytesByUpload[uploadId] = receivedNow;
+      final watch = _incomingWatchByUpload.putIfAbsent(
         uploadId,
         () => Stopwatch()..start(),
       );
-      final recBytes = (_incomingBytesByUpload[uploadId] ?? 0) + chunks.length;
-      _incomingBytesByUpload[uploadId] = recBytes;
-      final sec = max(sw.elapsedMilliseconds / 1000.0, 0.05);
-      final speed = (recBytes / (1024 * 1024)) / sec;
+      final sec = max(watch.elapsedMilliseconds / 1000.0, 0.05);
+      final speed = (receivedNow / (1024 * 1024)) / sec;
 
       _incomingProgressController.add(
         RealTransferProgress(
           transferId: uploadId,
-          fileName: fileName,
+          fileName: _sanitizeName(fileName),
           peerName: senderName,
-          transferredBytes: totalBytes > 0 ? min(recBytes, totalBytes) : recBytes,
-          totalBytes: totalBytes > 0 ? totalBytes : recBytes,
+          transferredBytes: totalBytes > 0
+              ? min(receivedNow, totalBytes)
+              : receivedNow,
+          totalBytes: totalBytes > 0 ? totalBytes : receivedNow,
           speedMBps: speed,
-          activeStreams: 4,
+          activeStreams: 8,
           isOutgoing: false,
           completed: false,
         ),
       );
 
+      req.response.statusCode = HttpStatus.ok;
       req.response.headers.contentType = ContentType.json;
       req.response.write(
-        jsonEncode({
-          'ok': true,
-          'chunk': chunkIdx,
-          'sizeBytes': chunks.length,
-          'crc32': actualCrc,
-        }),
+        jsonEncode({'ok': true, 'chunk': chunkIdx, 'crc32': actualCrc}),
       );
       await req.response.close();
       return;
     }
 
-    // Atomic Commit for Chunked Upload
+    // 7. Streaming Atomic Commit (assembles chunks via stream -> zero OOM!)
     if (path == '/api/turbodrop/commit-upload' && req.method == 'POST') {
-      final body = jsonDecode(await utf8.decoder.bind(req).join())
-          as Map<String, dynamic>;
-      final uploadId = _sanitizeName((body['uploadId'] ?? '').toString());
-      final safeName = _sanitizeName((body['fileName'] ?? 'file.bin').toString());
-      final senderName = (body['senderName'] ?? 'Nearby Device').toString();
-      final totalChunks = (body['totalChunks'] as int?) ?? 0;
-      final vaultToVault = body['vaultToVault'] == true;
+      final body = await utf8.decoder.bind(req).join();
+      final decoded = jsonDecode(body) as Map<String, dynamic>;
+      final uploadId = _sanitizeName((decoded['uploadId'] ?? '').toString());
+      final fileName = _sanitizeName(
+        (decoded['fileName'] ?? 'TurboDrop_File').toString(),
+      );
+      final senderName = (decoded['senderName'] ?? 'Nearby Device').toString();
+      final vaultToVault = decoded['vaultToVault'] == true;
+      final totalChunks = (decoded['totalChunks'] as num?)?.toInt() ?? 0;
 
       final dir = _storageDir();
-      if (!await dir.exists()) await dir.create(recursive: true);
       final stageDir = Directory(
         '${dir.path}${Platform.pathSeparator}.td_stage_$uploadId',
       );
-      final finalFile = File('${dir.path}${Platform.pathSeparator}$safeName');
-      final partFile = File('${finalFile.path}.tdpart');
+      if (!await stageDir.exists()) {
+        req.response.statusCode = HttpStatus.badRequest;
+        req.response.write(
+          jsonEncode({'ok': false, 'error': 'Missing staged chunks'}),
+        );
+        await req.response.close();
+        return;
+      }
 
+      final partFile = File(
+        '${dir.path}${Platform.pathSeparator}$fileName.tdpart',
+      );
       final sink = partFile.openWrite(mode: FileMode.write);
-      var rollingCrc = 0;
-      var totalSize = 0;
+      var totalLen = 0;
+      var crcState = 0;
       try {
         for (var i = 0; i < totalChunks; i++) {
           final cf = File(
-            '${stageDir.path}${Platform.pathSeparator}chunk_$i.bin',
+            '${stageDir.path}${Platform.pathSeparator}chunk_${i.toString().padLeft(6, '0')}.part',
           );
           if (!await cf.exists()) {
             await sink.close();
-            req.response.statusCode = HttpStatus.badRequest;
+            await partFile.delete();
+            req.response.statusCode = HttpStatus.conflict;
             req.response.write(
               jsonEncode({'ok': false, 'error': 'Missing chunk $i'}),
             );
             await req.response.close();
             return;
           }
-          final data = await cf.readAsBytes();
-          rollingCrc = Crc32.compute(data, rollingCrc);
-          totalSize += data.length;
-          sink.add(data);
+          await for (final buf in cf.openRead()) {
+            crcState = Crc32.compute(buf, crcState);
+            totalLen += buf.length;
+            sink.add(buf);
+          }
         }
         await sink.flush();
       } finally {
         await sink.close();
       }
 
-      final archiveOk = await ArchiveIntegrityValidator.verifyFileIntegrity(
+      final archiveValid = await ArchiveIntegrityValidator.verifyFileIntegrity(
         partFile,
-        expectedSize: totalSize,
+        expectedSize: totalLen,
       );
-      if (!archiveOk) {
+      if (!archiveValid) {
+        await partFile.delete();
         req.response.statusCode = HttpStatus.unprocessableEntity;
-        req.response.headers.contentType = ContentType.json;
         req.response.write(
           jsonEncode({
             'ok': false,
-            'error': 'ZIP/APK archive integrity check failed',
+            'error': 'Archive ZIP/APK structural integrity check failed',
           }),
         );
         await req.response.close();
         return;
       }
 
-      if (await finalFile.exists()) await finalFile.delete();
+      final finalFile = File('${dir.path}${Platform.pathSeparator}$fileName');
+      if (await finalFile.exists()) {
+        await finalFile.delete();
+      }
       await partFile.rename(finalFile.path);
-      if (await stageDir.exists()) await stageDir.delete(recursive: true);
+      try {
+        await stageDir.delete(recursive: true);
+      } catch (_) {}
 
-      final sw = _incomingWatchByUpload.remove(uploadId);
-      _incomingBytesByUpload.remove(uploadId);
-      final sec = max((sw?.elapsedMilliseconds ?? 50) / 1000.0, 0.05);
-      final avgSpeed = (totalSize / (1024 * 1024)) / sec;
-
-      final crcHex = rollingCrc.toRadixString(16).padLeft(8, '0').toUpperCase();
+      final fullCrc = crcState
+          .toRadixString(16)
+          .padLeft(8, '0')
+          .toUpperCase();
       _receivedCount++;
+
+      final watch = _incomingWatchByUpload.remove(uploadId);
+      _incomingBytesByUpload.remove(uploadId);
+      final sec = max((watch?.elapsedMilliseconds ?? 100) / 1000.0, 0.05);
+      final avgSpeed = (totalLen / (1024 * 1024)) / sec;
 
       _incomingProgressController.add(
         RealTransferProgress(
           transferId: uploadId,
-          fileName: safeName,
+          fileName: fileName,
           peerName: senderName,
-          transferredBytes: totalSize,
-          totalBytes: totalSize,
+          transferredBytes: totalLen,
+          totalBytes: totalLen,
           speedMBps: avgSpeed,
-          activeStreams: 4,
+          activeStreams: 8,
           isOutgoing: false,
           completed: true,
         ),
@@ -1324,70 +1509,23 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
       _fileController.add(
         IncomingWebFile(
-          fileName: safeName,
-          sizeBytes: totalSize,
+          fileName: fileName,
+          sizeBytes: totalLen,
           savedPath: finalFile.path,
-          checksumHex: crcHex,
+          checksumHex: fullCrc,
           senderName: senderName,
           vaultToVault: vaultToVault,
         ),
       );
 
+      req.response.statusCode = HttpStatus.ok;
       req.response.headers.contentType = ContentType.json;
       req.response.write(
         jsonEncode({
           'ok': true,
-          'fileName': safeName,
-          'sizeBytes': totalSize,
-          'crc32': crcHex,
-          'archiveVerified': true,
           'savedPath': finalFile.path,
-        }),
-      );
-      await req.response.close();
-      return;
-    }
-
-    if (path == '/api/turbodrop/upload' && req.method == 'POST') {
-      final rawName =
-          req.headers.value('x-turbo-file-name') ??
-          req.uri.queryParameters['name'] ??
-          'turbodrop_${DateTime.now().millisecondsSinceEpoch}.bin';
-      final safeName = _sanitizeName(rawName);
-      final chunks = <int>[];
-      await for (final data in req) {
-        chunks.addAll(data);
-      }
-      final digest = Crc32.hex(chunks);
-      String savedPath = 'memory://$safeName';
-      try {
-        final dir = _storageDir();
-        if (!await dir.exists()) await dir.create(recursive: true);
-        final finalFile = File('${dir.path}${Platform.pathSeparator}$safeName');
-        final partFile = File('${finalFile.path}.tdpart');
-        await partFile.writeAsBytes(chunks, flush: true);
-        if (await finalFile.exists()) await finalFile.delete();
-        await partFile.rename(finalFile.path);
-        savedPath = finalFile.path;
-      } catch (_) {}
-      _receivedCount++;
-      _fileController.add(
-        IncomingWebFile(
-          fileName: safeName,
-          sizeBytes: chunks.length,
-          savedPath: savedPath,
-          checksumHex: digest,
-          senderName: 'Web Drop Browser',
-        ),
-      );
-      req.response.headers.contentType = ContentType.json;
-      req.response.write(
-        jsonEncode({
-          'ok': true,
-          'fileName': safeName,
-          'sizeBytes': chunks.length,
-          'checksum': digest,
-          'savedPath': savedPath,
+          'sizeBytes': totalLen,
+          'crc32': fullCrc,
         }),
       );
       await req.response.close();
@@ -1395,85 +1533,170 @@ class _IoTurboEngine implements TurboEnginePlatform {
     }
 
     req.response.statusCode = HttpStatus.notFound;
-    req.response.write('TurboDrop endpoint not found');
     await req.response.close();
   }
 
-  String _buildResilientWebDropPortalHtml(String deviceName) {
+  /// Apple-style Mobile-First Bidirectional iPhone Safari & Web Bridge Portal:
+  /// - Works directly inside iPhone Safari (ZERO App Store install, 0 MB 4G data!)
+  /// - Authenticated by per-session cryptographic token (`TOKEN`)
+  /// - Supports sending multiple iPhone Photos, 4K Videos, Audio & Files -> Android
+  ///   (triggers Android's SHAREit-style Live Transfer Screen via `/session-start`!)
+  /// - Supports downloading Android's shared files directly to iPhone Photos/Files!
+  String _buildIphoneAndWebDropPortalHtml(String deviceName, String token) {
+    final safeName = htmlEscape.convert(deviceName);
+    final safeToken = htmlEscape.convert(token);
     return '''<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>TurboDrop Resilient Browser — $deviceName</title>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
+<title>TurboDrop 🍎 iPhone ↔ Android</title>
 <style>
-  body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#060B18;color:#F3F7FF;padding:16px}
-  .wrap{max-width:620px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
-  .card{background:#0E172C;border:1px solid #1E3258;border-radius:20px;padding:20px}
-  h1{margin:0 0 6px;background:linear-gradient(90deg,#00F0FF,#3B82F6);-webkit-background-clip:text;-webkit-text-fill-color:transparent;font-size:22px}
-  h2{margin:0 0 10px;font-size:15px;color:#00F0FF}
-  p{color:#94A3C8;font-size:13px;margin:0 0 10px}
-  .drop{display:block;border:2px dashed #00F0FF;border-radius:16px;padding:22px 14px;background:rgba(0,240,255,.05);cursor:pointer;text-align:center}
-  button{background:linear-gradient(90deg,#00F0FF,#3B82F6);color:#041016;font-weight:800;border:0;border-radius:12px;padding:11px 16px;font-size:13px;cursor:pointer}
-  .bar-wrap{height:10px;background:#060B18;border-radius:99px;overflow:hidden;margin:10px 0}
-  .bar{height:100%;width:0%;background:linear-gradient(90deg,#00F0FF,#10E89A);transition:width .2s}
-  .file-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid #1E3258;font-size:13px}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;background:#070B16;color:#F8FAFC;margin:0;padding:18px 14px 40px}
+  .wrap{max-width:560px;margin:0 auto}
+  .hero{background:linear-gradient(135deg,#0EA5E9 0%,#6366F1 55%,#A855F7 100%);border-radius:24px;padding:20px;margin-bottom:16px;box-shadow:0 12px 32px rgba(14,165,233,.28)}
+  .hero h1{margin:0 0 6px;font-size:21px;font-weight:900}
+  .hero p{margin:0;font-size:13px;opacity:.92;line-height:1.5}
+  .badge{display:inline-block;background:rgba(255,255,255,.2);padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;margin-top:10px}
+  .card{background:#11182C;border:1px solid #223055;border-radius:22px;padding:18px;margin-bottom:14px}
+  .card h2{margin:0 0 8px;font-size:16px;font-weight:800;color:#38BDF8}
+  .hint{margin:0 0 12px;font-size:12px;color:#94A3B8;line-height:1.5}
+  .pick-btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;padding:16px;border-radius:16px;border:none;background:linear-gradient(135deg,#00F0FF,#3B82F6);color:#040814;font-size:15px;font-weight:900;cursor:pointer}
+  .sub-btn{width:100%;margin-top:10px;padding:12px;border-radius:14px;border:1px solid #38BDF8;background:rgba(56,189,248,.12);color:#38BDF8;font-size:13px;font-weight:800;cursor:pointer}
+  input[type=file]{display:none}
+  .bar-bg{height:10px;background:#070B16;border-radius:99px;overflow:hidden;margin:12px 0 6px}
+  .bar{height:100%;width:0;background:linear-gradient(90deg,#00F0FF,#22C55E);transition:width .15s}
+  .status{font-size:12.5px;font-weight:700;color:#38BDF8;min-height:18px}
+  .file-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px;background:#0B1222;border:1px solid #1E293B;border-radius:14px;margin-top:8px}
+  .fname{font-size:13px;font-weight:800;word-break:break-all}
+  .fmeta{font-size:11px;color:#94A3B8;margin-top:2px}
+  .dl-btn{background:#22C55E;color:#04110A;border:none;border-radius:12px;padding:9px 14px;font-weight:900;font-size:12px;text-decoration:none;white-space:nowrap}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="card">
-    <h1>⚡ TurboDrop — $deviceName</h1>
-    <p>نقل مباشر على الشبكة المحلية مع فحص CRC32 واستكمال تلقائي ضد انقطاع الشبكة.</p>
+  <div class="hero">
+    <h1>⚡ TurboDrop • بوابة الآيفون 🍎</h1>
+    <p>متصل محلياً بجهاز: <b>$safeName</b><br>نقل فائق السرعة بين iPhone و Android بدون إنترنت وبدون استهلاك باقة.</p>
+    <span class="badge">🔒 جلسة مؤمّنة برمز مصادقة خاص • 0 MB Data</span>
   </div>
+
   <div class="card">
-    <h2>📤 إرسال ملفات إلى $deviceName</h2>
-    <label class="drop" for="fileInput">
-      <div style="font-size:30px">🚀</div>
-      <div style="font-weight:700;margin-top:6px">اختر ملفاً للإرسال الآمن</div>
-      <input id="fileInput" type="file" style="display:none" />
-    </label>
-    <button style="width:100%;margin-top:10px" onclick="startUpload()">إرسال الآن ⚡</button>
-    <div class="bar-wrap"><div id="upBar" class="bar"></div></div>
-    <div id="upStatus" style="font-size:12px;color:#10E89A"></div>
+    <h2>📤 إرسال من الآيفون إلى الأندرويد</h2>
+    <p class="hint">اختر صوراً، فيديوهات 4K، أو ملفات من مكتبة الصور أو تطبيق «الملفات» — ستظهر فوراً على شاشة النقل في الأندرويد!</p>
+    <input type="file" id="iphonePicker" multiple accept="*/*" onchange="sendFromIphone(this.files)"/>
+    <button class="pick-btn" onclick="document.getElementById('iphonePicker').click()">📷 اختر صور أو فيديوهات أو ملفات للإرسال</button>
+    <div class="bar-bg"><div id="upBar" class="bar"></div></div>
+    <div id="upStatus" class="status">جاهز لاستقبال ملفاتك من الآيفون...</div>
+    <div id="upQueue"></div>
   </div>
+
   <div class="card">
-    <h2>📥 تحميل الملفات المحددة من $deviceName</h2>
-    <div id="fileList">جاري التحميل...</div>
-    <div class="bar-wrap"><div id="dlBar" class="bar"></div></div>
-    <div id="dlStatus" style="font-size:12px;color:#00F0FF"></div>
+    <h2>📥 استقبال ملفات من الأندرويد</h2>
+    <p class="hint">أي ملفات حدّدها جهاز الأندرويد تظهر هنا تلقائياً — اضغط «حفظ» لتنزيلها مباشرة على الآيفون.</p>
+    <div id="fileList">جاري تحميل القائمة...</div>
+    <button class="sub-btn" onclick="loadFiles()">🔄 تحديث قائمة ملفات الأندرويد</button>
   </div>
 </div>
+
 <script>
+const TOKEN = '$safeToken';
 const CHUNK_SIZE = 512 * 1024;
-const CRC_TABLE = (() => { const t = new Uint32Array(256); for(let i=0;i<256;i++){let c=i;for(let k=0;k<8;k++)c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);t[i]=c>>>0;} return t; })();
+const CRC_TABLE = (()=>{const t=new Uint32Array(256);for(let i=0;i<256;i++){let c=i;for(let k=0;k<8;k++)c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);t[i]=c>>>0;}return t;})();
 function crc32Hex(u8){let c=0xFFFFFFFF;for(let i=0;i<u8.length;i++)c=CRC_TABLE[(c^u8[i])&0xFF]^(c>>>8);return((c^0xFFFFFFFF)>>>0).toString(16).padStart(8,'0').toUpperCase();}
-async function startUpload(){
-  const file=document.getElementById('fileInput').files[0]; if(!file) return;
-  const totalChunks=Math.max(1,Math.ceil(file.size/CHUNK_SIZE));
-  const uploadId='web_'+Date.now();
-  for(let i=0;i<totalChunks;i++){
-    const slice=new Uint8Array(await file.slice(i*CHUNK_SIZE,Math.min(file.size,(i+1)*CHUNK_SIZE)).arrayBuffer());
-    const crc=crc32Hex(slice);
-    await fetch('/api/turbodrop/upload-chunk?uploadId='+uploadId+'&chunk='+i+'&crc32='+crc,{
-      method:'POST',headers:{'X-Turbo-Upload-Id':uploadId,'X-Turbo-Chunk-Index':String(i),'X-Turbo-Total-Bytes':String(file.size),'X-Turbo-File-Name':encodeURIComponent(file.name),'X-Chunk-CRC32':crc},body:slice
+function fmt(b){if(b<1024)return b+' B';if(b<1048576)return (b/1024).toFixed(1)+' KB';return (b/1048576).toFixed(2)+' MB';}
+
+async function sendFromIphone(fileList){
+  const files = Array.from(fileList || []);
+  if(!files.length) return;
+  const sessionId = 'ios_' + Date.now();
+  const totalBatchBytes = files.reduce((s,f)=>s+f.size, 0);
+  let sentBatchBytes = 0;
+
+  // Notify Android to immediately open SHAREit-style Live Transfer Screen!
+  try{
+    await fetch('/api/turbodrop/session-start?token='+encodeURIComponent(TOKEN),{
+      method:'POST',
+      headers:{'Content-Type':'application/json','X-Turbo-Token':TOKEN},
+      body:JSON.stringify({
+        sessionId,
+        senderName:'🍎 iPhone Safari',
+        files:files.map(f=>({name:f.name,sizeBytes:f.size,category:'iPhone'}))
+      })
     });
-    const pct=Math.round(((i+1)/totalChunks)*100);
-    document.getElementById('upBar').style.width=pct+'%';
-    document.getElementById('upStatus').textContent='⚡ '+pct+'%';
+  }catch(_){}
+
+  const qEl = document.getElementById('upQueue');
+  qEl.innerHTML = files.map((f,idx)=>'<div class="file-row"><div><div class="fname">'+f.name+'</div><div class="fmeta" id="st_'+idx+'">⏳ '+fmt(f.size)+'</div></div></div>').join('');
+
+  for(let fi=0; fi<files.length; fi++){
+    const file = files[fi];
+    const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+    const uploadId = sessionId + '_' + fi;
+    document.getElementById('st_'+fi).textContent = '⚡ جاري الإرسال...';
+
+    for(let ci=0; ci<totalChunks; ci++){
+      const slice = new Uint8Array(await file.slice(ci*CHUNK_SIZE, Math.min(file.size,(ci+1)*CHUNK_SIZE)).arrayBuffer());
+      const crc = crc32Hex(slice);
+      let ok = false;
+      for(let attempt=1; attempt<=4; attempt++){
+        try{
+          const r = await fetch('/api/turbodrop/upload-chunk?token='+encodeURIComponent(TOKEN)+'&uploadId='+uploadId+'&chunk='+ci+'&crc32='+crc,{
+            method:'POST',
+            headers:{
+              'X-Turbo-Token':TOKEN,
+              'X-Turbo-Upload-Id':uploadId,
+              'X-Turbo-Chunk-Index':String(ci),
+              'X-Turbo-Total-Chunks':String(totalChunks),
+              'X-Turbo-Total-Bytes':String(file.size),
+              'X-Turbo-File-Name':encodeURIComponent(file.name),
+              'X-Turbo-Sender-Name':encodeURIComponent('🍎 iPhone'),
+              'X-Chunk-CRC32':crc
+            },
+            body:slice
+          });
+          if(r.ok){ ok=true; break; }
+        }catch(_){}
+        await new Promise(res=>setTimeout(res, 250*attempt));
+      }
+      if(!ok){
+        document.getElementById('st_'+fi).textContent = '❌ تعذّر الإرسال — تأكد من بقاء شاشة Safari مفتوحة';
+        return;
+      }
+      sentBatchBytes += slice.length;
+      const pct = totalBatchBytes > 0 ? Math.min(100, Math.round((sentBatchBytes/totalBatchBytes)*100)) : 100;
+      document.getElementById('upBar').style.width = pct + '%';
+      document.getElementById('upStatus').textContent = '⚡ جاري الإرسال ('+(fi+1)+'/'+files.length+'): ' + pct + '%';
+    }
+
+    const cr = await fetch('/api/turbodrop/commit-upload?token='+encodeURIComponent(TOKEN),{
+      method:'POST',
+      headers:{'Content-Type':'application/json','X-Turbo-Token':TOKEN},
+      body:JSON.stringify({uploadId,fileName:file.name,senderName:'🍎 iPhone',totalChunks})
+    });
+    const cj = await cr.json();
+    document.getElementById('st_'+fi).textContent = cj.ok ? ('✅ تم الإرسال بنجاح 100% ('+fmt(file.size)+')') : ('❌ '+cj.error);
   }
-  const r=await fetch('/api/turbodrop/commit-upload',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({uploadId,fileName:file.name,senderName:'Web Browser',totalChunks})});
-  const j=await r.json();
-  document.getElementById('upStatus').textContent=j.ok?('✅ تم الإرسال بنجاح 100% (CRC32: '+j.crc32+')'):('❌ '+j.error);
-  loadFiles();
+  document.getElementById('upStatus').textContent = '✅ اكتمل إرسال جميع الملفات ('+files.length+') إلى الأندرويد بنجاح 100%!';
 }
+
 async function loadFiles(){
-  const r=await fetch('/api/turbodrop/files'); const d=await r.json();
-  const el=document.getElementById('fileList');
-  if(!d.files||!d.files.length){el.innerHTML='<p>لا توجد ملفات محددة حالياً.</p>';return;}
-  el.innerHTML=d.files.map(f=>'<div class="file-row"><div><b>'+f.name+'</b><div style="font-size:11px;color:#94A3C8">'+(f.sizeBytes/1048576).toFixed(2)+' MB</div></div><a href="/api/turbodrop/download?name='+encodeURIComponent(f.name)+'" download><button>تحميل ⬇️</button></a></div>').join('');
+  const el = document.getElementById('fileList');
+  try{
+    const r = await fetch('/api/turbodrop/files?token='+encodeURIComponent(TOKEN),{headers:{'X-Turbo-Token':TOKEN}});
+    const d = await r.json();
+    if(!d.files || !d.files.length){
+      el.innerHTML = '<p class="hint">لا توجد ملفات محددة للإرسال من الأندرويد حالياً — اختر ملفات من الأندرويد ثم اضغط تحديث.</p>';
+      return;
+    }
+    el.innerHTML = d.files.map(f=>'<div class="file-row"><div><div class="fname">'+f.name+'</div><div class="fmeta">'+fmt(f.sizeBytes)+'</div></div><a class="dl-btn" href="/api/turbodrop/download?token='+encodeURIComponent(TOKEN)+'&name='+encodeURIComponent(f.name)+'" download>حفظ ⬇️</a></div>').join('');
+  }catch(e){
+    el.innerHTML = '<p class="hint">⚠️ تعذّر الاتصال — تأكد من اتصالك بنفس الهوتسبوت أو الواي فاي.</p>';
+  }
 }
 loadFiles();
+setInterval(loadFiles, 5000);
 </script>
 </body>
 </html>''';

@@ -39,6 +39,13 @@
 	<string>TurboDrop saves received photos and videos directly to your gallery with original timestamps.</string>
 	<key>NSContactsUsageDescription</key>
 	<string>TurboDrop transfers and merges contacts during Phone Clone.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>TurboDrop uses the camera to scan QR pairing codes for instant zero-data transfers with Android and iPhone.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSFaceIDUsageDescription</key>
 	<string>TurboDrop uses Face ID to protect your encrypted Stealth Vault.</string>
 	<key>UIFileSharingEnabled</key>

@@ -4,14 +4,14 @@ enum SpeedProfile {
   ecoBackground;
 
   int get maxStreams => switch (this) {
-    SpeedProfile.hyperTurbo => 16,
-    SpeedProfile.turboStandard => 8,
-    SpeedProfile.ecoBackground => 2,
+    SpeedProfile.hyperTurbo => 8,
+    SpeedProfile.turboStandard => 4,
+    SpeedProfile.ecoBackground => 1,
   };
 
   int get chunkSizeKb => switch (this) {
-    SpeedProfile.hyperTurbo => 4096,
-    SpeedProfile.turboStandard => 1024,
+    SpeedProfile.hyperTurbo => 1024,
+    SpeedProfile.turboStandard => 512,
     SpeedProfile.ecoBackground => 256,
   };
 
@@ -43,6 +43,7 @@ class PeerDevice {
     required this.protocolLabel,
     required this.linkBand,
     required this.estimatedMbps,
+    this.sessionToken = '',
     this.isTrusted = false,
     this.supports5Ghz = true,
     this.supportsWebDrop = true,
@@ -56,11 +57,17 @@ class PeerDevice {
   final String protocolLabel;
   final String linkBand;
   final int estimatedMbps;
+  final String sessionToken;
   final bool isTrusted;
   final bool supports5Ghz;
   final bool supportsWebDrop;
 
-  PeerDevice copyWith({bool? isTrusted, String? linkBand, int? estimatedMbps}) {
+  PeerDevice copyWith({
+    bool? isTrusted,
+    String? linkBand,
+    int? estimatedMbps,
+    String? sessionToken,
+  }) {
     return PeerDevice(
       id: id,
       name: name,
@@ -70,6 +77,7 @@ class PeerDevice {
       protocolLabel: protocolLabel,
       linkBand: linkBand ?? this.linkBand,
       estimatedMbps: estimatedMbps ?? this.estimatedMbps,
+      sessionToken: sessionToken ?? this.sessionToken,
       isTrusted: isTrusted ?? this.isTrusted,
       supports5Ghz: supports5Ghz,
       supportsWebDrop: supportsWebDrop,

@@ -1,8 +1,8 @@
 import 'models.dart';
 
-/// Bi-directional QR Pairing Payload shared between Sender & Receiver.
-/// Encodes direct LAN/Hotspot IP, port, optional LocalOnlyHotspot SSID/password,
-/// device name, role (`send` or `receive`), negotiated speed profile, and vault flag.
+/// Bi-directional Authenticated QR Pairing Payload shared between Sender & Receiver.
+/// Encodes direct LAN/Hotspot IP, port, cryptographic per-session token (`tok`),
+/// optional LocalOnlyHotspot SSID/password, device name, role, speed profile, and vault flag.
 class TurboQrPayload {
   const TurboQrPayload({
     required this.ip,
@@ -10,6 +10,7 @@ class TurboQrPayload {
     required this.deviceName,
     required this.role,
     required this.speedProfile,
+    this.sessionToken = '',
     this.hotspotSsid = '',
     this.hotspotPassword = '',
     this.vaultToVault = false,
@@ -18,12 +19,9 @@ class TurboQrPayload {
   final String ip;
   final int port;
   final String deviceName;
-
-  /// `'send'` when sender displays QR (receiver scans and pulls staged files),
-  /// `'receive'` when receiver displays QR (sender scans and pushes files).
   final String role;
-
   final SpeedProfile speedProfile;
+  final String sessionToken;
   final String hotspotSsid;
   final String hotspotPassword;
   final bool vaultToVault;
@@ -38,6 +36,7 @@ class TurboQrPayload {
       'name': deviceName,
       'role': role,
       'mode': _encodeSpeed(speedProfile),
+      if (sessionToken.isNotEmpty) 'tok': sessionToken,
       if (hotspotSsid.isNotEmpty) 'ssid': hotspotSsid,
       if (hotspotPassword.isNotEmpty) 'pass': hotspotPassword,
       if (vaultToVault) 'vault': '1',
@@ -47,6 +46,28 @@ class TurboQrPayload {
       host: 'pair',
       queryParameters: params,
     ).toString();
+  }
+
+  /// Standard ISO Wi-Fi QR string natively recognized by iPhone Camera & Android!
+  static String buildWifiQr({
+    required String ssid,
+    required String password,
+  }) {
+    String esc(String v) => v
+        .replaceAll(r'\', r'\\')
+        .replaceAll(';', r'\;')
+        .replaceAll(',', r'\,')
+        .replaceAll(':', r'\:');
+    return 'WIFI:T:WPA;S:${esc(ssid)};P:${esc(password)};;';
+  }
+
+  /// Standard Safari URL QR string for zero-install iPhone ↔ Android transfers!
+  static String buildIphoneBridgeUrl({
+    required String ip,
+    required int port,
+    required String token,
+  }) {
+    return 'http://$ip:$port/ios?token=${Uri.encodeQueryComponent(token)}';
   }
 
   static TurboQrPayload? tryParse(String raw) {
@@ -77,6 +98,7 @@ class TurboQrPayload {
       final name = (uri.queryParameters['name'] ?? 'TurboDrop Peer').trim();
       final role = (uri.queryParameters['role'] ?? 'receive').trim();
       final mode = _decodeSpeed(uri.queryParameters['mode'] ?? '');
+      final tok = (uri.queryParameters['tok'] ?? '').trim();
       final ssid = (uri.queryParameters['ssid'] ?? '').trim();
       final pass = (uri.queryParameters['pass'] ?? '').trim();
       final vault = uri.queryParameters['vault'] == '1';
@@ -86,13 +108,14 @@ class TurboQrPayload {
         deviceName: name.isEmpty ? 'TurboDrop Peer' : name,
         role: role == 'send' ? 'send' : 'receive',
         speedProfile: mode,
+        sessionToken: tok,
         hotspotSsid: ssid,
         hotspotPassword: pass,
         vaultToVault: vault,
       );
     }
 
-    // Also support scanning a plain http://<ip>:<port> Web Drop QR code!
+    // Also support scanning a plain http://<ip>:<port>/ios?token=... URL!
     if ((uri.scheme == 'http' || uri.scheme == 'https') &&
         uri.host.isNotEmpty) {
       return TurboQrPayload(
@@ -101,6 +124,7 @@ class TurboQrPayload {
         deviceName: 'TurboDrop Peer',
         role: 'receive',
         speedProfile: SpeedProfile.hyperTurbo,
+        sessionToken: (uri.queryParameters['token'] ?? '').trim(),
       );
     }
 

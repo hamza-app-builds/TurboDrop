@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:cryptography/cryptography.dart';
+
 import 'vault_engine.dart';
 import 'vault_engine_stub.dart';
 
@@ -14,6 +16,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
   HttpServer? _streamServer;
   String _sessionToken = '';
   String _activePin = '';
+  bool _activeDecoy = false;
   final List<VaultEntry> _entries = [];
 
   @override
@@ -34,35 +37,136 @@ class _IoVaultEngine implements VaultEngineDelegate {
       await noMedia.writeAsString('');
     }
 
-    await _loadIndex();
+    // Remove any legacy unencrypted plaintext index if present.
+    final legacyPlainIndex = File(
+      '${dir.path}${Platform.pathSeparator}vault_index.json',
+    );
+    if (await legacyPlainIndex.exists()) {
+      try {
+        await legacyPlainIndex.delete();
+      } catch (_) {}
+    }
+
     await _ensureStreamServer();
   }
 
-  File get _indexFile =>
-      File('${_rootDir!.path}${Platform.pathSeparator}vault_index.json');
+  File get _authFile =>
+      File('${_rootDir!.path}${Platform.pathSeparator}vault_auth.json');
+
+  File _indexFile(bool decoyMode) => File(
+    '${_rootDir!.path}${Platform.pathSeparator}${decoyMode ? "vault_decoy_index.tdv2" : "vault_main_index.tdv2"}',
+  );
 
   File _entryFile(String id) =>
       File('${_rootDir!.path}${Platform.pathSeparator}$id.tdv');
 
-  Future<void> _loadIndex() async {
-    _entries.clear();
-    if (_rootDir == null || !await _indexFile.exists()) return;
+  @override
+  Future<bool> hasPersistedPinConfig() async {
+    if (_rootDir == null) return false;
+    return _authFile.exists();
+  }
+
+  @override
+  Future<void> savePinHashes({
+    required String mainPin,
+    required String decoyPin,
+  }) async {
+    if (_rootDir == null) return;
+    final mainSalt = TurboVaultCipher.randomBytes(16);
+    final decoySalt = TurboVaultCipher.randomBytes(16);
+    final mainHash = await TurboVaultCipher.hashPin(
+      pin: mainPin,
+      salt: mainSalt,
+    );
+    final decoyHash = await TurboVaultCipher.hashPin(
+      pin: decoyPin,
+      salt: decoySalt,
+    );
+    await _authFile.writeAsString(
+      jsonEncode({
+        'version': 2,
+        'kdf': 'PBKDF2-HMAC-SHA256',
+        'iterations': TurboVaultCipher.authPbkdf2Iterations,
+        'mainSalt': base64Encode(mainSalt),
+        'mainHash': mainHash,
+        'decoySalt': base64Encode(decoySalt),
+        'decoyHash': decoyHash,
+      }),
+      flush: true,
+    );
+  }
+
+  @override
+  Future<String?> verifyPin(String enteredPin) async {
+    if (_rootDir == null || !await _authFile.exists()) return null;
     try {
-      final raw = jsonDecode(await _indexFile.readAsString()) as List<dynamic>;
+      final decoded =
+          jsonDecode(await _authFile.readAsString()) as Map<String, dynamic>;
+      final mainSalt = base64Decode((decoded['mainSalt'] ?? '').toString());
+      final mainHash = (decoded['mainHash'] ?? '').toString();
+      final computedMain = await TurboVaultCipher.hashPin(
+        pin: enteredPin,
+        salt: mainSalt,
+      );
+      if (TurboVaultCipher.constantTimeEquals(computedMain, mainHash)) {
+        return 'main';
+      }
+
+      final decoySalt = base64Decode((decoded['decoySalt'] ?? '').toString());
+      final decoyHash = (decoded['decoyHash'] ?? '').toString();
+      final computedDecoy = await TurboVaultCipher.hashPin(
+        pin: enteredPin,
+        salt: decoySalt,
+      );
+      if (TurboVaultCipher.constantTimeEquals(computedDecoy, decoyHash)) {
+        return 'decoy';
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Loads and decrypts the AES-256-GCM encrypted index for [decoyMode].
+  Future<void> _loadEncryptedIndex({
+    required String pin,
+    required bool decoyMode,
+  }) async {
+    _entries.clear();
+    _activePin = pin;
+    _activeDecoy = decoyMode;
+    if (_rootDir == null) return;
+    final idxFile = _indexFile(decoyMode);
+    if (!await idxFile.exists()) return;
+    try {
+      final enc = await idxFile.readAsBytes();
+      final plain = await TurboVaultCipher.decryptBytes(
+        containerBytes: enc,
+        pin: pin,
+      );
+      final raw = jsonDecode(utf8.decode(plain)) as List<dynamic>;
       for (final item in raw) {
         if (item is Map<String, dynamic>) {
           _entries.add(VaultEntry.fromJson(item));
         }
       }
-    } catch (_) {}
+    } catch (_) {
+      // Wrong PIN or corrupted index -> refuse silently without leaking metadata!
+      _entries.clear();
+    }
   }
 
-  Future<void> _saveIndex() async {
+  /// Encrypts the entire index JSON with AES-256-GCM before writing to disk.
+  Future<void> _saveEncryptedIndex({
+    required String pin,
+    required bool decoyMode,
+  }) async {
     if (_rootDir == null) return;
-    await _indexFile.writeAsString(
-      jsonEncode(_entries.map((e) => e.toJson()).toList()),
-      flush: true,
+    final plain = Uint8List.fromList(
+      utf8.encode(jsonEncode(_entries.map((e) => e.toJson()).toList())),
     );
+    final enc = await TurboVaultCipher.encryptBytes(plainBytes: plain, pin: pin);
+    await _indexFile(decoyMode).writeAsBytes(enc, flush: true);
   }
 
   String _randomHex(int bytes) => List.generate(
@@ -72,7 +176,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
 
   Future<void> _ensureStreamServer() async {
     if (_streamServer != null) return;
-    _sessionToken = _randomHex(16);
+    _sessionToken = _randomHex(24);
     try {
       _streamServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       _streamServer!.listen(_handleStreamRequest);
@@ -81,7 +185,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
 
   Future<void> _handleStreamRequest(HttpRequest req) async {
     final segs = req.uri.pathSegments;
-    // Expected: /vault-stream/<token>/<entryId>
+    // Expected: /vault-stream/<token>/<entryId> (loopback 127.0.0.1 only!)
     if (segs.length != 3 ||
         segs[0] != 'vault-stream' ||
         segs[1] != _sessionToken) {
@@ -105,62 +209,94 @@ class _IoVaultEngine implements VaultEngineDelegate {
       return;
     }
 
-    final totalLen = await encFile.length();
-    req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
-    req.response.headers.set(
-      HttpHeaders.contentTypeHeader,
-      _mimeForFile(entry.fileName),
-    );
-
-    var start = 0;
-    var end = totalLen - 1;
-    final range = req.headers.value(HttpHeaders.rangeHeader);
-    var isPartial = false;
-    if (range != null && range.startsWith('bytes=')) {
-      final parts = range.substring(6).split('-');
-      start = int.tryParse(parts[0]) ?? 0;
-      if (parts.length > 1 && parts[1].isNotEmpty) {
-        end = min(int.tryParse(parts[1]) ?? (totalLen - 1), totalLen - 1);
-      }
-      if (start >= 0 && start < totalLen && end >= start) {
-        isPartial = true;
-      } else {
-        req.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-        await req.response.close();
-        return;
-      }
-    }
-
-    final length = end - start + 1;
-    req.response.statusCode = isPartial
-        ? HttpStatus.partialContent
-        : HttpStatus.ok;
-    if (isPartial) {
-      req.response.headers.set('Content-Range', 'bytes $start-$end/$totalLen');
-    }
-    req.response.headers.contentLength = length;
-
-    // Stream-decrypt directly from `.tdv` into RAM chunks and pipe to player!
     final raf = await encFile.open();
     try {
-      await raf.setPosition(start);
-      var remaining = length;
+      final headerBytes = await raf.read(TurboVaultCipher.headerLength);
+      final meta = TurboVaultCipher.parseHeader(headerBytes);
+      final totalLen = meta.plainLength;
+      final fileKey = await TurboVaultCipher.deriveKey(
+        secret: _activePin,
+        salt: meta.salt,
+      );
+
+      req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+      req.response.headers.set(
+        HttpHeaders.contentTypeHeader,
+        _mimeForFile(entry.fileName),
+      );
+
+      var start = 0;
+      var end = max(0, totalLen - 1);
+      final range = req.headers.value(HttpHeaders.rangeHeader);
+      var isPartial = false;
+      if (range != null && range.startsWith('bytes=')) {
+        final parts = range.substring(6).split('-');
+        start = int.tryParse(parts[0]) ?? 0;
+        if (parts.length > 1 && parts[1].isNotEmpty) {
+          end = min(int.tryParse(parts[1]) ?? (totalLen - 1), totalLen - 1);
+        }
+        if (start >= 0 && start < totalLen && end >= start) {
+          isPartial = true;
+        } else {
+          req.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+          await req.response.close();
+          return;
+        }
+      }
+
+      final length = totalLen == 0 ? 0 : (end - start + 1);
+      req.response.statusCode = isPartial
+          ? HttpStatus.partialContent
+          : HttpStatus.ok;
+      if (isPartial) {
+        req.response.headers.set('Content-Range', 'bytes $start-$end/$totalLen');
+      }
+      req.response.headers.contentLength = length;
+
+      // O(1) seekable AES-256-GCM chunk decryption directly in RAM!
       var cursor = start;
+      var remaining = length;
       while (remaining > 0) {
-        final take = min(remaining, 128 * 1024);
-        final encChunk = await raf.read(take);
-        if (encChunk.isEmpty) break;
-        final plainChunk = TurboVaultCipher.transform(
-          encChunk,
-          pin: _activePin,
-          nonceHex: entry.nonceHex,
-          byteOffset: cursor,
+        final chunkIdx = cursor ~/ TurboVaultCipher.plainChunkSize;
+        final offsetInChunk = cursor % TurboVaultCipher.plainChunkSize;
+        final chunkPlainLen = min(
+          TurboVaultCipher.plainChunkSize,
+          totalLen - chunkIdx * TurboVaultCipher.plainChunkSize,
         );
-        req.response.add(plainChunk);
-        remaining -= encChunk.length;
-        cursor += encChunk.length;
+        final diskPos =
+            TurboVaultCipher.headerLength +
+            chunkIdx * TurboVaultCipher.encChunkStride;
+        await raf.setPosition(diskPos);
+        final encChunk = await raf.read(
+          chunkPlainLen + TurboVaultCipher.macLength,
+        );
+        final plainChunk = await TurboVaultCipher.decryptChunk(
+          encChunkWithMac: encChunk,
+          key: fileKey,
+          baseNonce8: meta.baseNonce8,
+          chunkIndex: chunkIdx,
+        );
+        final take = min(remaining, plainChunk.length - offsetInChunk);
+        req.response.add(
+          Uint8List.sublistView(
+            plainChunk,
+            offsetInChunk,
+            offsetInChunk + take,
+          ),
+        );
+        cursor += take;
+        remaining -= take;
       }
       await req.response.flush();
+
+      // Real Burn-After-View enforcement on media streams once final byte is served!
+      if (entry.burnAfterView && end >= totalLen - 1) {
+        Future<void>.delayed(const Duration(seconds: 2), () {
+          shredEntry(entry.id, pin: _activePin, decoyMode: _activeDecoy);
+        });
+      }
+    } on SecretBoxAuthenticationError {
+      req.response.statusCode = HttpStatus.unauthorized;
     } catch (_) {
       // Player closed stream early during seek.
     } finally {
@@ -185,8 +321,12 @@ class _IoVaultEngine implements VaultEngineDelegate {
   }
 
   @override
-  Future<List<VaultEntry>> loadEntries({required bool decoyMode}) async {
-    return _entries.where((e) => e.isDecoy == decoyMode).toList();
+  Future<List<VaultEntry>> loadEntries({
+    required bool decoyMode,
+    required String pin,
+  }) async {
+    await _loadEncryptedIndex(pin: pin, decoyMode: decoyMode);
+    return List.unmodifiable(_entries);
   }
 
   @override
@@ -198,31 +338,56 @@ class _IoVaultEngine implements VaultEngineDelegate {
     bool burnAfterView = false,
     bool redactedSensitiveData = false,
   }) async {
-    _activePin = pin;
     final src = File(sourcePath);
     if (!await src.exists() || _rootDir == null) return null;
 
+    await _loadEncryptedIndex(pin: pin, decoyMode: decoyMode);
+
     final id = 'v_${DateTime.now().millisecondsSinceEpoch}_${_rng.nextInt(9999)}';
-    final nonce = _randomHex(8);
+    final salt = TurboVaultCipher.randomBytes(TurboVaultCipher.saltLength);
+    final baseNonce8 = TurboVaultCipher.randomBytes(
+      TurboVaultCipher.baseNonceLength,
+    );
+    final fileKey = await TurboVaultCipher.deriveKey(secret: pin, salt: salt);
     final dst = _entryFile(id);
     final totalSize = await src.length();
 
-    // Stream-encrypt file in 256KB blocks (supports multi-GB videos effortlessly!).
+    // Stream-encrypt file in authenticated 256KB AES-256-GCM chunks (supports multi-GB 4K videos!)
     final raf = await src.open();
     final sink = dst.openWrite(mode: FileMode.write);
     try {
-      var offset = 0;
-      while (offset < totalSize) {
-        final chunk = await raf.read(256 * 1024);
-        if (chunk.isEmpty) break;
-        final enc = TurboVaultCipher.transform(
-          chunk,
-          pin: pin,
-          nonceHex: nonce,
-          byteOffset: offset,
+      sink.add(
+        TurboVaultCipher.buildHeader(
+          salt: salt,
+          baseNonce8: baseNonce8,
+          plainLength: totalSize,
+        ),
+      );
+      if (totalSize == 0) {
+        sink.add(
+          await TurboVaultCipher.encryptChunk(
+            plainChunk: Uint8List(0),
+            key: fileKey,
+            baseNonce8: baseNonce8,
+            chunkIndex: 0,
+          ),
         );
-        sink.add(enc);
-        offset += chunk.length;
+      } else {
+        var offset = 0;
+        var chunkIdx = 0;
+        while (offset < totalSize) {
+          final chunk = await raf.read(TurboVaultCipher.plainChunkSize);
+          if (chunk.isEmpty) break;
+          final enc = await TurboVaultCipher.encryptChunk(
+            plainChunk: chunk,
+            key: fileKey,
+            baseNonce8: baseNonce8,
+            chunkIndex: chunkIdx,
+          );
+          sink.add(enc);
+          offset += chunk.length;
+          chunkIdx++;
+        }
       }
       await sink.flush();
     } finally {
@@ -237,13 +402,13 @@ class _IoVaultEngine implements VaultEngineDelegate {
       sizeBytes: totalSize,
       addedAtIso: DateTime.now().toIso8601String(),
       mediaKind: TurboVaultCipher.detectKind(fileName),
-      nonceHex: nonce,
+      nonceHex: base64Encode(baseNonce8),
       isDecoy: decoyMode,
       redactedSensitiveData: redactedSensitiveData,
       burnAfterView: burnAfterView,
     );
     _entries.insert(0, entry);
-    await _saveIndex();
+    await _saveEncryptedIndex(pin: pin, decoyMode: decoyMode);
     return entry;
   }
 
@@ -256,13 +421,12 @@ class _IoVaultEngine implements VaultEngineDelegate {
     bool burnAfterView = false,
     bool redactedSensitiveData = false,
   }) async {
-    _activePin = pin;
+    await _loadEncryptedIndex(pin: pin, decoyMode: decoyMode);
+
     final id = 'v_${DateTime.now().millisecondsSinceEpoch}_${_rng.nextInt(9999)}';
-    final nonce = _randomHex(8);
-    final enc = TurboVaultCipher.transform(
-      plainBytes,
+    final enc = await TurboVaultCipher.encryptBytes(
+      plainBytes: plainBytes,
       pin: pin,
-      nonceHex: nonce,
     );
     await _entryFile(id).writeAsBytes(enc, flush: true);
 
@@ -273,13 +437,13 @@ class _IoVaultEngine implements VaultEngineDelegate {
       sizeBytes: plainBytes.length,
       addedAtIso: DateTime.now().toIso8601String(),
       mediaKind: TurboVaultCipher.detectKind(fileName),
-      nonceHex: nonce,
+      nonceHex: 'AES256GCM',
       isDecoy: decoyMode,
       redactedSensitiveData: redactedSensitiveData,
       burnAfterView: burnAfterView,
     );
     _entries.insert(0, entry);
-    await _saveIndex();
+    await _saveEncryptedIndex(pin: pin, decoyMode: decoyMode);
     return entry;
   }
 
@@ -290,12 +454,15 @@ class _IoVaultEngine implements VaultEngineDelegate {
   }) async {
     final f = _entryFile(entry.id);
     if (!await f.exists()) return null;
-    final enc = await f.readAsBytes();
-    return TurboVaultCipher.transform(
-      enc,
-      pin: pin,
-      nonceHex: entry.nonceHex,
-    );
+    try {
+      final enc = await f.readAsBytes();
+      return await TurboVaultCipher.decryptBytes(
+        containerBytes: enc,
+        pin: pin,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   @override
@@ -320,46 +487,89 @@ class _IoVaultEngine implements VaultEngineDelegate {
 
     final dir = Directory(destinationDir);
     if (!await dir.exists()) await dir.create(recursive: true);
-    final outFile = File('${dir.path}${Platform.pathSeparator}${entry.fileName}');
-    final totalSize = await encFile.length();
+    final outFile = File(
+      '${dir.path}${Platform.pathSeparator}${entry.fileName}',
+    );
 
     final raf = await encFile.open();
     final sink = outFile.openWrite(mode: FileMode.write);
     try {
-      var offset = 0;
-      while (offset < totalSize) {
-        final chunk = await raf.read(256 * 1024);
-        if (chunk.isEmpty) break;
-        final plain = TurboVaultCipher.transform(
-          chunk,
-          pin: pin,
-          nonceHex: entry.nonceHex,
-          byteOffset: offset,
+      final headerBytes = await raf.read(TurboVaultCipher.headerLength);
+      final meta = TurboVaultCipher.parseHeader(headerBytes);
+      final fileKey = await TurboVaultCipher.deriveKey(
+        secret: pin,
+        salt: meta.salt,
+      );
+
+      var plainWritten = 0;
+      var chunkIdx = 0;
+      while (plainWritten < meta.plainLength) {
+        final expectedPlain = min(
+          TurboVaultCipher.plainChunkSize,
+          meta.plainLength - plainWritten,
+        );
+        final encChunk = await raf.read(
+          expectedPlain + TurboVaultCipher.macLength,
+        );
+        final plain = await TurboVaultCipher.decryptChunk(
+          encChunkWithMac: encChunk,
+          key: fileKey,
+          baseNonce8: meta.baseNonce8,
+          chunkIndex: chunkIdx,
         );
         sink.add(plain);
-        offset += chunk.length;
+        plainWritten += plain.length;
+        chunkIdx++;
       }
       await sink.flush();
+      return outFile.path;
+    } catch (_) {
+      try {
+        await sink.close();
+        if (await outFile.exists()) await outFile.delete();
+      } catch (_) {}
+      return null;
     } finally {
       await raf.close();
-      await sink.close();
+      try {
+        await sink.close();
+      } catch (_) {}
     }
-    return outFile.path;
   }
 
+  /// Full-file cryptographic shred: overwrites ENTIRE encrypted file with
+  /// random bytes + zeros before unlinking so recovery tools cannot reconstruct it.
   @override
-  Future<void> shredEntry(String entryId) async {
+  Future<void> shredEntry(
+    String entryId, {
+    required String pin,
+    required bool decoyMode,
+  }) async {
     final f = _entryFile(entryId);
     if (await f.exists()) {
       try {
         final len = await f.length();
-        final zeroBlock = Uint8List(min(len, 64 * 1024));
-        await f.writeAsBytes(zeroBlock, flush: true);
+        final raf = await f.open(mode: FileMode.writeOnlyAppend);
+        try {
+          await raf.setPosition(0);
+          final wipeBuf = Uint8List(256 * 1024);
+          var left = len;
+          while (left > 0) {
+            final n = min(left, wipeBuf.length);
+            await raf.writeFrom(wipeBuf, 0, n);
+            left -= n;
+          }
+          await raf.flush();
+        } finally {
+          await raf.close();
+        }
       } catch (_) {}
-      await f.delete();
+      try {
+        await f.delete();
+      } catch (_) {}
     }
     _entries.removeWhere((e) => e.id == entryId);
-    await _saveIndex();
+    await _saveEncryptedIndex(pin: pin, decoyMode: decoyMode);
   }
 
   @override

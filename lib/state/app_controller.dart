@@ -211,13 +211,14 @@ class AppController extends ChangeNotifier {
   double _currentSpeedMBps = 0.0;
   int _activeStreamCount = 0;
 
-  // Phone Clone state
+  // Phone Clone & Real Duplicate Scanner state
   bool _isCloneSender = true;
-  bool _cloneDoctorApplied = false;
-  bool _isCloning = false;
-  double _cloneProgress = 0.0;
+  bool _isPreparingMigration = false;
   late List<PhoneCloneCategory> _cloneCategories;
   late List<InstalledAppRecord> _installedApps;
+
+  bool _isScanningDuplicates = false;
+  List<DuplicateFileGroup> _duplicateGroups = [];
 
   AiCommandAction? _lastAiCommand;
   String? _bannerMessage;
@@ -286,13 +287,16 @@ class AppController extends ChangeNotifier {
   List<VaultEntry> get realVaultEntries => List.unmodifiable(_realVaultEntries);
   List<IntruderLogEntry> get intruderLogs => List.unmodifiable(_intruderLogs);
   bool get isCloneSender => _isCloneSender;
-  bool get cloneDoctorApplied => _cloneDoctorApplied;
-  bool get isCloning => _isCloning;
-  double get cloneProgress => _cloneProgress;
+  bool get isPreparingMigration => _isPreparingMigration;
   List<PhoneCloneCategory> get cloneCategories =>
       List.unmodifiable(_cloneCategories);
   List<InstalledAppRecord> get installedApps =>
       List.unmodifiable(_installedApps);
+  bool get isScanningDuplicates => _isScanningDuplicates;
+  List<DuplicateFileGroup> get duplicateGroups =>
+      List.unmodifiable(_duplicateGroups);
+  int get totalDuplicateReclaimableBytes =>
+      _duplicateGroups.fold<int>(0, (sum, g) => sum + g.reclaimableBytes);
   AiCommandAction? get lastAiCommand => _lastAiCommand;
   String? get bannerMessage => _bannerMessage;
 
@@ -309,75 +313,88 @@ class AppController extends ChangeNotifier {
     _peers = []; // Strictly real LAN devices only!
     _cloneCategories = [
       const PhoneCloneCategory(
-        id: 'studio',
-        titleAr: 'الاستوديو الكامل (صور وفيديوهات 4K)',
-        titleEn: 'Full Gallery Studio (Photos & 4K Videos)',
-        subtitleAr: 'حفظ تواريخ EXIF وترتيب الألبومات بالكامل',
-        subtitleEn: 'Original EXIF timestamps & album order preserved',
+        id: 'photos',
+        titleAr: 'الصور (Gallery Photos)',
+        titleEn: 'Gallery Photos',
+        subtitleAr: 'نقل صور الاستوديو الحقيقية بالجودة الأصلية بدون ضغط',
+        subtitleEn: 'Transfer real gallery photos at original lossless quality',
         itemCount: 0,
-        sizeGb: 18.6,
-        clutterGb: 3.1,
+        sizeGb: 0,
+        clutterGb: 0,
         selected: true,
         androidOnly: false,
-        includesExifOrObbNoteAr: 'EXIF محفوظ 100% + تخطي المكرر والمهزوز',
-        includesExifOrObbNoteEn: '100% EXIF preserved + AI blurry/dup skip',
+        includesExifOrObbNoteAr: 'يعمل مع أندرويد وآيفون عبر جسر Wi-Fi المباشر',
+        includesExifOrObbNoteEn: 'Works on Android & iPhone over direct Wi-Fi',
+      ),
+      const PhoneCloneCategory(
+        id: 'videos',
+        titleAr: 'الفيديوهات (Videos)',
+        titleEn: 'Videos',
+        subtitleAr: 'نقل مقاطع الفيديو الحقيقية بوضع المسارات المتوازية',
+        subtitleEn: 'Transfer real video clips over multi-lane Hyper-Turbo',
+        itemCount: 0,
+        sizeGb: 0,
+        clutterGb: 0,
+        selected: true,
+        androidOnly: false,
+        includesExifOrObbNoteAr: 'تدفق مباشر من القرص بدون استهلاك الذاكرة',
+        includesExifOrObbNoteEn: 'Streaming disk-to-socket I/O with low RAM use',
       ),
       const PhoneCloneCategory(
         id: 'contacts',
-        titleAr: 'جهات الاتصال والأسماء (Contacts)',
-        titleEn: 'Contacts & Phonebook',
-        subtitleAr: 'AI يدمج الأسماء المكررة تلقائياً أثناء الاستنساخ',
-        subtitleEn: 'AI auto-merges duplicate contacts automatically',
+        titleAr: 'جهات الاتصال والأسماء (vCard .vcf حقيقي)',
+        titleEn: 'Contacts & Phonebook (Real .vcf)',
+        subtitleAr: 'تصدير حقيقي لكل الأسماء والأرقام مع إزالة التكرار تلقائياً',
+        subtitleEn: 'Real ContactsContract export to deduplicated vCard 3.0 .vcf',
         itemCount: 0,
-        sizeGb: 0.04,
-        clutterGb: 0.01,
+        sizeGb: 0,
+        clutterGb: 0,
         selected: true,
         androidOnly: false,
-        includesExifOrObbNoteAr: 'تصدير واستيراد VCF فوري بدون فقدان',
-        includesExifOrObbNoteEn: 'Instant lossless VCF sync',
+        includesExifOrObbNoteAr: 'ملف .vcf قياسي يفتح مباشرة على أندرويد وآيفون',
+        includesExifOrObbNoteEn: 'Standard .vcf imports natively on Android & iPhone',
       ),
       const PhoneCloneCategory(
-        id: 'apps_obb',
-        titleAr: 'التطبيقات والألعاب كاملة (Split APKs + OBB)',
-        titleEn: 'Full Apps & Games (Split APKs + OBB)',
-        subtitleAr: 'يشمل التطبيقات المقسمة Split APKs ومجلدات OBB',
-        subtitleEn: 'Includes Split APKs & OBB game data folders',
+        id: 'audio',
+        titleAr: 'الصوتيات والتسجيلات (Audio)',
+        titleEn: 'Audio & Recordings',
+        subtitleAr: 'جميع المقاطع الصوتية والتسجيلات المحفوظة على جهازك',
+        subtitleEn: 'All saved audio tracks and voice recordings on device',
         itemCount: 0,
-        sizeGb: 9.4,
-        clutterGb: 1.8,
+        sizeGb: 0,
+        clutterGb: 0,
         selected: true,
-        androidOnly: true,
-        includesExifOrObbNoteAr: 'تثبيت XAPK/Split APK بضغطة واحدة (أندرويد)',
-        includesExifOrObbNoteEn: 'One-tap XAPK/Split APK installer (Android)',
-      ),
-      const PhoneCloneCategory(
-        id: 'whatsapp',
-        titleAr: 'واتساب (المحادثات المحلية والوسائط)',
-        titleEn: 'WhatsApp (Local Backups & Media)',
-        subtitleAr: 'مجلد Databases + Media لاسترجاع المحادثات محلياً بدون نت',
-        subtitleEn:
-            'WhatsApp/Databases + Media for offline chat restore on new phone',
-        itemCount: 0,
-        sizeGb: 7.2,
-        clutterGb: 2.3,
-        selected: true,
-        androidOnly: true,
-        includesExifOrObbNoteAr: 'تنظيف ميمز الجروبات المكررة تلقائياً',
-        includesExifOrObbNoteEn: 'AI cleans repeated group forwards automatically',
+        androidOnly: false,
+        includesExifOrObbNoteAr: 'نقل مباشر 100% بدون تعديل الجودة',
+        includesExifOrObbNoteEn: '100% lossless direct file transfer',
       ),
       const PhoneCloneCategory(
         id: 'docs',
-        titleAr: 'المستندات والمجلدات المخصصة',
-        titleEn: 'Documents & Custom Folders',
-        subtitleAr: 'ملفات PDF، أوفيس، ومجلدات العمل مع الفرز الذكي',
-        subtitleEn: 'PDFs, Office files & work folders with Smart Organizer',
+        titleAr: 'المستندات وملفات PDF',
+        titleEn: 'Documents & PDFs',
+        subtitleAr: 'ملفات PDF والأوفيس والملفات المضغوطة من ذاكرة الجهاز',
+        subtitleEn: 'PDFs, Office documents, and archives from device storage',
         itemCount: 0,
-        sizeGb: 1.9,
-        clutterGb: 0.2,
+        sizeGb: 0,
+        clutterGb: 0,
         selected: true,
         androidOnly: false,
-        includesExifOrObbNoteAr: 'ضغط لحظي ذكي لزيادة السرعة 2x',
-        includesExifOrObbNoteEn: 'On-the-fly compression for 2x speed',
+        includesExifOrObbNoteAr: 'تخطي التكرار بفضل الفحص الحقيقي',
+        includesExifOrObbNoteEn: 'Verified byte-for-byte with CRC32',
+      ),
+      const PhoneCloneCategory(
+        id: 'apps_apk',
+        titleAr: 'ملفات تثبيت التطبيقات المثبتة (APKs)',
+        titleEn: 'Installed App APKs (Android)',
+        subtitleAr: 'استخراج ملفات APK للتطبيقات المثبتة لنقلها لأندرويد آخر',
+        subtitleEn: 'Extracts installed user APKs for transfer to another Android',
+        itemCount: 0,
+        sizeGb: 0,
+        clutterGb: 0,
+        selected: false,
+        androidOnly: true,
+        includesExifOrObbNoteAr: 'ملاحظة: أندرويد لا يسمح بنقل بيانات التطبيقات الخاصة أو قاعدة بيانات واتساب بدون Root',
+        includesExifOrObbNoteEn: 'Note: Android sandboxes private app data & WhatsApp DBs without root',
       ),
     ];
 
@@ -395,7 +412,18 @@ class AppController extends ChangeNotifier {
       pin: _vaultPin,
     );
     if (_disposed) return;
-    _realVaultEntries = await _vaultEngine.loadEntries(decoyMode: false);
+    final hasPins = await _vaultEngine.hasPersistedPinConfig();
+    if (!hasPins) {
+      await _vaultEngine.savePinHashes(
+        mainPin: _vaultPin,
+        decoyPin: _decoyPin,
+      );
+    }
+    if (_disposed) return;
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: false,
+      pin: _vaultPin,
+    );
 
     _webDropStatus = await _engine.startLocalServer(
       deviceName: _deviceName,
@@ -474,8 +502,10 @@ class AppController extends ChangeNotifier {
           await NativePlatformBridge.deleteOriginalAndRefreshGallery(
             incoming.savedPath,
           );
+          final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
           _realVaultEntries = await _vaultEngine.loadEntries(
             decoyMode: _vaultDecoyActive,
+            pin: activePin,
           );
         }
       } else if (!incoming.savedPath.startsWith('memory://')) {
@@ -598,6 +628,8 @@ class AppController extends ChangeNotifier {
         ? TransferStatus.failed
         : prog.completed
         ? TransferStatus.completed
+        : prog.paused
+        ? TransferStatus.paused
         : TransferStatus.transferring;
 
     final updated = TransferItem(
@@ -606,20 +638,22 @@ class AppController extends ChangeNotifier {
       peerName: prog.peerName,
       totalBytes: prog.totalBytes,
       transferredBytes: prog.transferredBytes,
-      speedMBps: prog.speedMBps,
-      activeStreams: prog.activeStreams,
+      speedMBps: prog.paused ? 0.0 : prog.speedMBps,
+      activeStreams: prog.paused ? 0 : prog.activeStreams,
       status: status,
       isOutgoing: prog.isOutgoing,
       destinationFolder: resolvedPath ?? _destinationFolder,
       localFilePath: resolvedPath,
-      checksumShort: prog.completed ? 'CRC32 OK' : 'LIVE',
+      checksumShort: prog.completed ? 'CRC32 OK' : (prog.paused ? 'PAUSED' : 'LIVE'),
       category: prog.isOutgoing ? 'Real LAN Send' : 'Real LAN Receive',
       isStreamable: true,
       aiNote: prog.failed
           ? (prog.errorMessage ?? 'Transfer failed')
           : prog.completed
           ? '✅ اكتمل بنجاح (${prog.speedMBps.toStringAsFixed(1)} MB/s) — اضغط للفتح أو التشغيل'
-          : '⚡ ${prog.speedMBps.toStringAsFixed(1)} MB/s • ${prog.activeStreams}x Streams',
+          : prog.paused
+          ? '⏸️ متوقف مؤقتاً — اضغط استكمال للمتابعة من نفس النقطة'
+          : '⚡ ${prog.speedMBps.toStringAsFixed(1)} MB/s • ${prog.activeStreams}x Lanes',
     );
     if (idx == -1) {
       _transfers.insert(0, updated);
@@ -662,6 +696,84 @@ class AppController extends ChangeNotifier {
         );
       }).toList();
     }
+
+    // Update Smart Migration categories with REAL counts from this device!
+    _cloneCategories = _cloneCategories.map((cat) {
+      return switch (cat.id) {
+        'photos' => PhoneCloneCategory(
+            id: cat.id,
+            titleAr: cat.titleAr,
+            titleEn: cat.titleEn,
+            subtitleAr: cat.subtitleAr,
+            subtitleEn: cat.subtitleEn,
+            itemCount: _storageOverview.photosCount,
+            sizeGb: 0,
+            clutterGb: 0,
+            selected: cat.selected,
+            androidOnly: cat.androidOnly,
+            includesExifOrObbNoteAr: cat.includesExifOrObbNoteAr,
+            includesExifOrObbNoteEn: cat.includesExifOrObbNoteEn,
+          ),
+        'videos' => PhoneCloneCategory(
+            id: cat.id,
+            titleAr: cat.titleAr,
+            titleEn: cat.titleEn,
+            subtitleAr: cat.subtitleAr,
+            subtitleEn: cat.subtitleEn,
+            itemCount: _storageOverview.videosCount,
+            sizeGb: 0,
+            clutterGb: 0,
+            selected: cat.selected,
+            androidOnly: cat.androidOnly,
+            includesExifOrObbNoteAr: cat.includesExifOrObbNoteAr,
+            includesExifOrObbNoteEn: cat.includesExifOrObbNoteEn,
+          ),
+        'audio' => PhoneCloneCategory(
+            id: cat.id,
+            titleAr: cat.titleAr,
+            titleEn: cat.titleEn,
+            subtitleAr: cat.subtitleAr,
+            subtitleEn: cat.subtitleEn,
+            itemCount: _storageOverview.audioCount,
+            sizeGb: 0,
+            clutterGb: 0,
+            selected: cat.selected,
+            androidOnly: cat.androidOnly,
+            includesExifOrObbNoteAr: cat.includesExifOrObbNoteAr,
+            includesExifOrObbNoteEn: cat.includesExifOrObbNoteEn,
+          ),
+        'docs' => PhoneCloneCategory(
+            id: cat.id,
+            titleAr: cat.titleAr,
+            titleEn: cat.titleEn,
+            subtitleAr: cat.subtitleAr,
+            subtitleEn: cat.subtitleEn,
+            itemCount: _storageOverview.docsCount,
+            sizeGb: 0,
+            clutterGb: 0,
+            selected: cat.selected,
+            androidOnly: cat.androidOnly,
+            includesExifOrObbNoteAr: cat.includesExifOrObbNoteAr,
+            includesExifOrObbNoteEn: cat.includesExifOrObbNoteEn,
+          ),
+        'apps_apk' => PhoneCloneCategory(
+            id: cat.id,
+            titleAr: cat.titleAr,
+            titleEn: cat.titleEn,
+            subtitleAr: cat.subtitleAr,
+            subtitleEn: cat.subtitleEn,
+            itemCount: _storageOverview.appsCount,
+            sizeGb: 0,
+            clutterGb: 0,
+            selected: cat.selected,
+            androidOnly: cat.androidOnly,
+            includesExifOrObbNoteAr: cat.includesExifOrObbNoteAr,
+            includesExifOrObbNoteEn: cat.includesExifOrObbNoteEn,
+          ),
+        _ => cat,
+      };
+    }).toList();
+
     _safeNotify();
   }
 
@@ -703,7 +815,11 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<PeerDevice?> connectPeerByIp(String rawIp, {int port = 53318}) async {
+  Future<PeerDevice?> connectPeerByIp(
+    String rawIp, {
+    int port = 53318,
+    String sessionToken = '',
+  }) async {
     final ip = rawIp.trim().replaceAll('http://', '').split('/').first;
     String host = ip;
     int parsedPort = port;
@@ -712,7 +828,11 @@ class AppController extends ChangeNotifier {
       host = parts[0];
       parsedPort = int.tryParse(parts[1]) ?? port;
     }
-    final peer = await _engine.probePeerByIp(host, port: parsedPort);
+    final peer = await _engine.probePeerByIp(
+      host,
+      port: parsedPort,
+      sessionToken: sessionToken,
+    );
     if (peer != null) {
       _upsertPeer(peer);
       _selectedPeerId = peer.id;
@@ -924,6 +1044,7 @@ class AppController extends ChangeNotifier {
           ? _hardwareReadiness.hotspotPassword
           : '',
       vaultToVault: vaultToVault || (!isSendMode && _receiveDirectToVault),
+      sessionToken: _webDropStatus.sessionToken,
     ).encode();
   }
 
@@ -1333,7 +1454,11 @@ class AppController extends ChangeNotifier {
     PeerDevice? peer;
     for (var round = 0; round < 10 && peer == null; round++) {
       for (final ip in candidateIps) {
-        peer = await connectPeerByIp(ip, port: payload.port);
+        peer = await connectPeerByIp(
+          ip,
+          port: payload.port,
+          sessionToken: payload.sessionToken,
+        );
         if (peer != null) break;
       }
       if (peer == null) {
@@ -1541,35 +1666,83 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void togglePauseTransfer(String id) {}
+  void togglePauseTransfer(String id) {
+    final currentlyPaused = _engine.isTransferPaused(id);
+    final nextPaused = !currentlyPaused;
+    _engine.setTransferPaused(id, nextPaused);
 
-  // ===================== TURBOVAULT PRO METHODS =====================
+    final txIdx = _transfers.indexWhere((t) => t.id == id);
+    if (txIdx != -1) {
+      final cur = _transfers[txIdx];
+      _transfers[txIdx] = cur.copyWith(
+        status: nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+        speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+        activeStreams: nextPaused ? 0 : cur.activeStreams,
+      );
+      _syncItemIntoActiveSession(_transfers[txIdx]);
+    } else if (_activeSession != null) {
+      final sIdx = _activeSession!.items.indexWhere((i) => i.id == id);
+      if (sIdx != -1) {
+        final cur = _activeSession!.items[sIdx];
+        _activeSession!.items[sIdx] = cur.copyWith(
+          status:
+              nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+          speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+          activeStreams: nextPaused ? 0 : cur.activeStreams,
+        );
+      }
+    }
+    _safeNotify();
+  }
+
+  // ===================== TURBOVAULT PRO (AES-256-GCM + PBKDF2) =====================
 
   Future<bool> unlockVaultWithPin(String enteredPin) async {
-    if (enteredPin == _vaultPin) {
+    String? role;
+    if (await _vaultEngine.hasPersistedPinConfig()) {
+      role = await _vaultEngine.verifyPin(enteredPin);
+    } else {
+      if (enteredPin == _vaultPin) {
+        role = 'main';
+      } else if (enteredPin == _decoyPin) {
+        role = 'decoy';
+      }
+    }
+
+    if (role == 'main') {
+      _vaultPin = enteredPin;
       _vaultUnlocked = true;
       _vaultDecoyActive = false;
-      _realVaultEntries = await _vaultEngine.loadEntries(decoyMode: false);
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: false,
+        pin: _vaultPin,
+      );
       if (_antiScreenshotEnabled) {
         await NativePlatformBridge.setScreenSecurity(true);
       }
       _safeNotify();
       return true;
     }
-    if (enteredPin == _decoyPin) {
+    if (role == 'decoy') {
+      _decoyPin = enteredPin;
       _vaultUnlocked = true;
       _vaultDecoyActive = true;
-      _realVaultEntries = await _vaultEngine.loadEntries(decoyMode: true);
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: true,
+        pin: _decoyPin,
+      );
       _safeNotify();
       return true;
     }
+
+    final masked = '•' * enteredPin.length.clamp(1, 8);
     _intruderLogs.insert(
       0,
       IntruderLogEntry(
         timestampIso: DateTime.now().toIso8601String(),
-        enteredPin: enteredPin,
-        noteAr: 'محاولة فتح فاشلة برمز خاطئ ($enteredPin)',
-        noteEn: 'Failed unlock attempt with wrong PIN ($enteredPin)',
+        maskedAttempt: masked,
+        noteAr: 'محاولة فتح فاشلة برمز خاطئ ($masked)',
+        noteEn: 'Failed unlock attempt with wrong PIN ($masked)',
       ),
     );
     _safeNotify();
@@ -1587,7 +1760,10 @@ class AppController extends ChangeNotifier {
     if (ok) {
       _vaultUnlocked = true;
       _vaultDecoyActive = false;
-      _realVaultEntries = await _vaultEngine.loadEntries(decoyMode: false);
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: false,
+        pin: _vaultPin,
+      );
       if (_antiScreenshotEnabled) {
         await NativePlatformBridge.setScreenSecurity(true);
       }
@@ -1616,13 +1792,20 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void updateVaultPins({required String newMainPin, required String newDecoyPin}) {
+  Future<void> updateVaultPins({
+    required String newMainPin,
+    required String newDecoyPin,
+  }) async {
     if (newMainPin.length >= 4 &&
         newDecoyPin.length >= 4 &&
         newMainPin != newDecoyPin) {
       _vaultPin = newMainPin;
       _decoyPin = newDecoyPin;
-      notifyListeners();
+      await _vaultEngine.savePinHashes(
+        mainPin: _vaultPin,
+        decoyPin: _decoyPin,
+      );
+      _safeNotify();
     }
   }
 
@@ -1652,6 +1835,7 @@ class AppController extends ChangeNotifier {
     }
     _realVaultEntries = await _vaultEngine.loadEntries(
       decoyMode: _vaultDecoyActive,
+      pin: activePin,
     );
     await refreshDeviceStorage();
     _safeNotify();
@@ -1665,9 +1849,14 @@ class AppController extends ChangeNotifier {
       pin: activePin,
     );
     if (entry.burnAfterView && bytes != null) {
-      await _vaultEngine.shredEntry(entry.id);
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
       _realVaultEntries = await _vaultEngine.loadEntries(
         decoyMode: _vaultDecoyActive,
+        pin: activePin,
       );
       _safeNotify();
     }
@@ -1681,11 +1870,23 @@ class AppController extends ChangeNotifier {
       pin: activePin,
     );
     if (url == null) return false;
-    return NativePlatformBridge.openPrivateMediaPlayer(
+    final ok = await NativePlatformBridge.openPrivateMediaPlayer(
       streamUrl: url,
       title: entry.fileName,
       isAudio: entry.mediaKind == VaultMediaKind.audio,
     );
+    if (entry.burnAfterView && ok) {
+      // Refresh list once burn-after-view completes in VaultEngine.
+      Future<void>.delayed(const Duration(seconds: 2), () async {
+        if (_disposed) return;
+        _realVaultEntries = await _vaultEngine.loadEntries(
+          decoyMode: _vaultDecoyActive,
+          pin: activePin,
+        );
+        _safeNotify();
+      });
+    }
+    return ok;
   }
 
   Future<String?> restoreVaultEntryToGallery(VaultEntry entry) async {
@@ -1697,9 +1898,14 @@ class AppController extends ChangeNotifier {
     );
     if (restoredPath != null) {
       await NativePlatformBridge.scanMediaFile(restoredPath);
-      await _vaultEngine.shredEntry(entry.id);
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
       _realVaultEntries = await _vaultEngine.loadEntries(
         decoyMode: _vaultDecoyActive,
+        pin: activePin,
       );
       await refreshDeviceStorage();
       _safeNotify();
@@ -1708,44 +1914,73 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> shredVaultEntry(VaultEntry entry) async {
-    await _vaultEngine.shredEntry(entry.id);
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    await _vaultEngine.shredEntry(
+      entry.id,
+      pin: activePin,
+      decoyMode: _vaultDecoyActive,
+    );
     _realVaultEntries = await _vaultEngine.loadEntries(
       decoyMode: _vaultDecoyActive,
+      pin: activePin,
     );
     _safeNotify();
   }
 
-  // AI Pack installation
-  void installAiPack(String packId) {
-    final idx = _aiPacks.indexWhere((p) => p.id == packId);
-    if (idx == -1 || _aiPacks[idx].isInstalled || _aiPacks[idx].isDownloading) {
-      return;
-    }
-    _aiPacks[idx] = _aiPacks[idx].copyWith(
-      isDownloading: true,
-      downloadProgress: 0.12,
-    );
-    notifyListeners();
+  // Real SHA-256 Duplicate File Scanner (Zero Fake Results!)
+  Future<List<DuplicateFileGroup>> scanRealDuplicateFiles() async {
+    if (_isScanningDuplicates) return _duplicateGroups;
+    _isScanningDuplicates = true;
+    _safeNotify();
 
-    Timer.periodic(const Duration(milliseconds: 220), (timer) {
-      final curIdx = _aiPacks.indexWhere((p) => p.id == packId);
-      if (curIdx == -1 || _disposed) {
-        timer.cancel();
-        return;
+    try {
+      final allFiles = <DeviceFileEntry>[];
+      for (final cat in ['photos', 'videos', 'audio', 'documents']) {
+        final items = await NativePlatformBridge.listMediaItems(
+          cat,
+          limit: 250,
+        );
+        allFiles.addAll(
+          items.where((f) => !f.isDirectory && f.sizeBytes > 0 && f.path.isNotEmpty),
+        );
       }
-      final nextProg = (_aiPacks[curIdx].downloadProgress + 0.22).clamp(
-        0.0,
-        1.0,
-      );
-      final done = nextProg >= 1.0;
-      _aiPacks[curIdx] = _aiPacks[curIdx].copyWith(
-        downloadProgress: nextProg,
-        isDownloading: !done,
-        isInstalled: done,
-      );
-      if (done) timer.cancel();
+
+      // 1) Group by exact byte size (O(N) fast pre-filter — avoids hashing unique files).
+      final bySize = <int, List<DeviceFileEntry>>{};
+      for (final f in allFiles) {
+        bySize.putIfAbsent(f.sizeBytes, () => []).add(f);
+      }
+
+      // 2) Compute real streaming SHA-256 only for same-size candidates!
+      final byHash = <String, List<DeviceFileEntry>>{};
+      for (final entry in bySize.entries) {
+        if (entry.value.length < 2) continue;
+        for (final file in entry.value) {
+          final hash = await NativePlatformBridge.computeFileSha256(file.path);
+          if (hash == null || hash.isEmpty) continue;
+          byHash.putIfAbsent(hash, () => []).add(file);
+        }
+      }
+
+      final groups = <DuplicateFileGroup>[];
+      for (final entry in byHash.entries) {
+        if (entry.value.length >= 2) {
+          groups.add(
+            DuplicateFileGroup(
+              sha256: entry.key,
+              sizeBytes: entry.value.first.sizeBytes,
+              files: entry.value,
+            ),
+          );
+        }
+      }
+      groups.sort((a, b) => b.reclaimableBytes.compareTo(a.reclaimableBytes));
+      _duplicateGroups = groups;
+      return groups;
+    } finally {
+      _isScanningDuplicates = false;
       _safeNotify();
-    });
+    }
   }
 
   void runSmartCommand(String command) {
@@ -1757,7 +1992,7 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  // Phone Clone
+  // Real Smart Migration (Phone Clone) — Stages Real Files & Real Contacts VCF!
   void setCloneRole({required bool isSender}) {
     _isCloneSender = isSender;
     notifyListeners();
@@ -1770,46 +2005,91 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void applyCloneDoctorCleanup() {
-    _cloneDoctorApplied = true;
-    notifyListeners();
-  }
-
-  double get totalCloneGb {
-    double sum = 0;
+  int get totalSelectedMigrationItems {
+    var count = 0;
     for (final c in _cloneCategories.where((e) => e.selected)) {
-      sum += _cloneDoctorApplied ? (c.sizeGb - c.clutterGb) : c.sizeGb;
+      count += c.itemCount;
     }
-    return sum;
+    return count;
   }
 
-  double get totalCloneClutterGb {
-    double sum = 0;
-    for (final c in _cloneCategories.where((e) => e.selected)) {
-      sum += c.clutterGb;
-    }
-    return sum;
-  }
-
-  void startPhoneClone() {
-    if (_isCloning) return;
-    _isCloning = true;
-    _cloneProgress = 0.04;
+  /// Collects REAL device files from every selected Smart Migration category
+  /// (Photos, Videos, Audio, Documents, Installed APKs, and real Contacts `.vcf`)
+  /// so they can be sent via TransferRadarScreen (Android) or IphoneBridgeScreen (iPhone)!
+  Future<List<DeviceFileEntry>> prepareRealSmartMigrationFiles({
+    int limitPerCategory = 200,
+  }) async {
+    if (_isPreparingMigration) return const [];
+    _isPreparingMigration = true;
     _speedProfile = SpeedProfile.hyperTurbo;
-    notifyListeners();
+    _safeNotify();
 
-    Timer.periodic(const Duration(milliseconds: 300), (timer) {
-      if (_disposed) {
-        timer.cancel();
-        return;
+    try {
+      final selectedIds = _cloneCategories
+          .where((c) => c.selected)
+          .map((c) => c.id)
+          .toSet();
+      final result = <DeviceFileEntry>[];
+
+      if (selectedIds.contains('contacts')) {
+        final vcf = await NativePlatformBridge.exportContactsToVcf();
+        if (vcf.ok && vcf.path.isNotEmpty) {
+          result.add(
+            DeviceFileEntry(
+              name: vcf.path.split('/').last,
+              path: vcf.path,
+              sizeBytes: vcf.sizeBytes > 0 ? vcf.sizeBytes : 1024,
+              dateModifiedSec: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              mimeType: 'text/vcard',
+              folder: 'Contacts',
+              isDirectory: false,
+            ),
+          );
+        }
       }
-      _cloneProgress = (_cloneProgress + 0.08).clamp(0.0, 1.0);
-      if (_cloneProgress >= 1.0) {
-        _isCloning = false;
-        timer.cancel();
+
+      if (selectedIds.contains('photos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'photos',
+            limit: limitPerCategory,
+          ),
+        );
       }
+      if (selectedIds.contains('videos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'videos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('audio')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'audio',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('docs')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'documents',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('apps_apk')) {
+        final apps = await NativePlatformBridge.listInstalledApps();
+        result.addAll(apps.take(50));
+      }
+
+      return result.where((f) => !f.isDirectory && f.path.isNotEmpty).toList();
+    } finally {
+      _isPreparingMigration = false;
       _safeNotify();
-    });
+    }
   }
 
   void setBurnMinutes(int mins) {

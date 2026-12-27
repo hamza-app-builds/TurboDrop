@@ -5,18 +5,11 @@ import '../engine/ai_engine.dart';
 import '../platform/native_bridge.dart';
 import '../state/app_controller.dart';
 import '../widgets/file_thumb.dart';
+import 'iphone_bridge_screen.dart';
 import 'transfer_radar_screen.dart';
 
 enum FileBrowserMode { sendFiles, importToVault, pickDestinationFolder }
 
-/// Modern, zero-ads, AI-assisted full-device File, Media, App & Internal Storage
-/// Explorer — supports:
-/// 1. [FileBrowserMode.sendFiles]: Pick real Photos, Videos, Apps+OBB, Audio,
-///    Docs, or Internal Storage files to send via Hyper-Turbo or Vault-to-Vault.
-/// 2. [FileBrowserMode.importToVault]: Pick real phone files directly into the
-///    encrypted TurboVault (optionally hiding & removing from public Gallery).
-/// 3. [FileBrowserMode.pickDestinationFolder]: Browse Internal Storage / SD Card
-///    and set any folder as the direct Receive destination!
 class DeviceFileBrowserScreen extends StatefulWidget {
   const DeviceFileBrowserScreen({
     super.key,
@@ -24,12 +17,14 @@ class DeviceFileBrowserScreen extends StatefulWidget {
     required this.mode,
     this.initialTabIndex = 0,
     this.initialDirectory,
+    this.returnSelectedOnly = false,
   });
 
   final AppController controller;
   final FileBrowserMode mode;
   final int initialTabIndex;
   final String? initialDirectory;
+  final bool returnSelectedOnly;
 
   @override
   State<DeviceFileBrowserScreen> createState() =>
@@ -948,6 +943,22 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
                 ),
               ),
             ),
+          ] else if (widget.returnSelectedOnly) ...[
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () {
+                  Navigator.pop(context, _selected.values.toList());
+                },
+                icon: const Icon(Icons.check_circle_rounded),
+                label: Text(
+                  s.t(
+                    'تأكيد اختيار (${_selected.length}) للآيفون 🍎',
+                    'Confirm (${_selected.length}) for iPhone 🍎',
+                  ),
+                ),
+              ),
+            ),
           ] else ...[
             Row(
               children: [
@@ -966,17 +977,36 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
                         ),
                       );
                     },
-                    icon: const Icon(Icons.radar_rounded),
+                    icon: const Icon(Icons.radar_rounded, size: 18),
                     label: Text(
                       s.t(
-                        'بحث عن مستقبل وإرسال (${_selected.length}) ⚡',
-                        'Find Receiver & Send (${_selected.length}) ⚡',
+                        'إرسال (${_selected.length}) ⚡',
+                        'Send (${_selected.length}) ⚡',
                       ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                OutlinedButton.icon(
+                const SizedBox(width: 6),
+                FilledButton.tonalIcon(
+                  onPressed: () {
+                    final picked = _selected.values.toList();
+                    Navigator.of(context).pushReplacement<Object?, Object?>(
+                      MaterialPageRoute<Object?>(
+                        builder: (_) => IphoneBridgeScreen(
+                          controller: c,
+                          initialFilesToSend: picked,
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.phone_iphone_rounded, size: 16),
+                  label: Text(
+                    s.t('آيفون 🍎', 'iPhone 🍎'),
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                OutlinedButton(
                   onPressed: () {
                     final picked = _selected.values.toList();
                     Navigator.of(context).pushReplacement<Object?, Object?>(
@@ -990,11 +1020,7 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
                       ),
                     );
                   },
-                  icon: Icon(Icons.shield_rounded, color: theme.accent, size: 18),
-                  label: Text(
-                    s.t('خزنة لخزنة', 'Vault🔒'),
-                    style: const TextStyle(fontSize: 12),
-                  ),
+                  child: Icon(Icons.shield_rounded, color: theme.accent, size: 18),
                 ),
               ],
             ),

@@ -467,6 +467,7 @@ class _SessionFileRow extends StatelessWidget {
     final theme = controller.themeSpec;
     final isDone = item.status == TransferStatus.completed;
     final isFailed = item.status == TransferStatus.failed;
+    final isPaused = item.status == TransferStatus.paused;
     final isActive = item.status == TransferStatus.transferring;
     final pct = (item.progress * 100).clamp(0, 100).round();
 
@@ -486,6 +487,8 @@ class _SessionFileRow extends StatelessWidget {
         ? theme.danger
         : isDone
         ? theme.success
+        : isPaused
+        ? const Color(0xFFFFB020)
         : isActive
         ? theme.primary
         : theme.textSecondary;
@@ -497,12 +500,14 @@ class _SessionFileRow extends StatelessWidget {
         side: BorderSide(
           color: isActive
               ? theme.primary
+              : isPaused
+              ? const Color(0xFFFFB020)
               : isDone
               ? theme.success.withValues(alpha: 0.45)
               : isFailed
               ? theme.danger.withValues(alpha: 0.6)
               : theme.border,
-          width: isActive ? 1.5 : 1.0,
+          width: isActive || isPaused ? 1.5 : 1.0,
         ),
       ),
       clipBehavior: Clip.antiAlias,
@@ -555,6 +560,8 @@ class _SessionFileRow extends StatelessWidget {
                               ? '✅ 100%'
                               : isFailed
                               ? s.t('❌ فشل', '❌ Failed')
+                              : isPaused
+                              ? s.t('⏸️ متوقف ($pct%)', '⏸️ Paused ($pct%)')
                               : isActive
                               ? '$pct% • ⚡ ${item.speedMBps.toStringAsFixed(1)} MB/s'
                               : s.t('⏳ في الانتظار', '⏳ Waiting'),
@@ -581,7 +588,7 @@ class _SessionFileRow extends StatelessWidget {
               ),
               const SizedBox(width: 8),
 
-              // Right-side Post-Completion Action Buttons (EXACT SHAREit style!)
+              // Right-side Post-Completion Action Buttons OR Live Pause/Resume Control!
               if (isDone)
                 Row(
                   mainAxisSize: MainAxisSize.min,
@@ -627,13 +634,16 @@ class _SessionFileRow extends StatelessWidget {
                     ),
                   ],
                 )
-              else if (isActive)
-                SizedBox(
-                  width: 22,
-                  height: 22,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2.5,
-                    color: theme.primary,
+              else if (isActive || isPaused)
+                IconButton.filledTonal(
+                  onPressed: () => controller.togglePauseTransfer(item.id),
+                  tooltip: isPaused
+                      ? s.t('استكمال النقل', 'Resume')
+                      : s.t('إيقاف مؤقت', 'Pause'),
+                  icon: Icon(
+                    isPaused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+                    color: isPaused ? theme.success : theme.primary,
+                    size: 20,
                   ),
                 ),
             ],
