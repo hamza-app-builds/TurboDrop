@@ -365,4 +365,87 @@ void main() {
       expect(await savedFile.readAsBytes(), equals(payload));
     },
   );
+
+  test(
+    'outgoing Hyper-Turbo upload opens at least 16 real concurrent HTTP chunk requests',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp('td_upload_lanes_test');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+      final payload = Uint8List.fromList(
+        List<int>.generate(17 * 1024 * 1024, (i) => (i * 31 + 7) & 0xFF),
+      );
+      final source = File('${tempDir.path}/many-lanes.bin');
+      await source.writeAsBytes(payload, flush: true);
+
+      var active = 0;
+      var peakActive = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        if (req.uri.path == '/api/turbodrop/upload-status') {
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({'ok': true, 'chunks': <String, String>{}}));
+          await req.response.close();
+          return;
+        }
+        if (req.uri.path == '/api/turbodrop/upload-chunk') {
+          active++;
+          if (active > peakActive) peakActive = active;
+          try {
+            await req.drain<void>();
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+            req.response.statusCode = HttpStatus.ok;
+            req.response.write('{"ok":true}');
+            await req.response.close();
+          } finally {
+            active--;
+          }
+          return;
+        }
+        if (req.uri.path == '/api/turbodrop/commit-upload') {
+          final body = jsonDecode(await utf8.decoder.bind(req).join())
+              as Map<String, dynamic>;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({
+            'ok': true,
+            'crc32': body['expectedCrc32'],
+          }));
+          await req.response.close();
+          return;
+        }
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+      });
+
+      final sender = TurboEngine();
+      addTearDown(sender.dispose);
+      final peer = PeerDevice(
+        id: 'fake-24-lane-peer',
+        name: 'Fake Receiver',
+        platform: DevicePlatformKind.android,
+        ip: '127.0.0.1',
+        port: server.port,
+        protocolLabel: 'Test',
+        linkBand: 'LAN',
+        estimatedMbps: 0,
+        sessionToken: 'test-session-token',
+        maxParallelStreams: 24,
+      );
+
+      final result = await sender.sendRealFileToPeer(
+        peer: peer,
+        filePath: source.path,
+        fileName: 'many-lanes.bin',
+        senderName: 'Test Sender',
+        speedProfile: SpeedProfile.hyperTurbo,
+      );
+
+      expect(result.success, isTrue, reason: result.errorMessage);
+      expect(peakActive, greaterThanOrEqualTo(16));
+      expect(peakActive, lessThanOrEqualTo(24));
+    },
+  );
+
 }
