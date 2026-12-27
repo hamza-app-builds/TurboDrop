@@ -460,8 +460,28 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final json = jsonDecode(body) as Map<String, dynamic>;
       final name = (json['deviceName'] ?? 'TurboDrop Device').toString();
       final ready = json['readyToReceive'] == true;
-      // Discovery returns public device metadata only. Session credentials are
-      // delivered exclusively through an explicit QR pairing action.
+
+      // Public /info only proves that a device exists. A supplied QR token must
+      // also pass the protected authentication endpoint before this peer can be
+      // used by the pairing flow.
+      if (knownToken.isNotEmpty) {
+        final authReq = await client.getUrl(
+          Uri.parse('http://$ip:$port/api/turbodrop/auth'),
+        );
+        authReq.headers.set('X-Turbo-Token', knownToken);
+        final authRes = await authReq.close().timeout(
+          const Duration(seconds: 2),
+        );
+        final authBody = await utf8.decoder.bind(authRes).join();
+        if (authRes.statusCode != HttpStatus.ok) return null;
+        final authJson = jsonDecode(authBody) as Map<String, dynamic>;
+        if (authJson['authenticated'] != true ||
+            authJson['deviceName'] != name) {
+          return null;
+        }
+      }
+
+      // Retain the token only after protected verification has succeeded.
       final peerToken = knownToken;
       return PeerDevice(
         id: 'lan_$ip:$port',
@@ -1239,9 +1259,20 @@ class _IoTurboEngine implements TurboEnginePlatform {
       return;
     }
 
-    // ALL routes below require cryptographic session token authentication!
+    // Every non-discovery route requires a valid session token.
     if (!_isAuthorized(req)) {
       await _sendUnauthorized(req);
+      return;
+    }
+
+    if (path == '/api/turbodrop/auth' && req.method == 'GET') {
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode({
+        'authenticated': true,
+        'deviceName': _deviceName,
+        'protocol': 'TurboDrop',
+      }));
+      await req.response.close();
       return;
     }
 

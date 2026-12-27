@@ -450,4 +450,47 @@ void main() {
     },
   );
 
+
+  test('peer probe authenticates a QR token instead of trusting public discovery', () async {
+    final root = await Directory.systemTemp.createTemp('td_pair_auth');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+
+    final receiver = TurboEngine();
+    final sender = TurboEngine();
+    addTearDown(receiver.dispose);
+    addTearDown(sender.dispose);
+
+    final status = await receiver.startLocalServer(
+      deviceName: 'Auth Receiver',
+      destinationFolder: root.path,
+      speedProfile: SpeedProfile.hyperTurbo,
+      preferredPort: 0,
+    );
+
+    final discovered = await sender.probePeerByIp(
+      status.localIp,
+      port: status.port,
+    );
+    expect(discovered, isNotNull);
+    expect(discovered!.sessionToken, isEmpty);
+
+    final wrongToken = await sender.probePeerByIp(
+      status.localIp,
+      port: status.port,
+      sessionToken: List<String>.filled(32, '0').join(),
+    );
+    expect(wrongToken, isNull);
+
+    final authenticated = await sender.probePeerByIp(
+      status.localIp,
+      port: status.port,
+      sessionToken: status.sessionToken,
+    );
+    expect(authenticated, isNotNull);
+    expect(authenticated!.sessionToken, status.sessionToken);
+    expect(authenticated.name, 'Auth Receiver');
+  });
+
 }
