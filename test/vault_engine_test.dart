@@ -10,6 +10,46 @@ import 'package:turbodrop/state/app_controller.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('burn-after-view does not shred when a player merely seeks to the final byte range', () async {
+    final root = await Directory.systemTemp.createTemp('td_vault_burn_seek');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final engine = VaultEngine();
+    addTearDown(engine.dispose);
+    await engine.initialize(rootDir: '${root.path}/vault', pin: '7319');
+    final entry = await engine.importBytes(
+      plainBytes: Uint8List.fromList(
+        List<int>.generate(512 * 1024, (i) => i & 0xFF),
+      ),
+      fileName: 'seek-test.mp4',
+      pin: '7319',
+      decoyMode: false,
+      burnAfterView: true,
+    );
+    final url = await engine.buildPrivateStreamUrl(entry: entry, pin: '7319');
+    expect(url, isNotNull);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final seekRequest = await client.getUrl(Uri.parse(url!));
+    seekRequest.headers.set(HttpHeaders.rangeHeader, 'bytes=500000-524287');
+    final seekResponse = await seekRequest.close();
+    expect(seekResponse.statusCode, HttpStatus.partialContent);
+    await seekResponse.drain<void>();
+    await Future<void>.delayed(const Duration(milliseconds: 2200));
+    expect(await engine.loadEntries(decoyMode: false, pin: '7319'), hasLength(1));
+
+    final fullRequest = await client.getUrl(Uri.parse(url));
+    final fullResponse = await fullRequest.close();
+    expect(fullResponse.statusCode, HttpStatus.ok);
+    await fullResponse.drain<void>();
+    await Future<void>.delayed(const Duration(milliseconds: 2200));
+    expect(await engine.loadEntries(decoyMode: false, pin: '7319'), isEmpty);
+  });
+
+
+
   test(
     'AES-256-GCM TDV2 Vault encrypts files & index, detects 1-bit tampering, rejects wrong PIN, streams HTTP Range from RAM, restores, and shreds',
     () async {
