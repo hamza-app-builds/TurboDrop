@@ -478,20 +478,28 @@ class ResilientDownloadManager {
     // or is intact. Revalidate every checkpointed chunk after process restart
     // before skipping its range; otherwise a deleted/modified staging file could
     // be assembled into the final download without being fetched again.
-    final expectedChunkCount = (totalBytes + chunkSizeBytes - 1) ~/ chunkSizeBytes;
+    final expectedChunkCount =
+        (totalBytes + chunkSizeBytes - 1) ~/ chunkSizeBytes;
     if (chunks.length != expectedChunkCount) {
-      throw const FormatException('ملف استكمال التحميل غير متوافق مع حجم الملف الحالي.');
+      throw const FormatException(
+        'ملف استكمال التحميل غير متوافق مع حجم الملف الحالي.',
+      );
     }
 
     var doneBytes = 0;
     for (var i = 0; i < chunks.length; i++) {
       final checkpoint = chunks[i];
       final expectedStart = i * chunkSizeBytes;
-      final expectedEnd = min(expectedStart + chunkSizeBytes - 1, totalBytes - 1);
+      final expectedEnd = min(
+        expectedStart + chunkSizeBytes - 1,
+        totalBytes - 1,
+      );
       if (checkpoint.index != i ||
           checkpoint.startByte != expectedStart ||
           checkpoint.endByte != expectedEnd) {
-        throw const FormatException('بيانات شرائح الاستكمال غير صالحة.');
+        throw const FormatException(
+          'بيانات شرائح الاستكمال غير صالحة.',
+        );
       }
       if (!checkpoint.completed) continue;
 
