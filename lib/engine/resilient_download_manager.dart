@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:cryptography/cryptography.dart';
+
 /// IEEE 802.3 CRC32 (matches ZIP/APK/RAR checksums) in pure Dart.
 class Crc32 {
   static final Uint32List _table = _buildTable();
@@ -317,7 +319,13 @@ class ResilientDownloadManager {
       bool supportsRange = false;
       // Keep query parameters (including signed URL tokens) in the resource
       // identity; fragments are not sent in HTTP requests.
-      final sourceIdentity = uri.replace(fragment: '').toString();
+      final sourceIdentityDigest = await Sha256().hash(
+        utf8.encode(uri.replace(fragment: '').toString()),
+      );
+      // Persist only a digest, never a signed URL or query-string credential.
+      final sourceIdentity = sourceIdentityDigest.bytes
+          .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+          .join();
 
       for (var attempt = 0; attempt < maxRetriesPerChunk; attempt++) {
         try {
