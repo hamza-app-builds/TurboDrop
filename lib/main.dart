@@ -5,6 +5,7 @@ import 'core/models.dart';
 import 'core/themes.dart';
 import 'screens/ai_studio_screen.dart';
 import 'screens/home_transfer_screen.dart';
+import 'screens/file_center_screen.dart';
 import 'screens/phone_clone_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/vault_remote_screen.dart';
@@ -82,6 +83,7 @@ class _TurboDropShellState extends State<TurboDropShell> {
       PhoneCloneScreen(controller: c),
       AiStudioScreen(controller: c),
       VaultRemoteScreen(controller: c),
+      FileCenterScreen(controller: c),
       SettingsScreen(controller: c),
     ];
 
@@ -90,6 +92,7 @@ class _TurboDropShellState extends State<TurboDropShell> {
       (Icons.phonelink_setup_rounded, s.navClone),
       (Icons.psychology_rounded, s.navAi),
       (Icons.shield_rounded, s.navVault),
+      (Icons.folder_special_rounded, s.t('ملفاتي', 'Files')),
       (Icons.tune_rounded, s.navSettings),
     ];
 
