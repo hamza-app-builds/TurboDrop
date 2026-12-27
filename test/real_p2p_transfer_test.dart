@@ -8,6 +8,13 @@ import 'package:turbodrop/core/qr_payload.dart';
 import 'package:turbodrop/engine/turbo_engine.dart';
 
 void main() {
+  test('Speed profiles expose real 24/16/2 stream budgets', () {
+    expect(SpeedProfile.hyperTurbo.maxStreams, 24);
+    expect(SpeedProfile.turboStandard.maxStreams, 16);
+    expect(SpeedProfile.ecoBackground.maxStreams, 2);
+  });
+
+
   test(
     'Security & Penetration Check: P2P server rejects unauthenticated requests (HTTP 401), never leaks destinationFolder files, and serves authenticated /ios iPhone Bridge',
     () async {
