@@ -1200,7 +1200,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       req.response.write(
         jsonEncode({
           'app': 'TurboDrop',
-          'version': '3.0.0',
+          'version': '3.1.0',
           'deviceName': _deviceName,
           'platform': Platform.operatingSystem,
           'readyToReceive': _readyToReceive,
