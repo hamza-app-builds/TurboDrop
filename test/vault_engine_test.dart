@@ -136,32 +136,18 @@ void main() {
   );
 
   test(
-    'AppController supports Main PIN, Decoy Ghost PIN (0000), and Masked Intruder Log (never logs plaintext PIN)',
+    'AppController rejects legacy predictable PIN defaults until explicit vault setup',
     () async {
       final controller = AppController(autoStartServer: false);
       addTearDown(controller.dispose);
 
-      // Wrong PIN logs masked intruder alert and keeps vault locked.
-      final wrong = await controller.unlockVaultWithPin('9999');
-      expect(wrong, isFalse);
+      expect(controller.hasVaultPinSetup, isFalse);
+
+      // Neither historic default PIN may unlock a fresh, unconfigured vault.
+      expect(await controller.unlockVaultWithPin('2026'), isFalse);
+      expect(await controller.unlockVaultWithPin('0000'), isFalse);
       expect(controller.vaultUnlocked, isFalse);
-      expect(controller.intruderLogs.length, 1);
-      expect(controller.intruderLogs.first.maskedAttempt, '••••');
-      expect(controller.intruderLogs.first.noteEn.contains('9999'), isFalse);
-
-      // Decoy PIN opens Ghost Vault mode cleanly.
-      final decoy = await controller.unlockVaultWithPin('0000');
-      expect(decoy, isTrue);
-      expect(controller.vaultUnlocked, isTrue);
-      expect(controller.vaultDecoyActive, isTrue);
-
-      await controller.lockVault();
-      expect(controller.vaultUnlocked, isFalse);
-
-      // Main PIN opens Real Vault.
-      final real = await controller.unlockVaultWithPin('2026');
-      expect(real, isTrue);
-      expect(controller.vaultDecoyActive, isFalse);
+      expect(controller.intruderLogs, isEmpty);
     },
   );
 }
