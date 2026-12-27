@@ -38,32 +38,54 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      - name: Decode Permanent Official Release Keystore
+        if: ${{ secrets.TURBODROP_KEYSTORE_B64 != '' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.TURBODROP_KEYSTORE_B64 }}
+        run: |
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/android/app/turbodrop-release.jks"
+          echo "TURBODROP_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/app/turbodrop-release.jks" >> "$GITHUB_ENV"
       - name: Build TurboDrop Lite APKs (Universal + arm64)
+        env:
+          TURBODROP_KEYSTORE_PASS: ${{ secrets.TURBODROP_KEYSTORE_PASS }}
+          TURBODROP_KEY_ALIAS: ${{ secrets.TURBODROP_KEY_ALIAS }}
+          TURBODROP_KEY_PASS: ${{ secrets.TURBODROP_KEY_PASS }}
         run: |
           flutter build apk --release --flavor lite --dart-define=TURBODROP_EDITION=lite
-          cp build/app/outputs/flutter-apk/app-lite-release.apk TurboDrop-Lite-Android.apk
+          cp build/app/outputs/flutter-apk/app-lite-release.apk TurboDrop-Lite-v2.0.1-Universal.apk
           flutter build apk --release --flavor lite --split-per-abi --dart-define=TURBODROP_EDITION=lite
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-lite-release.apk TurboDrop-Lite-arm64.apk
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-lite-release.apk TurboDrop-Lite-v2.0.1-arm64.apk
       - name: Build TurboDrop Ultra All-in-One APKs (Universal + arm64)
+        env:
+          TURBODROP_KEYSTORE_PASS: ${{ secrets.TURBODROP_KEYSTORE_PASS }}
+          TURBODROP_KEY_ALIAS: ${{ secrets.TURBODROP_KEY_ALIAS }}
+          TURBODROP_KEY_PASS: ${{ secrets.TURBODROP_KEY_PASS }}
         run: |
           flutter build apk --release --flavor ultra --dart-define=TURBODROP_EDITION=ultra
-          cp build/app/outputs/flutter-apk/app-ultra-release.apk TurboDrop-Ultra-AllInOne-Android.apk
+          cp build/app/outputs/flutter-apk/app-ultra-release.apk TurboDrop-Ultra-v2.0.1-Universal.apk
           flutter build apk --release --flavor ultra --split-per-abi --dart-define=TURBODROP_EDITION=ultra
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-ultra-release.apk TurboDrop-Ultra-AllInOne-arm64.apk
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-ultra-release.apk TurboDrop-Ultra-v2.0.1-arm64.apk
+      - name: Verify All APKs (v1+v2+v3 Signatures & CRC)
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)
+          for f in TurboDrop-*-v2.0.1-*.apk; do
+            echo "=== Verifying $f ==="
+            "$BT/apksigner" verify --verbose --print-certs "$f"
+          done
       - name: Upload Separated Lite APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: TurboDrop-Lite-Android-APK
           path: |
-            TurboDrop-Lite-Android.apk
-            TurboDrop-Lite-arm64.apk
+            TurboDrop-Lite-v2.0.1-Universal.apk
+            TurboDrop-Lite-v2.0.1-arm64.apk
       - name: Upload Separated Ultra APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: TurboDrop-Ultra-AllInOne-Android-APK
           path: |
-            TurboDrop-Ultra-AllInOne-Android.apk
-            TurboDrop-Ultra-AllInOne-arm64.apk
+            TurboDrop-Ultra-v2.0.1-Universal.apk
+            TurboDrop-Ultra-v2.0.1-arm64.apk
 
   build-windows:
     name: Windows PC Build
@@ -124,7 +146,7 @@ jobs:
           path: TurboDrop-Web.tar.gz
 
   publish-direct-release:
-    name: Publish Direct APK & PC Download Links (Release v1.0.0)
+    name: Publish Direct APK & PC Download Links (Release v2.0.1)
     needs: [build-android, build-windows, build-linux, build-web]
     runs-on: ubuntu-latest
     steps:
@@ -132,63 +154,20 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
-      - name: Publish Uncompressed Direct APK Links to GitHub Release v1.0.0
+      - name: Publish Officially Signed Direct APKs to GitHub Release v2.0.1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release create v1.0.0 \
-              --title "TurboDrop v1.0.0 (تربو دروب — روابط التحميل المباشرة)" \
-              --notes "روابط تحميل مباشرة منفصلة بدون ضغط RAR لنسختي الأندرويد (Lite & Ultra All-in-One — Universal و arm64 الخفيفة) ونسخ الكمبيوتر والويب."
+          if ! gh release view v2.0.1 >/dev/null 2>&1; then
+            gh release create v2.0.1 \
+              --title "TurboDrop v2.0.1 (تربو دروب — توقيع رسمي دائم v1+v2+v3)" \
+              --notes "إصدار TurboDrop v2.0.1 بمتصفح ملفات الهاتف الحقيقي + خزنة TurboVault Pro بمشغّل فيديو وصوت داخلي + مدير التحميل المقاوم للانقطاع، موقّع بمفتاح Release رسمي دائم (v1+v2+v3) ومتوافق مع targetSdk 34."
           fi
-          gh release upload v1.0.0 --clobber \
-            release-assets/TurboDrop-Ultra-AllInOne-Android-APK/TurboDrop-Ultra-AllInOne-Android.apk \
-            release-assets/TurboDrop-Ultra-AllInOne-Android-APK/TurboDrop-Ultra-AllInOne-arm64.apk \
-            release-assets/TurboDrop-Lite-Android-APK/TurboDrop-Lite-Android.apk \
-            release-assets/TurboDrop-Lite-Android-APK/TurboDrop-Lite-arm64.apk \
+          gh release upload v2.0.1 --clobber \
+            release-assets/TurboDrop-Ultra-AllInOne-Android-APK/TurboDrop-Ultra-v2.0.1-arm64.apk \
+            release-assets/TurboDrop-Ultra-AllInOne-Android-APK/TurboDrop-Ultra-v2.0.1-Universal.apk \
+            release-assets/TurboDrop-Lite-Android-APK/TurboDrop-Lite-v2.0.1-arm64.apk \
+            release-assets/TurboDrop-Lite-Android-APK/TurboDrop-Lite-v2.0.1-Universal.apk \
             release-assets/TurboDrop-Windows-x64/TurboDrop-Windows-x64.zip \
             release-assets/TurboDrop-Linux-x64/TurboDrop-Linux-x64.tar.gz \
             release-assets/TurboDrop-Web/TurboDrop-Web.tar.gz
-
-  build-macos:
-    name: macOS Build
-    needs: verify
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - run: flutter build macos --release --dart-define=TURBODROP_EDITION=ultra
-      - name: Package macOS Release
-        run: |
-          cd build/macos/Build/Products/Release
-          zip -r "$GITHUB_WORKSPACE/TurboDrop-macOS.zip" turbodrop.app
-      - uses: actions/upload-artifact@v4
-        with:
-          name: TurboDrop-macOS
-          path: TurboDrop-macOS.zip
-
-  build-ios:
-    name: iPhone iOS (Unsigned IPA)
-    needs: verify
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - run: flutter build ios --release --no-codesign --dart-define=TURBODROP_EDITION=ultra
-      - name: Package Unsigned IPA (for AltStore / TestFlight signing)
-        run: |
-          mkdir -p Payload
-          cp -r build/ios/iphoneos/Runner.app Payload/TurboDrop.app
-          zip -r TurboDrop-iOS-Unsigned.ipa Payload
-      - uses: actions/upload-artifact@v4
-        with:
-          name: TurboDrop-iOS-Unsigned-IPA
-          path: TurboDrop-iOS-Unsigned.ipa

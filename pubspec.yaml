@@ -1,7 +1,7 @@
 name: turbodrop
 description: "TurboDrop (تربو دروب) - Ad-free cross-platform Hyper-Turbo file sharing & phone clone app with On-Device AI (Lite & Ultra All-in-One editions)."
 publish_to: 'none'
-version: 2.0.0+3
+version: 2.0.1+4
 
 environment:
   sdk: ^3.14.0

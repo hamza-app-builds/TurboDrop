@@ -16,13 +16,29 @@ android {
     defaultConfig {
         applicationId = "com.turbodrop.turbodrop"
         minSdk = maxOf(flutter.minSdkVersion, 24)
-        targetSdk = flutter.targetSdkVersion
+        // Android 14 (API 34) maximizes compatibility across Android 7–16 OEM installers.
+        targetSdk = 34
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
     buildFeatures {
         resValues = true
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("TURBODROP_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("TURBODROP_KEYSTORE_PASS")
+                keyAlias = System.getenv("TURBODROP_KEY_ALIAS")
+                keyPassword = System.getenv("TURBODROP_KEY_PASS")
+            }
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
     }
 
     flavorDimensions += "edition"
@@ -42,7 +58,12 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            val ksPath = System.getenv("TURBODROP_KEYSTORE_PATH")
+            signingConfig = if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = false
             isShrinkResources = false
         }
