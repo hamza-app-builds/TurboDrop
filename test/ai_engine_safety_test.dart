@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:turbodrop/core/models.dart';
 
 import 'package:turbodrop/engine/ai_engine.dart';
 

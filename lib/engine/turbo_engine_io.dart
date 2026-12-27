@@ -580,7 +580,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     }
   }
 
-  /// Sends file bytes over up to 24 independent HTTP lanes. Upload IDs are stable
+  /// Sends file bytes over up to 20 independent HTTP lanes. Upload IDs are stable
   /// for an unchanged source/peer pair so interrupted transfers can resume.
   @override
   Future<RealSendResult> sendRealFileToPeer({
@@ -1700,7 +1700,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
               : receivedNow,
           totalBytes: totalBytes > 0 ? totalBytes : receivedNow,
           speedMBps: speed,
-          activeStreams: min(totalChunksHeader, min(int.tryParse(req.headers.value('x-turbo-parallel-streams') ?? '') ?? 24, 32)),
+          activeStreams: min(totalChunksHeader, min(int.tryParse(req.headers.value('x-turbo-parallel-streams') ?? '') ?? 20, 20)),
           isOutgoing: false,
           completed: false,
         ),
