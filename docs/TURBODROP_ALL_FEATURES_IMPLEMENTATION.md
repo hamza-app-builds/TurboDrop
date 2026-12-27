@@ -178,7 +178,7 @@ Not yet complete:
   a separate local image viewer for JPG/JPEG/PNG/WebP/GIF/BMP with zoom. It can
   open locally picked documents and transferred documents. It is not a promise
   to render every proprietary/damaged file perfectly; unsupported formats need
-  the external-app fallback. Arabic OCR is not yet wired into this reader.
+  the external-app fallback. Arabic OCR is available only in the separate image preview on Android/iOS (local processing, 20 MiB input cap); it is not integrated into this document reader or scanned-PDF indexing.
 - Added a native-platform archive manager using the MIT-licensed koni_archive
   package: streamed ZIP creation; archive listing; and bounded extraction for
   ZIP, RAR, 7z and supported TAR/compressed variants. RAR is read/extract only;
