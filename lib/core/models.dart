@@ -44,6 +44,7 @@ class PeerDevice {
     required this.linkBand,
     required this.estimatedMbps,
     this.sessionToken = '',
+    this.maxParallelStreams = 24,
     this.isTrusted = false,
     this.supports5Ghz = true,
     this.supportsWebDrop = true,
@@ -58,6 +59,7 @@ class PeerDevice {
   final String linkBand;
   final int estimatedMbps;
   final String sessionToken;
+  final int maxParallelStreams;
   final bool isTrusted;
   final bool supports5Ghz;
   final bool supportsWebDrop;
@@ -78,6 +80,7 @@ class PeerDevice {
       linkBand: linkBand ?? this.linkBand,
       estimatedMbps: estimatedMbps ?? this.estimatedMbps,
       sessionToken: sessionToken ?? this.sessionToken,
+      maxParallelStreams: maxParallelStreams,
       isTrusted: isTrusted ?? this.isTrusted,
       supports5Ghz: supports5Ghz,
       supportsWebDrop: supportsWebDrop,
