@@ -45,12 +45,17 @@ Important limitations:
 
 ## Pairing and security protocol
 
-- Never expose a reusable session bearer token in a discovery response such as `/info`.
-- Discovery returns only non-secret device metadata and a short-lived service identifier.
-- QR carries an ephemeral public key, protocol version, endpoint hint, nonce, and expiry; it must not contain a long-lived secret.
-- Both devices display matching short authentication strings or a confirmation prompt. Require explicit receiver approval before accepting any file.
-- Establish an authenticated encrypted channel (TLS 1.3 where supported); pin the ephemeral peer key for that session and bind every transfer to the approved session.
-- Use one-time pairing challenges, replay protection, expiry, rate limits, per-device trust records, and revocation.
+### Implemented now
+- The LAN `/info` discovery response no longer includes the active session token.
+- Passive LAN discovery returns device metadata only.
+- Sending and pulling require a session token supplied through an explicit QR pairing path.
+- A peer discovered without a QR token is shown as requiring secure pairing, and send attempts are rejected with a clear instruction.
+
+### Still required for the full target design
+- Replace the reusable session-scoped QR token with a short-lived, one-time pairing challenge carrying an ephemeral public key, protocol version, endpoint hint, nonce, and expiry.
+- Show matching authentication strings and require explicit receiver approval before accepting any file.
+- Establish an authenticated encrypted channel (TLS 1.3 or an equivalent reviewed protocol); bind every transfer to the approved peer key.
+- Add replay protection, rate limits, per-device trust records, and revocation.
 - Do not expose the LAN listener on all interfaces unless the user has enabled Receive mode. Bind only while the receive session is active; stop on timeout or app shutdown.
 - Never auto-open received files. Scan/validate type and size, write to unique staging paths, verify SHA-256, then atomically move to a collision-safe destination.
 - Treat contacts, clipboard, photos, and vault content as separate explicit consent scopes. No silent address-book or clipboard harvesting.
