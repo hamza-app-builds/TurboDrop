@@ -6,6 +6,7 @@ import '../core/models.dart';
 import '../engine/archive_manager.dart';
 import '../state/app_controller.dart';
 import 'document_reader_screen.dart';
+import 'image_preview_screen.dart';
 
 class FileCenterScreen extends StatefulWidget {
   const FileCenterScreen({super.key, required this.controller});
@@ -23,7 +24,10 @@ class _FileCenterScreenState extends State<FileCenterScreen> {
   Future<void> _openDocument() async {
     final file = await FilePicker.pickFile(
       type: FileType.custom,
-      allowedExtensions: supportedDocumentExtensions.toList(),
+      allowedExtensions: {
+        ...supportedDocumentExtensions,
+        ...supportedImageExtensions,
+      }.toList(),
     );
     if (file == null || !mounted) return;
 
@@ -31,13 +35,20 @@ class _FileCenterScreenState extends State<FileCenterScreen> {
       final path = file.path;
       final bytes = path == null || kIsWeb ? await file.readAsBytes() : null;
       if (!mounted) return;
+      final isImage = canOpenImageInBuiltInViewer(file.name);
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
-          builder: (_) => DocumentReaderScreen(
-            fileName: file.name,
-            filePath: bytes == null ? path : null,
-            bytes: bytes,
-          ),
+          builder: (_) => isImage
+              ? ImagePreviewScreen(
+                  fileName: file.name,
+                  filePath: bytes == null ? path : null,
+                  bytes: bytes,
+                )
+              : DocumentReaderScreen(
+                  fileName: file.name,
+                  filePath: bytes == null ? path : null,
+                  bytes: bytes,
+                ),
         ),
       );
     } catch (error) {
@@ -254,8 +265,8 @@ class _FileCenterScreenState extends State<FileCenterScreen> {
           icon: Icons.menu_book_rounded,
           title: s.t('قارئ المستندات المدمج', 'Built-in document reader'),
           description: s.t(
-            'PDF وWord وExcel وPowerPoint وCSV والنصوص وMarkdown، مع البحث والتكبير والنسخ.',
-            'PDF, Word, Excel, PowerPoint, CSV, text and Markdown with search, zoom and copy.',
+            'PDF وWord وExcel وPowerPoint والصور وCSV والنصوص وMarkdown، مع البحث والتكبير والنسخ.',
+            'PDF, Word, Excel, PowerPoint, images, CSV, text and Markdown with search, zoom and copy.',
           ),
           actionLabel: s.t('اختيار مستند وفتحه', 'Choose and open document'),
           onTap: _busy ? null : _openDocument,
