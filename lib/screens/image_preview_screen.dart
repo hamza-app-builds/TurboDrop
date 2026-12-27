@@ -1,6 +1,6 @@
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -30,18 +30,9 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
     if (_recognizing) return;
     setState(() => _recognizing = true);
     try {
-      final Uint8List bytes;
-      if (widget.bytes != null) {
-        bytes = widget.bytes!;
-      } else {
-        final file = File(widget.filePath!);
-        final fileSize = await file.length();
-        if (fileSize > ArabicOcrService.maxImageBytes) {
-          throw ArgumentError('حجم الصورة يتجاوز حد OCR البالغ 20 ميجابايت');
-        }
-        bytes = await file.readAsBytes();
-      }
-      final text = await ArabicOcrService.extractArabicText(bytes);
+      final text = widget.filePath != null
+          ? await ArabicOcrService.extractArabicTextFromPath(widget.filePath!)
+          : await ArabicOcrService.extractArabicTextFromBytes(widget.bytes!);
       if (!mounted) return;
       final result = text.trim();
       if (result.isEmpty) {
