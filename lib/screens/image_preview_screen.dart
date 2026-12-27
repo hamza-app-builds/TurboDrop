@@ -29,8 +29,17 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
     if (_recognizing) return;
     setState(() => _recognizing = true);
     try {
-      final bytes = widget.bytes ??
-          await File(widget.filePath!).readAsBytes();
+      final Uint8List bytes;
+      if (widget.bytes != null) {
+        bytes = widget.bytes!;
+      } else {
+        final file = File(widget.filePath!);
+        final fileSize = await file.length();
+        if (fileSize > ArabicOcrService.maxImageBytes) {
+          throw ArgumentError('حجم الصورة يتجاوز حد OCR البالغ 20 ميجابايت');
+        }
+        bytes = await file.readAsBytes();
+      }
       final text = await ArabicOcrService.extractArabicText(bytes);
       if (!mounted) return;
       final result = text.trim();
