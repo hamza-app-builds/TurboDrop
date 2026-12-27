@@ -15,6 +15,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
   static const int _maxChunkBytes = 8 * 1024 * 1024; // 8 MB hard cap per chunk
   static const int _maxUploadBytes = 10 * 1024 * 1024 * 1024;
   static const int _maxUploadChunks = 20480;
+  static const int _maxConcurrentUploads = 3;
 
   HttpServer? _server;
   RawDatagramSocket? _udpSocket;
@@ -42,6 +43,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
   final Map<String, String> _sharedSendFiles = {};
   final Map<String, int> _incomingBytesByUpload = {};
   final Map<String, Stopwatch> _incomingWatchByUpload = {};
+  final Map<String, Map<int, int>> _incomingChunkLengths = {};
+  final Set<String> _activeIncomingUploads = {};
 
   String _generateSecureToken() => List.generate(
     16,
@@ -681,6 +684,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           'fileName': fileName,
           'senderName': senderName,
           'totalChunks': totalChunks,
+          'totalBytes': totalBytes,
           'vaultToVault': vaultToVault,
         }),
       );
@@ -1335,10 +1339,30 @@ class _IoTurboEngine implements TurboEnginePlatform {
         await req.response.close();
         return;
       }
+      if (req.contentLength > _maxChunkBytes) {
+        req.response.statusCode = HttpStatus.requestEntityTooLarge;
+        await req.response.close();
+        return;
+      }
+      if (!_activeIncomingUploads.contains(uploadId) &&
+          _activeIncomingUploads.length >= _maxConcurrentUploads) {
+        req.response.statusCode = HttpStatus.tooManyRequests;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Too many active uploads'}));
+        await req.response.close();
+        return;
+      }
       final fileNameHeader = req.headers.value('x-turbo-file-name');
-      final fileName = fileNameHeader != null
-          ? Uri.decodeComponent(fileNameHeader)
-          : 'Incoming_File';
+      final fileName = _sanitizeName(
+        fileNameHeader != null
+            ? Uri.decodeComponent(fileNameHeader)
+            : 'Incoming_File',
+      );
+      if (fileName.isEmpty || fileName.length > 240) {
+        req.response.statusCode = HttpStatus.badRequest;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Invalid filename'}));
+        await req.response.close();
+        return;
+      }
       final senderHeader = req.headers.value('x-turbo-sender-name');
       final senderName = senderHeader != null
           ? Uri.decodeComponent(senderHeader)
@@ -1393,7 +1417,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final stageDir = Directory(
         '${dir.path}${Platform.pathSeparator}.td_stage_$uploadId',
       );
-      if (!await stageDir.exists()) {
+      if (!await stageDir.exists() ||
+          !_activeIncomingUploads.contains(uploadId)) {
         await stageDir.create(recursive: true);
       }
       final chunkFile = File(
@@ -1402,8 +1427,10 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final previousLength = await chunkFile.exists()
           ? await chunkFile.length()
           : 0;
+      final chunkLengths = _incomingChunkLengths.putIfAbsent(uploadId, () => {});
+      final knownPreviousLength = chunkLengths[chunkIdx] ?? previousLength;
       final receivedNow = (_incomingBytesByUpload[uploadId] ?? 0) -
-          previousLength + bytes.length;
+          knownPreviousLength + bytes.length;
       if (receivedNow > _maxUploadBytes ||
           (totalBytes > 0 && receivedNow > totalBytes)) {
         req.response.statusCode = HttpStatus.requestEntityTooLarge;
@@ -1412,6 +1439,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
         return;
       }
       await chunkFile.writeAsBytes(bytes, flush: true);
+      chunkLengths[chunkIdx] = bytes.length;
+      _activeIncomingUploads.add(uploadId);
       _incomingBytesByUpload[uploadId] = receivedNow;
       final watch = _incomingWatchByUpload.putIfAbsent(
         uploadId,
@@ -1462,6 +1491,15 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final senderName = (decoded['senderName'] ?? 'Nearby Device').toString();
       final vaultToVault = decoded['vaultToVault'] == true;
       final totalChunks = (decoded['totalChunks'] as num?)?.toInt() ?? 0;
+      final expectedTotalBytes = (decoded['totalBytes'] as num?)?.toInt();
+      if (totalChunks < 1 || totalChunks > _maxUploadChunks ||
+          (expectedTotalBytes != null &&
+              (expectedTotalBytes < 0 || expectedTotalBytes > _maxUploadBytes))) {
+        req.response.statusCode = HttpStatus.badRequest;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Invalid commit size metadata'}));
+        await req.response.close();
+        return;
+      }
 
       final dir = _storageDir();
       final stageDir = Directory(
@@ -1508,7 +1546,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
         await sink.close();
       }
 
-      if (totalLen > _maxUploadBytes) {
+      if (totalLen > _maxUploadBytes ||
+          (expectedTotalBytes != null && totalLen != expectedTotalBytes)) {
         await partFile.delete();
         req.response.statusCode = HttpStatus.requestEntityTooLarge;
         req.response.write(jsonEncode({'ok': false, 'error': 'Upload exceeds 10 GiB limit'}));
@@ -1547,6 +1586,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
       final watch = _incomingWatchByUpload.remove(uploadId);
       _incomingBytesByUpload.remove(uploadId);
+      _incomingChunkLengths.remove(uploadId);
+      _activeIncomingUploads.remove(uploadId);
       final sec = max((watch?.elapsedMilliseconds ?? 100) / 1000.0, 0.05);
       final avgSpeed = (totalLen / (1024 * 1024)) / sec;
 
@@ -1566,7 +1607,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
       _fileController.add(
         IncomingWebFile(
-          fileName: fileName,
+          fileName: finalFile.uri.pathSegments.last,
           sizeBytes: totalLen,
           savedPath: finalFile.path,
           checksumHex: fullCrc,
@@ -1581,6 +1622,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
         jsonEncode({
           'ok': true,
           'savedPath': finalFile.path,
+          'fileName': finalFile.uri.pathSegments.last,
           'sizeBytes': totalLen,
           'crc32': fullCrc,
         }),
