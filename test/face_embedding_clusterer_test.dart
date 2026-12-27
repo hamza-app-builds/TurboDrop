@@ -46,7 +46,7 @@ void main() {
       [
         face('a', 0, [1, 0]),
         face('b', 0, [0, 1]),
-        face('ambiguous', 0, [1, 1]),
+        face('z-ambiguous', 0, [1, 1]),
       ],
       similarityThreshold: 0.6,
       minimumSeparation: 0.05,
