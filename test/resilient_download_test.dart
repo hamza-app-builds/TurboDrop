@@ -242,13 +242,15 @@ void main() {
         maxParallelChunks: 1,
       ).download(
         id: 'source-identity',
-        url: '$baseUrl/resource-a',
+        url: '$baseUrl/resource-a?token=secret-a',
         destinationDir: tempDir.path,
         fileName: 'same-name.zip',
         expectedShaOrCrc32: Crc32.hex(zipBytes),
       );
       expect(first.state, DownloadState.failed);
-      expect(await File('${first.finalPath}.tdmeta.json').exists(), isTrue);
+      final firstManifest = File('${first.finalPath}.tdmeta.json');
+      expect(await firstManifest.exists(), isTrue);
+      expect(await firstManifest.readAsString(), isNot(contains('secret-a')));
 
       final resumed = await ResilientDownloadManager(
         chunkSizeBytes: 64 * 1024,
@@ -256,7 +258,7 @@ void main() {
         maxParallelChunks: 1,
       ).download(
         id: 'source-identity',
-        url: '$baseUrl/resource-b',
+        url: '$baseUrl/resource-b?token=secret-b',
         destinationDir: tempDir.path,
         fileName: 'same-name.zip',
         expectedShaOrCrc32: Crc32.hex(zipBytes),
