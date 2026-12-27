@@ -336,6 +336,7 @@ void main() {
         expectedShaOrCrc32: Crc32.hex(zipBytes),
       );
       expect(resumed.state, DownloadState.completed);
+      expect(resumed.repairedChunks, greaterThanOrEqualTo(1));
       expect(await File(resumed.finalPath).readAsBytes(), equals(zipBytes));
       expect(await File('${resumed.finalPath}.tdmeta.json').exists(), isFalse);
     },
