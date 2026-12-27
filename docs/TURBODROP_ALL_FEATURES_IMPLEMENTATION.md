@@ -271,3 +271,9 @@ been completed.
 - The first OCR wiring referenced `extractTextFromBytes`, which exists in the upstream repository's current branch but is not part of the published `tesseract_ocr 0.6.0` API resolved by pub. CI correctly caught the mismatch.
 - Reworked the service to use the published `TesseractOcr.extractText(imagePath, config: ...)` API. Existing file paths are passed directly; bytes-only image selections are staged briefly in an app-private temporary directory and deleted in a `finally` block.
 - The OCR API correction is in the current branch; a fresh Flutter analyzer/test run is required before considering this fixed.
+
+
+## OCR analyzer cleanup — 2026-12-27
+
+- Removed a duplicate `flutter/foundation.dart` import introduced while switching the image preview to the released path-based OCR API.
+- The service uses the published 0.6.0 API, enforces the 20 MiB bound, and removes temporary files in a `finally` block for byte-backed selections.
