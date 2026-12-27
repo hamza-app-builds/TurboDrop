@@ -76,18 +76,26 @@ class ActiveTransferSession {
       items.isNotEmpty &&
       (completedCount + failedCount) >= items.length;
 
-  double get activeSpeedMBps {
-    for (final item in items) {
-      if (item.status == TransferStatus.transferring && item.speedMBps > 0) {
-        return item.speedMBps;
-      }
+  int get remainingBytes => (totalBytes - transferredBytes).clamp(0, totalBytes);
+
+  double get activeSpeedMBps => items
+      .where((item) => item.status == TransferStatus.transferring)
+      .fold<double>(0, (sum, item) => sum + item.speedMBps);
+
+  int? get estimatedRemainingSeconds {
+    if (isConnecting || hasError || isFinished || remainingBytes <= 0) {
+      return null;
     }
-    for (final item in items) {
-      if (item.status == TransferStatus.completed && item.speedMBps > 0) {
-        return item.speedMBps;
-      }
+    if (!items.any((item) => item.status == TransferStatus.transferring)) {
+      return null;
     }
-    return 0.0;
+    final speedBytesPerSecond = activeSpeedMBps * 1024 * 1024;
+    if (!speedBytesPerSecond.isFinite || speedBytesPerSecond <= 0) {
+      return null;
+    }
+    final seconds = remainingBytes / speedBytesPerSecond;
+    if (!seconds.isFinite || seconds < 1 || seconds > 604800) return null;
+    return seconds.ceil();
   }
 }
 

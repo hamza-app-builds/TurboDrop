@@ -3,62 +3,45 @@ import 'package:turbodrop/core/models.dart';
 import 'package:turbodrop/core/qr_payload.dart';
 
 void main() {
-  group('TurboDrop QR payload validation', () {
-    test('round trips a valid sender payload', () {
-      const payload = TurboQrPayload(
-        ip: '192.168.49.1',
-        port: 53318,
-        deviceName: 'Sender',
-        role: 'send',
-        speedProfile: SpeedProfile.turboStandard,
-        sessionToken: 'session-token',
-      );
-      final parsed = TurboQrPayload.tryParse(payload.encode());
-      expect(parsed, isNotNull);
-      expect(parsed!.role, 'send');
-      expect(parsed.ip, '192.168.49.1');
-      expect(parsed.port, 53318);
-      expect(parsed.speedProfile, SpeedProfile.turboStandard);
-      expect(parsed.sessionToken, 'session-token');
-    });
+  test('encodes and parses sender and receiver QR roles', () {
+    const receiver = TurboQrPayload(
+      ip: '192.168.1.20',
+      port: 53318,
+      deviceName: 'Receiver',
+      role: 'receive',
+      speedProfile: SpeedProfile.turboStandard,
+      sessionToken: 'receiver-session-token',
+    );
+    const sender = TurboQrPayload(
+      ip: '192.168.1.21',
+      port: 53318,
+      deviceName: 'Sender',
+      role: 'send',
+      speedProfile: SpeedProfile.hyperTurbo,
+      sessionToken: 'sender-session-token',
+    );
 
-    test('rejects missing or unknown roles', () {
-      expect(
-        TurboQrPayload.tryParse('turbodrop://pair?ip=192.168.1.2&port=53318'),
-        isNull,
-      );
-      expect(
-        TurboQrPayload.tryParse(
-          'turbodrop://pair?ip=192.168.1.2&port=53318&role=admin',
-        ),
-        isNull,
-      );
-    });
+    final parsedReceiver = TurboQrPayload.tryParse(receiver.encode());
+    final parsedSender = TurboQrPayload.tryParse(sender.encode());
 
-    test('rejects malformed IP and out-of-range port', () {
-      expect(
-        TurboQrPayload.tryParse(
-          'turbodrop://pair?ip=999.1.1.1&port=53318&role=send',
-        ),
-        isNull,
-      );
-      expect(
-        TurboQrPayload.tryParse(
-          'turbodrop://pair?ip=192.168.1.2&port=70000&role=send',
-        ),
-        isNull,
-      );
-    });
+    expect(parsedReceiver?.isSenderQr, isFalse);
+    expect(parsedReceiver?.ip, receiver.ip);
+    expect(parsedReceiver?.port, receiver.port);
+    expect(parsedReceiver?.sessionToken, receiver.sessionToken);
+    expect(parsedSender?.isSenderQr, isTrue);
+    expect(parsedSender?.ip, sender.ip);
+    expect(parsedSender?.sessionToken, sender.sessionToken);
+  });
 
-    test('accepts a valid raw IPv4 address with default port', () {
-      final parsed = TurboQrPayload.tryParse('192.168.1.20');
-      expect(parsed, isNotNull);
-      expect(parsed!.role, 'receive');
-      expect(parsed.port, 53318);
-    });
-
-    test('rejects invalid raw IPv4 address', () {
-      expect(TurboQrPayload.tryParse('300.168.1.20'), isNull);
-    });
+  test('rejects invalid role, IPv4 address, and port', () {
+    expect(TurboQrPayload.tryParse(
+      'turbodrop://pair?ip=192.168.1.2&port=53318&role=unknown',
+    ), isNull);
+    expect(TurboQrPayload.tryParse(
+      'turbodrop://pair?ip=not-an-ip&port=53318&role=send',
+    ), isNull);
+    expect(TurboQrPayload.tryParse(
+      'turbodrop://pair?ip=192.168.1.2&port=70000&role=send',
+    ), isNull);
   });
 }

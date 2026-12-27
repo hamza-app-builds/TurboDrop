@@ -112,10 +112,11 @@ class TransferSessionScreen extends StatelessWidget {
             : theme.primary;
 
         final speedLabel = switch (controller.speedProfile) {
-          SpeedProfile.hyperTurbo => s.t('🔥 تربو التربو', '🔥 Hyper-Turbo'),
-          SpeedProfile.turboStandard => s.t('⚡ تربو قياسي', '⚡ Turbo'),
+          SpeedProfile.hyperTurbo => s.t('🚀 Turbo Plus', '🚀 Turbo Plus'),
+          SpeedProfile.turboStandard => s.t('⚡ Turbo Standard', '⚡ Turbo Standard'),
           SpeedProfile.ecoBackground => s.t('🌿 اقتصادي', '🌿 Eco'),
         };
+        final etaSeconds = session.estimatedRemainingSeconds;
 
         return Scaffold(
           appBar: AppBar(
@@ -286,6 +287,31 @@ class TransferSessionScreen extends StatelessWidget {
                             color: theme.textSecondary,
                           ),
                         ),
+                      ],
+                    ),
+
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 16,
+                      runSpacing: 6,
+                      children: [
+                        Text(
+                          '📥 ${s.t("متبقي", "Remaining")}: ${formatBytes(session.remainingBytes)}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: theme.textSecondary,
+                          ),
+                        ),
+                        if (etaSeconds != null)
+                          Text(
+                            '⏱️ ${s.t("المتبقي", "ETA")}: ${etaSeconds ~/ 60 > 0 ? "${etaSeconds ~/ 60} ${s.t("د", "m")} " : ""}${etaSeconds % 60} ${s.t("ث", "s")}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              color: accent,
+                            ),
+                          ),
                       ],
                     ),
 
