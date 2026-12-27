@@ -998,6 +998,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
   Future<void> _writeUploadReceipt({
     required String uploadId,
     required File savedFile,
+    required String savedName,
     required int sizeBytes,
     required String crc32,
   }) async {
@@ -1013,7 +1014,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     await tempFile.writeAsString(
       jsonEncode({
         'uploadId': uploadId,
-        'savedName': savedFile.uri.pathSegments.last,
+        'savedName': savedName,
         'sizeBytes': sizeBytes,
         'crc32': crc32,
         'completedAt': DateTime.now().toIso8601String(),
@@ -1724,6 +1725,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       await _writeUploadReceipt(
         uploadId: uploadId,
         savedFile: partFile,
+        savedName: finalFile.uri.pathSegments.last,
         sizeBytes: totalLen,
         crc32: fullCrc,
       );
