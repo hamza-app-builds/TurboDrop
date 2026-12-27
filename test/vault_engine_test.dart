@@ -11,6 +11,10 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('burn-after-view does not shred when a player merely seeks to the final byte range', () async {
+    final previousOverrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = previousOverrides);
+
     final root = await Directory.systemTemp.createTemp('td_vault_burn_seek');
     addTearDown(() async {
       if (await root.exists()) await root.delete(recursive: true);
