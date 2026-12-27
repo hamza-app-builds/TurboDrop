@@ -544,7 +544,7 @@ class HomeTransferScreen extends StatelessWidget {
           activeStreams: controller.activeStreamCount,
           maxStreams: controller.speedProfile.maxStreams,
           history: controller.speedHistory,
-          bandLabel: peer?.linkBand ?? '5GHz Wi-Fi 6 Direct',
+          bandLabel: peer?.linkBand ?? 'Local Wi-Fi',
           isAr: s.isAr,
         ),
         const SizedBox(height: 14),
