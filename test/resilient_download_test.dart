@@ -313,6 +313,17 @@ void main() {
       expect(first.state, DownloadState.failed);
       expect(await File('${first.finalPath}.tdmeta.json').exists(), isTrue);
 
+      // Simulate storage corruption after the app process exits. The manifest
+      // still marks this chunk complete, but resume must detect the CRC mismatch
+      // and fetch it again rather than trusting stale checkpoint metadata.
+      final damagedChunk = File(
+        '${first.finalPath}.tdpart_chunks${Platform.pathSeparator}chunk_1.bin',
+      );
+      expect(await damagedChunk.exists(), isTrue);
+      final damagedBytes = await damagedChunk.readAsBytes();
+      damagedBytes[0] ^= 0xFF;
+      await damagedChunk.writeAsBytes(damagedBytes, flush: true);
+
       final resumed = await ResilientDownloadManager(
         chunkSizeBytes: 64 * 1024,
         maxRetriesPerChunk: 4,
