@@ -238,15 +238,18 @@ class AppController extends ChangeNotifier {
   SpeedProfile get speedProfile => _speedProfile;
   TransferPriority get transferPriority => _transferPriority;
   TransferLaneSelection get laneSelection => _laneSelection;
-  TransferPolicyDecision get transferPolicy => TransferPolicy.decide(
-    priority: _transferPriority,
-    selection: _laneSelection,
-    network: TransferNetworkSnapshot(
-      peerMaxStreams: selectedPeer?.maxParallelStreams ?? 20,
-      estimatedMbps: selectedPeer?.estimatedMbps ?? 866,
-    ),
-    profileMaxStreams: _speedProfile.maxStreams,
-  );
+  TransferPolicyDecision get transferPolicy => transferPolicyFor(selectedPeer);
+
+  TransferPolicyDecision transferPolicyFor(PeerDevice? peer) =>
+      TransferPolicy.decide(
+        priority: _transferPriority,
+        selection: _laneSelection,
+        network: TransferNetworkSnapshot(
+          peerMaxStreams: peer?.maxParallelStreams ?? 20,
+          estimatedMbps: peer?.estimatedMbps ?? 866,
+        ),
+        profileMaxStreams: _speedProfile.maxStreams,
+      );
   CompatMode get compatMode => _compatMode;
   NativeCapabilities get capabilities => _capabilities;
   DeviceStorageOverview get storageOverview => _storageOverview;
@@ -986,7 +989,7 @@ class AppController extends ChangeNotifier {
         fileName: f.name,
         senderName: _deviceName,
         speedProfile: _speedProfile,
-        maxParallelStreams: transferPolicy.applicationLanes,
+        maxParallelStreams: transferPolicyFor(peer).applicationLanes,
         vaultToVault: vaultToVault,
         onProgress: (prog) => _applyLiveProgress(prog, localFilePath: f.path),
       );
@@ -1301,7 +1304,7 @@ class AppController extends ChangeNotifier {
       peer: senderPeer,
       destinationFolder: _destinationFolder,
       speedProfile: _speedProfile,
-      maxParallelStreams: transferPolicy.applicationLanes,
+      maxParallelStreams: transferPolicyFor(senderPeer).applicationLanes,
       vaultToVault: vaultToVault || _receiveDirectToVault,
       onManifestLoaded: (manifest) {
         if (_activeSession == null) return;
