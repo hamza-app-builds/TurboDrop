@@ -1633,7 +1633,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
               : receivedNow,
           totalBytes: totalBytes > 0 ? totalBytes : receivedNow,
           speedMBps: speed,
-          activeStreams: min(totalChunks, min(int.tryParse(req.headers.value('x-turbo-parallel-streams') ?? '') ?? 24, 32)),
+          activeStreams: min(totalChunksHeader, min(int.tryParse(req.headers.value('x-turbo-parallel-streams') ?? '') ?? 24, 32)),
           isOutgoing: false,
           completed: false,
         ),
