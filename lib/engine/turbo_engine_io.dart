@@ -1017,7 +1017,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
   Future<void> _writeUploadReceipt({
     required String uploadId,
-    required File savedFile,
     required String savedName,
     required int sizeBytes,
     required String crc32,
@@ -1744,7 +1743,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final finalFile = await _availableDestinationFile(dir, fileName);
       await _writeUploadReceipt(
         uploadId: uploadId,
-        savedFile: partFile,
         savedName: finalFile.uri.pathSegments.last,
         sizeBytes: totalLen,
         crc32: fullCrc,
