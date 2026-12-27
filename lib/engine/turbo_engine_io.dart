@@ -1775,7 +1775,7 @@ async function sendFromIphone(fileList){
     const cr = await fetch('/api/turbodrop/commit-upload?token='+encodeURIComponent(TOKEN),{
       method:'POST',
       headers:{'Content-Type':'application/json','X-Turbo-Token':TOKEN},
-      body:JSON.stringify({uploadId,fileName:file.name,senderName:'🍎 iPhone',totalChunks})
+      body:JSON.stringify({uploadId,fileName:file.name,senderName:'🍎 iPhone',totalChunks,totalBytes:file.size})
     });
     const cj = await cr.json();
     if(cj.ok){
