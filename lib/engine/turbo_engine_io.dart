@@ -45,6 +45,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
   late String _sessionToken = _generateSecureToken();
 
   final Map<String, String> _sharedSendFiles = {};
+  final Map<String, String> _sharedFileCrcCache = {};
+  final Map<String, String> _sharedFileCrcCacheKeys = {};
   final Map<String, int> _incomingBytesByUpload = {};
   final Map<String, Stopwatch> _incomingWatchByUpload = {};
   final Map<String, Map<int, int>> _incomingChunkLengths = {};
@@ -1047,6 +1049,18 @@ class _IoTurboEngine implements TurboEnginePlatform {
   }
 
   /// Computes full IEEE CRC32 in streaming 256KB blocks (zero OOM on multi-GB files!).
+  Future<String> _cachedFileCrc32(File file, FileStat stat) async {
+    final cacheKey = '${stat.size}:${stat.modified.microsecondsSinceEpoch}';
+    if (_sharedFileCrcCacheKeys[file.path] == cacheKey) {
+      final cached = _sharedFileCrcCache[file.path];
+      if (cached != null) return cached;
+    }
+    final crc = await _streamFileCrc32(file);
+    _sharedFileCrcCacheKeys[file.path] = cacheKey;
+    _sharedFileCrcCache[file.path] = crc;
+    return crc;
+  }
+
   Future<String> _streamFileCrc32(File file) async {
     var crc = 0;
     await for (final chunk in file.openRead()) {
@@ -1263,7 +1277,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
             'name': entry.key,
             'sizeBytes': stat.size,
             'etag': '"td-${stat.size}-${stat.modified.millisecondsSinceEpoch}"',
-            'crc32': await _streamFileCrc32(f),
+            'crc32': await _cachedFileCrc32(f, stat),
           });
         }
       }
