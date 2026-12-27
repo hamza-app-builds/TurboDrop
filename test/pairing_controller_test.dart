@@ -22,7 +22,7 @@ void main() {
     );
 
     expect(result.success, isFalse);
-    expect(result.message, contains('QR role mismatch'));
+    expect(result.message, contains('اتجاه الباركود'));
     expect(controller.activeSession, isNull);
   });
 
@@ -36,7 +36,7 @@ void main() {
     );
 
     expect(result.success, isFalse);
-    expect(result.message, contains('Missing or invalid pairing token'));
+    expect(result.message, contains('رمز الاقتران غير صالح'));
     expect(controller.activeSession, isNull);
   });
 }
