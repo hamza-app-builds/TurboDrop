@@ -21,7 +21,7 @@ class _FileCenterScreenState extends State<FileCenterScreen> {
   bool _busy = false;
   String? _status;
 
-  Future<void> _openDocument() async {
+  Future<void> _openFile() async {
     final file = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: {
@@ -30,6 +30,10 @@ class _FileCenterScreenState extends State<FileCenterScreen> {
       }.toList(),
     );
     if (file == null || !mounted) return;
+    if (file.size > 100 * 1024 * 1024) {
+      _showMessage('الحد الأقصى لفتح الملف داخل المعاينة هو 100 ميجابايت.');
+      return;
+    }
 
     try {
       final path = file.path;
@@ -269,7 +273,7 @@ class _FileCenterScreenState extends State<FileCenterScreen> {
             'PDF, Word, Excel, PowerPoint, images, CSV, text and Markdown with search, zoom and copy.',
           ),
           actionLabel: s.t('اختيار مستند وفتحه', 'Choose and open document'),
-          onTap: _busy ? null : _openDocument,
+          onTap: _busy ? null : _openFile,
         ),
         const SizedBox(height: 10),
         _ToolCard(
