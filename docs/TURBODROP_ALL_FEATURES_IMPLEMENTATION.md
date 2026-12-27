@@ -229,3 +229,13 @@ been completed.
 - File Center previews enforce a 100 MiB input limit; image decode dimensions
   are bounded to reduce memory spikes. Existing native audio/video playback
   remains available from transferred-file actions where the platform supports it.
+
+
+## Latest continuation pass — 2026-12-27
+
+- Fixed three analyzer blockers: FilePicker v13 file-size access, awaiting asynchronous preference reads, and archive regression test API/constructor usage.
+- CI run 126 confirmed `flutter pub get`, `flutter analyze`, and `flutter test` successful on commit `c0cdba852011ef31b4053c92b4fb8a18ba9ff0c5`.
+- Android build in run 126 was cancelled during Flutter SDK setup after a newer PR run superseded it; no APK artifact was produced by that run.
+- Transfer preference writes now use `SharedPreferencesAsync` consistently and are serialized with a captured snapshot, preventing rapid changes from racing and leaving stale settings.
+- Current branch head at this update: `ffa3725cd922d8b9d8004a09c0d4ab7053a53a71`. CI run 127 is in progress; its final analyzer/test/build outcomes are not yet known.
+- No release, tag, merge, or APK publication has been performed.
