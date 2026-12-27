@@ -1571,7 +1571,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
       _fileController.add(
         IncomingWebFile(
-          fileName: fileName,
+          fileName: finalFile.uri.pathSegments.last,
           sizeBytes: totalLen,
           savedPath: finalFile.path,
           checksumHex: fullCrc,
@@ -1586,6 +1586,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
         jsonEncode({
           'ok': true,
           'savedPath': finalFile.path,
+          'fileName': finalFile.uri.pathSegments.last,
           'sizeBytes': totalLen,
           'crc32': fullCrc,
         }),
@@ -1668,6 +1669,7 @@ const CHUNK_SIZE = 512 * 1024;
 const CRC_TABLE = (()=>{const t=new Uint32Array(256);for(let i=0;i<256;i++){let c=i;for(let k=0;k<8;k++)c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);t[i]=c>>>0;}return t;})();
 function crc32Hex(u8){let c=0xFFFFFFFF;for(let i=0;i<u8.length;i++)c=CRC_TABLE[(c^u8[i])&0xFF]^(c>>>8);return((c^0xFFFFFFFF)>>>0).toString(16).padStart(8,'0').toUpperCase();}
 function fmt(b){if(b<1024)return b+' B';if(b<1048576)return (b/1024).toFixed(1)+' KB';return (b/1048576).toFixed(2)+' MB';}
+function escapeHtml(v){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 
 async function sendFromIphone(fileList){
   const files = Array.from(fileList || []);
@@ -1675,6 +1677,7 @@ async function sendFromIphone(fileList){
   const sessionId = 'ios_' + Date.now();
   const totalBatchBytes = files.reduce((s,f)=>s+f.size, 0);
   let sentBatchBytes = 0;
+  let anyFileFailed = false;
 
   // Notify Android to immediately open SHAREit-style Live Transfer Screen!
   try{
@@ -1690,7 +1693,7 @@ async function sendFromIphone(fileList){
   }catch(_){}
 
   const qEl = document.getElementById('upQueue');
-  qEl.innerHTML = files.map((f,idx)=>'<div class="file-row"><div><div class="fname">'+f.name+'</div><div class="fmeta" id="st_'+idx+'">⏳ '+fmt(f.size)+'</div></div></div>').join('');
+  qEl.innerHTML = files.map((f,idx)=>'<div class="file-row"><div><div class="fname">'+escapeHtml(f.name)+'</div><div class="fmeta" id="st_'+idx+'">⏳ '+fmt(f.size)+'</div></div></div>').join('');
 
   for(let fi=0; fi<files.length; fi++){
     const file = files[fi];
@@ -1724,7 +1727,8 @@ async function sendFromIphone(fileList){
       }
       if(!ok){
         document.getElementById('st_'+fi).textContent = '❌ تعذّر الإرسال — تأكد من بقاء شاشة Safari مفتوحة';
-        return;
+        anyFileFailed = true;
+        continue;
       }
       sentBatchBytes += slice.length;
       const pct = totalBatchBytes > 0 ? Math.min(100, Math.round((sentBatchBytes/totalBatchBytes)*100)) : 100;
@@ -1738,9 +1742,16 @@ async function sendFromIphone(fileList){
       body:JSON.stringify({uploadId,fileName:file.name,senderName:'🍎 iPhone',totalChunks})
     });
     const cj = await cr.json();
-    document.getElementById('st_'+fi).textContent = cj.ok ? ('✅ تم الإرسال بنجاح 100% ('+fmt(file.size)+')') : ('❌ '+cj.error);
+    if(cj.ok){
+      document.getElementById('st_'+fi).textContent = '✅ تم الإرسال ('+fmt(file.size)+')';
+    }else{
+      anyFileFailed = true;
+      document.getElementById('st_'+fi).textContent = '❌ '+escapeHtml(cj.error || 'فشل اعتماد الملف');
+    }
   }
-  document.getElementById('upStatus').textContent = '✅ اكتمل إرسال جميع الملفات ('+files.length+') إلى الأندرويد بنجاح 100%!';
+  document.getElementById('upStatus').textContent = anyFileFailed
+    ? '⚠️ انتهت المحاولة مع وجود ملفات لم تكتمل. راجع حالة كل ملف.'
+    : '✅ اكتمل إرسال جميع الملفات ('+files.length+') بنجاح.';
 }
 
 async function loadFiles(){
@@ -1752,7 +1763,7 @@ async function loadFiles(){
       el.innerHTML = '<p class="hint">لا توجد ملفات محددة للإرسال من الأندرويد حالياً — اختر ملفات من الأندرويد ثم اضغط تحديث.</p>';
       return;
     }
-    el.innerHTML = d.files.map(f=>'<div class="file-row"><div><div class="fname">'+f.name+'</div><div class="fmeta">'+fmt(f.sizeBytes)+'</div></div><a class="dl-btn" href="/api/turbodrop/download?token='+encodeURIComponent(TOKEN)+'&name='+encodeURIComponent(f.name)+'" download>حفظ ⬇️</a></div>').join('');
+    el.innerHTML = d.files.map(f=>'<div class="file-row"><div><div class="fname">'+escapeHtml(f.name)+'</div><div class="fmeta">'+fmt(f.sizeBytes)+'</div></div><a class="dl-btn" href="/api/turbodrop/download?token='+encodeURIComponent(TOKEN)+'&name='+encodeURIComponent(f.name)+'" download>حفظ ⬇️</a></div>').join('');
   }catch(e){
     el.innerHTML = '<p class="hint">⚠️ تعذّر الاتصال — تأكد من اتصالك بنفس الهوتسبوت أو الواي فاي.</p>';
   }
