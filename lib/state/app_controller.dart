@@ -1464,8 +1464,10 @@ class AppController extends ChangeNotifier {
       _syncItemIntoActiveSession(failed, createIfMissing: true);
     }
 
-    await _engine.setSharedSendQueue(sendable.map((file) => file.path).toList());
     try {
+      await _engine.setSharedSendQueue(
+        sendable.map((file) => file.path).toList(),
+      );
       final results = await Future.wait(
         recipients.asMap().entries.map((entry) async {
           final peerIndex = entry.key;
@@ -1555,7 +1557,11 @@ class AppController extends ChangeNotifier {
 
       succeeded = results.fold<int>(0, (sum, value) => sum + value);
     } finally {
-      await _engine.setSharedSendQueue(const []);
+      try {
+        await _engine.setSharedSendQueue(const []);
+      } finally {
+        await NativePlatformBridge.disconnectFromHotspot();
+      }
     }
 
     if (_activeSession != null) {

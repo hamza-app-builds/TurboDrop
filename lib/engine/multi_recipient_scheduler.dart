@@ -109,10 +109,19 @@ class MultiRecipientChunkCoordinator {
   MultiRecipientChunkCoordinator({
     required Set<String> expectedPeerIds,
     int maxConcurrentChunks = 20,
+    this.maxOutstandingChunks = 256,
   })  : _expectedPeerIds = Set<String>.from(expectedPeerIds),
         scheduler = MultiRecipientFairScheduler(
           maxConcurrentChunks: maxConcurrentChunks,
         ) {
+    if (maxOutstandingChunks < maxConcurrentChunks ||
+        maxOutstandingChunks > 10000) {
+      throw ArgumentError.value(
+        maxOutstandingChunks,
+        'maxOutstandingChunks',
+        'must be at least maxConcurrentChunks and at most 10000',
+      );
+    }
     if (_expectedPeerIds.isEmpty ||
         _expectedPeerIds.any((id) => id.trim().isEmpty)) {
       throw ArgumentError('At least one valid recipient is required.');
@@ -120,38 +129,62 @@ class MultiRecipientChunkCoordinator {
   }
 
   final MultiRecipientFairScheduler scheduler;
+  final int maxOutstandingChunks;
   final Set<String> _expectedPeerIds;
   final Set<String> _failedPeers = <String>{};
   final Set<String> _completedPeers = <String>{};
   final Map<String, Future<void> Function()> _actions = {};
   final Map<String, Completer<void>> _completions = {};
+  final Set<String> _scheduledKeys = <String>{};
+  Completer<void>? _capacityChanged;
+  int _outstandingCount = 0;
   bool _started = false;
   bool _pumpScheduled = false;
   bool _pumping = false;
 
   int get pendingCount => scheduler.pendingCount;
+  int get outstandingCount => _outstandingCount;
   Set<String> get activePeers => scheduler.activePeers;
 
   Future<void> schedule(
     RecipientChunkTask task,
     Future<void> Function() execute,
-  ) {
+  ) async {
     if (!_expectedPeerIds.contains(task.peerId)) {
       throw StateError('Chunk task belongs to an unregistered recipient.');
     }
-    if (_failedPeers.contains(task.peerId) || _completedPeers.contains(task.peerId)) {
-      throw StateError('Recipient is no longer accepting chunk work.');
-    }
     final key = _key(task);
-    if (_actions.containsKey(key)) {
+    if (!_scheduledKeys.add(key)) {
       throw StateError('Duplicate recipient chunk task: $key');
     }
+    while (_outstandingCount >= maxOutstandingChunks) {
+      if (_failedPeers.contains(task.peerId) ||
+          _completedPeers.contains(task.peerId)) {
+        _scheduledKeys.remove(key);
+        throw StateError('Recipient is no longer accepting chunk work.');
+      }
+      final signal = _capacityChanged ??= Completer<void>();
+      await signal.future;
+    }
+    if (_failedPeers.contains(task.peerId) ||
+        _completedPeers.contains(task.peerId)) {
+      _scheduledKeys.remove(key);
+      throw StateError('Recipient is no longer accepting chunk work.');
+    }
+
     final completion = Completer<void>();
-    scheduler.enqueue(task);
-    _actions[key] = execute;
-    _completions[key] = completion;
+    try {
+      scheduler.enqueue(task);
+      _actions[key] = execute;
+      _completions[key] = completion;
+      _outstandingCount++;
+    } catch (_) {
+      _scheduledKeys.remove(key);
+      _signalCapacity();
+      rethrow;
+    }
     _schedulePump();
-    return completion.future;
+    await completion.future;
   }
 
   void markPeerFailed(String peerId) {
@@ -164,18 +197,21 @@ class MultiRecipientChunkCoordinator {
   void markPeerComplete(String peerId) {
     if (!_expectedPeerIds.contains(peerId)) return;
     _completedPeers.add(peerId);
+    _signalCapacity();
     _schedulePump();
   }
 
   void cancelPeer(String peerId) {
     scheduler.cancelPeer(peerId);
     _failedPeers.add(peerId);
+    _signalCapacity();
     final keys = _actions.keys
         .where((key) => key.startsWith('$peerId|'))
         .toList(growable: false);
     for (final key in keys) {
       _actions.remove(key);
       final completion = _completions.remove(key);
+      _finishOutstanding(key);
       if (completion != null && !completion.isCompleted) {
         completion.completeError(StateError('Recipient transfer cancelled.'));
       }
@@ -192,7 +228,11 @@ class MultiRecipientChunkCoordinator {
         (id) => scheduler.activePeers.contains(id) ||
             _failedPeers.contains(id) || _completedPeers.contains(id),
       );
-      if (!_started && !admitted) return;
+      // If one recipient fills the bounded admission window before another
+      // peer is scheduled, start draining rather than deadlocking the peer
+      // that is waiting for a capacity slot.
+      if (!_started && !admitted &&
+          scheduler.pendingCount < maxOutstandingChunks) return;
       _started = true;
       _pump();
     });
@@ -212,8 +252,10 @@ class MultiRecipientChunkCoordinator {
           if (action == null || completion == null) return;
           try {
             await action();
+            _finishOutstanding(key);
             if (!completion.isCompleted) completion.complete();
           } catch (error, stackTrace) {
+            _finishOutstanding(key);
             if (!completion.isCompleted) {
               completion.completeError(error, stackTrace);
             }
@@ -225,6 +267,19 @@ class MultiRecipientChunkCoordinator {
       _pumping = false;
       if (scheduler.pendingCount > 0) _schedulePump();
     }
+  }
+
+  void _finishOutstanding(String key) {
+    if (!_scheduledKeys.remove(key)) return;
+    if (_outstandingCount > 0) _outstandingCount--;
+    _signalCapacity();
+  }
+
+  void _signalCapacity() {
+    final signal = _capacityChanged;
+    if (signal == null) return;
+    _capacityChanged = null;
+    if (!signal.isCompleted) signal.complete();
   }
 
   static String _key(RecipientChunkTask task) =>

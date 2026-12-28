@@ -107,6 +107,49 @@ void main() {
     expect(coordinator.pendingCount, 0);
   });
 
+  test('5,000 small-file chunks apply bounded admission backpressure', () async {
+    const maxOutstanding = 48;
+    const maxConcurrent = 12;
+    final coordinator = MultiRecipientChunkCoordinator(
+      expectedPeerIds: {'peer-A', 'peer-B'},
+      maxConcurrentChunks: maxConcurrent,
+      maxOutstandingChunks: maxOutstanding,
+    );
+    var active = 0;
+    var peakActive = 0;
+    var peakOutstanding = 0;
+    var completed = 0;
+
+    final futures = List<Future<void>>.generate(5000, (index) {
+      final peer = index.isEven ? 'peer-A' : 'peer-B';
+      return coordinator.schedule(
+        RecipientChunkTask(
+          peerId: peer,
+          sessionId: 'session-$peer',
+          payloadId: 'small-file-$index',
+          chunkIndex: 0,
+        ),
+        () async {
+          active++;
+          if (active > peakActive) peakActive = active;
+          if (coordinator.outstandingCount > peakOutstanding) {
+            peakOutstanding = coordinator.outstandingCount;
+          }
+          await Future<void>.delayed(Duration.zero);
+          active--;
+          completed++;
+        },
+      );
+    });
+
+    await Future.wait(futures);
+    expect(completed, 5000);
+    expect(peakActive, lessThanOrEqualTo(maxConcurrent));
+    expect(peakOutstanding, lessThanOrEqualTo(maxOutstanding));
+    expect(coordinator.outstandingCount, 0);
+    expect(coordinator.pendingCount, 0);
+  });
+
   test('already-complete recipient releases admission for resumed peers', () async {
     final coordinator = MultiRecipientChunkCoordinator(
       expectedPeerIds: {'peer-A', 'peer-B'},
