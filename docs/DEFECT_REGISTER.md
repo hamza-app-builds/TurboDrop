@@ -63,7 +63,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 
 ### TD-008 — Session/QR credentials and local HTTP endpoints need a full threat review
 - Severity: HIGH
-- Evidence: QR bridge uses local HTTP; Vault stream is loopback-only with a token path; ordinary transfer authentication and all endpoints require end-to-end review.
+- Evidence (route audit, 2026-12-28): QR bridge uses local HTTP and `/ios?token=...`; `/api/turbodrop/info` and `/api/localsend/v2/info` are intentionally unauthenticated discovery endpoints; `OPTIONS` returns before authorization; the remaining routes pass through `_isAuthorized` (session token header, with query-token exception only for `/ios`, plus 60-second in-memory download tickets). Vault stream is loopback-only with a token path. This is an initial inventory, not a completed route-by-route threat review; origin policy, CSRF, rate limiting, replay and log redaction remain unverified.
 - Required fix: inventory every listener/route, enforce interface binding, authorization, origin/CSRF protections where browser-facing, expiry, rate limits and log redaction.
 - Acceptance: automated route matrix and LAN adversarial tests.
 - Status: [ ] OPEN
