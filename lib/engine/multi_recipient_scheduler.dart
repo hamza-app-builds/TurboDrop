@@ -16,7 +16,7 @@ class MultiRecipientFairScheduler {
   final int maxConcurrentChunks;
   final Map<String, Queue<RecipientChunkTask>> _queues = {};
   final Map<String, String> _sessionByPeer = {};
-  final Set<String> _sessionOwners = {};
+  final Map<String, String> _peerBySession = {};
   final List<String> _rotation = [];
   int _cursor = 0;
 
@@ -26,12 +26,12 @@ class MultiRecipientFairScheduler {
     if (existingSession != null && existingSession != task.sessionId) {
       throw StateError('A peer cannot change session during an active queue.');
     }
-    final owner = _sessionOwners.lookup(task.sessionId);
+    final owner = _peerBySession[task.sessionId];
     if (owner != null && owner != task.peerId) {
       throw StateError('A session must not be shared across recipients.');
     }
     _sessionByPeer[task.peerId] = task.sessionId;
-    _sessionOwners.add(task.sessionId);
+    _peerBySession[task.sessionId] = task.peerId;
     final queue = _queues.putIfAbsent(task.peerId, () {
       _rotation.add(task.peerId);
       return Queue<RecipientChunkTask>();
@@ -67,7 +67,7 @@ class MultiRecipientFairScheduler {
     _queues.remove(peerId);
     _rotation.remove(peerId);
     final session = _sessionByPeer.remove(peerId);
-    if (session != null) _sessionOwners.remove(session);
+    if (session != null) _peerBySession.remove(session);
     if (_rotation.isEmpty) {
       _cursor = 0;
     } else {
