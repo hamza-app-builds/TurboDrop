@@ -123,7 +123,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
         ? (req.method == 'HEAD' ? 'x-turbo-head-proof' : 'x-turbo-get-proof')
         : 'x-turbo-pairing-proof';
     if (req.uri.path == '/api/turbodrop/download' &&
-        context != (req.uri.queryParameters['name'] ?? '')) return false;
+        context != (req.uri.queryParameters['name'] ?? '')) {
+      return false;
+    }
     return _constantTimeEquals(expected, req.headers.value(proofHeader) ?? '');
   }
 
@@ -616,7 +618,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
     required List<SessionManifestFile> files,
   }) async {
     if (!LocalNetworkPolicy.isLocalTransferAddress(peer.ip) ||
-        peer.sessionToken.isEmpty) return false;
+        peer.sessionToken.isEmpty) {
+      return false;
+    }
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 6);
     try {
@@ -978,7 +982,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       commitReq.headers.set('X-Turbo-Secure-Version', '1');
       commitReq.headers.set('X-Turbo-Upload-Id', uploadId);
       final commitContext = [
-        rawFileName,
+        fileName,
         senderName,
         '$totalChunks',
         '$totalBytes',
