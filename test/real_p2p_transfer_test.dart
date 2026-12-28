@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:cryptography/cryptography.dart';
+import 'package:turbodrop/engine/pairing_crypto.dart';
 import 'package:turbodrop/core/models.dart';
 import 'package:turbodrop/core/qr_payload.dart';
 import 'package:turbodrop/engine/turbo_engine.dart';
@@ -480,9 +482,30 @@ void main() {
 
       var active = 0;
       var peakActive = 0;
+      final secureSessions = <String, SecretKey>{};
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
       server.listen((req) async {
+        if (req.uri.path == '/api/turbodrop/secure-session') {
+          final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map<String, dynamic>;
+          final uploadId = body['uploadId'].toString();
+          final clientPublicKey = base64Url.decode(body['publicKey'].toString());
+          final ephemeral = await TurboDropPairingCrypto.createEphemeralKey();
+          final salt = List<int>.generate(32, (i) => i + 1);
+          secureSessions[uploadId] = await ephemeral.derivePeerSessionKey(
+            remotePublicKey: clientPublicKey,
+            salt: salt,
+            sessionContext: uploadId,
+          );
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({
+            'version': 1,
+            'publicKey': base64Url.encode(ephemeral.publicKey),
+            'salt': base64Url.encode(salt),
+          }));
+          await req.response.close();
+          return;
+        }
         if (req.uri.path == '/api/turbodrop/upload-status') {
           req.response.headers.contentType = ContentType.json;
           req.response.write(jsonEncode({'ok': true, 'chunks': <String, String>{}}));
@@ -493,7 +516,22 @@ void main() {
           active++;
           if (active > peakActive) peakActive = active;
           try {
-            await req.drain<void>();
+            final wire = await req.fold<List<int>>(<int>[], (all, part) => all..addAll(part));
+            expect(req.headers.value('x-turbo-secure-version'), '1');
+            final uploadId = req.headers.value('x-turbo-upload-id')!;
+            final chunkIndex = int.parse(req.headers.value('x-turbo-chunk-index')!);
+            expect(wire.length, greaterThanOrEqualTo(28));
+            final plaintext = await TurboDropPairingCrypto.decryptChunk(
+              sessionKey: secureSessions[uploadId]!,
+              encrypted: EncryptedTransferChunk(
+                nonce: wire.sublist(0, 12),
+                mac: wire.sublist(12, 28),
+                cipherText: wire.sublist(28),
+              ),
+              transferId: uploadId,
+              chunkIndex: chunkIndex,
+            );
+            expect(plaintext, isNotEmpty);
             await Future<void>.delayed(const Duration(milliseconds: 100));
             req.response.statusCode = HttpStatus.ok;
             req.response.write('{"ok":true}');
