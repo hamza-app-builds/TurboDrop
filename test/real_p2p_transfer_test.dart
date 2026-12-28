@@ -727,6 +727,60 @@ void main() {
   });
 
 
+  test('session-start uses PSK proof for native peers and keeps Safari token fallback', () async {
+    final root = await Directory.systemTemp.createTemp('td_session_proof');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final receiver = TurboEngine();
+    final sender = TurboEngine();
+    addTearDown(receiver.dispose);
+    addTearDown(sender.dispose);
+    final status = await receiver.startLocalServer(
+      deviceName: 'Session Receiver',
+      destinationFolder: root.path,
+      speedProfile: SpeedProfile.turboStandard,
+      preferredPort: 0,
+    );
+    final peer = PeerDevice(
+      id: 'session-proof-peer',
+      name: 'Session Receiver',
+      platform: DevicePlatformKind.android,
+      ip: '127.0.0.1',
+      port: status.port,
+      protocolLabel: 'Test',
+      linkBand: 'LAN',
+      estimatedMbps: 0,
+      sessionToken: status.sessionToken,
+      maxParallelStreams: 8,
+    );
+    final nativeAccepted = await sender.notifySessionStart(
+      peer: peer,
+      sessionId: 'native_session_123',
+      senderName: 'Native Sender',
+      files: [
+        SessionManifestFile(fileName: 'one.txt', sizeBytes: 12, category: 'Document'),
+      ],
+    );
+    expect(nativeAccepted, isTrue);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final webRequest = await client.postUrl(Uri.parse(
+      'http://127.0.0.1:${status.port}/api/turbodrop/session-start',
+    ));
+    webRequest.headers.set('X-Turbo-Token', status.sessionToken);
+    webRequest.headers.contentType = ContentType.json;
+    webRequest.write(jsonEncode({
+      'sessionId': 'safari_session_456',
+      'senderName': 'Safari Sender',
+      'files': <Map<String, dynamic>>[],
+    }));
+    final webResponse = await webRequest.close();
+    expect(webResponse.statusCode, HttpStatus.ok);
+    await webResponse.drain<void>();
+  });
+
   test('secure upload rejects AEAD tampering and cross-index nonce replay', () async {
     final root = await Directory.systemTemp.createTemp('td_secure_chunk');
     addTearDown(() async {
