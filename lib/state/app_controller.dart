@@ -2097,7 +2097,7 @@ class AppController extends ChangeNotifier {
 
       _activationStatus = r.isReadyForPairing
           ? s.t(
-              '✅ جميع التفعيلات جاهزة! المصادقة بالباركود والكاميرا مفتوحة الآن.',
+              '✅ جميع التفعيلات جاهزة! مسح الباركود بالكاميرا مفتوحة الآن.',
               '✅ All activations ready! QR & Camera authentication is now unlocked.',
             )
           : s.t(
@@ -2273,8 +2273,8 @@ class AppController extends ChangeNotifier {
                 '📡 Connecting to ${payload.hotspotSsid} (tap Connect in Android prompt)...',
               )
             : s.t(
-                '🔐 جاري المصادقة مع ${payload.deviceName} (${payload.ip})...',
-                '🔐 Authenticating with ${payload.deviceName} (${payload.ip})...',
+                '🔐 جاري التحقق من تذكرة QR والاتصال بـ ${payload.deviceName} (${payload.ip})...',
+                '🔐 Verifying the QR ticket and connecting to ${payload.deviceName} (${payload.ip})...',
               ),
       );
     } else {
@@ -2289,8 +2289,8 @@ class AppController extends ChangeNotifier {
                 '📡 Connecting to ${payload.hotspotSsid} (tap Connect in Android prompt)...',
               )
             : s.t(
-                '🔐 جاري المصادقة مع ${payload.deviceName} (${payload.ip})...',
-                '🔐 Authenticating with ${payload.deviceName} (${payload.ip})...',
+                '🔐 جاري التحقق من تذكرة QR والاتصال بـ ${payload.deviceName} (${payload.ip})...',
+                '🔐 Verifying the QR ticket and connecting to ${payload.deviceName} (${payload.ip})...',
               );
       _safeNotify();
     }
@@ -2304,7 +2304,7 @@ class AppController extends ChangeNotifier {
       );
       if (joined) {
         _activeSession!.stageMessage = s.t(
-          '✅ تم الاتصال بالهوتسبوت ${payload.hotspotSsid} — جاري المصادقة وبدء النقل...',
+          '✅ تم الاتصال بالهوتسبوت ${payload.hotspotSsid} — جاري التحقق من تذكرة QR وبدء النقل...',
           '✅ Joined Hotspot ${payload.hotspotSsid} — authenticating & starting transfer...',
         );
         _safeNotify();
@@ -2401,8 +2401,8 @@ class AppController extends ChangeNotifier {
         transferredCount: sent,
         message: sent == filesToSend.length
             ? s.t(
-                '✅ تمت المصادقة وإرسال $sent ملف حقيقي إلى ${peer.name} بنجاح 100%!',
-                '✅ Authenticated & sent $sent real file(s) to ${peer.name}!',
+                '✅ تم الاتصال وإرسال $sent ملف حقيقي إلى ${peer.name} بنجاح 100%!',
+                '✅ Connected & sent $sent real file(s) to ${peer.name}!',
               )
             : s.t(
                 '⚠️ تم الاقتران بـ ${peer.name} وإرسال $sent من ${filesToSend.length} ملف.',
@@ -2422,12 +2422,12 @@ class AppController extends ChangeNotifier {
         transferredCount: pulled,
         message: pulled > 0
             ? s.t(
-                '✅ تمت المصادقة واستقبال $pulled ملف حقيقي من ${peer.name} بنجاح 100%!',
-                '✅ Authenticated & received $pulled real file(s) from ${peer.name}!',
+                '✅ تم الاتصال واستقبال $pulled ملف حقيقي من ${peer.name} بنجاح 100%!',
+                '✅ Connected & received $pulled real file(s) from ${peer.name}!',
               )
             : s.t(
-                '✅ تمت المصادقة والاقتران بـ ${peer.name} بنجاح! جاهز للاستقبال.',
-                '✅ Authenticated & paired with ${peer.name}! Ready to receive.',
+                '✅ تم الاتصال بـ ${peer.name} بنجاح! جاهز للاستقبال.',
+                '✅ Connected to ${peer.name}! Ready to receive.',
               ),
       );
     }
@@ -2437,7 +2437,7 @@ class AppController extends ChangeNotifier {
       ..peerName = peer.name
       ..isConnecting = false
       ..stageMessage = s.t(
-        '✅ تمت المصادقة مع ${peer.name} — جاهز للنقل!',
+        '✅ تم الاتصال بـ ${peer.name} — جاهز للنقل!',
         '✅ Paired with ${peer.name} — ready!',
       );
     _safeNotify();
@@ -2446,8 +2446,8 @@ class AppController extends ChangeNotifier {
       success: true,
       peer: peer,
       message: s.t(
-        '✅ تمت المصادقة والاقتران بـ ${peer.name} (${peer.ip}) بنجاح!',
-        '✅ Authenticated & paired with ${peer.name} (${peer.ip})!',
+        '✅ تم الاتصال بـ ${peer.name} (${peer.ip}) بنجاح!',
+        '✅ Connected to ${peer.name} (${peer.ip})!',
       ),
     );
   }
