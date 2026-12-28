@@ -1662,7 +1662,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
             (decoded['sessionId'] ??
                     'sess_${DateTime.now().millisecondsSinceEpoch}')
                 .toString();
-        if (sessionId != proofContext) {
+        if (req.headers.value('x-turbo-pairing-proof') != null &&
+            sessionId != proofContext) {
           req.response.statusCode = HttpStatus.badRequest;
           await req.response.close();
           return;
