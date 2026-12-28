@@ -219,16 +219,17 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 ### TD-029 — CI workflow maintainability and diagnostics need restoration
 - Severity: MEDIUM
 - Evidence: current workflow runs correctly, but several steps are anonymous and prior descriptive labels/diagnostic steps were lost in the rewrite.
-- Required fix: restore meaningful step names, explicit artifact checksums and diagnostic output while preserving branch/PR triggers and no automatic public release.
+- Mitigation: restored descriptive names for analysis, tests, Linux/Web build and packaging steps. The remaining platform steps and artifact checksum/diagnostic coverage still need review.
+- Required fix: restore meaningful step names throughout, add explicit artifact checksums and diagnostic output while preserving branch/PR triggers and no automatic public release.
 - Acceptance: workflow review and a clean full CI run.
-- Status: [ ] OPEN
+- Status: [~] PARTIAL — several ambiguous steps renamed; checksum/diagnostic coverage and clean full CI run remain open.
 
 ### TD-030 — No single enforced quality gate / permanent defect ledger existed
 - Severity: HIGH (process)
-- Evidence: `docs/DEFECT_REGISTER.md` and `docs/QUALITY_GATE.md` now exist on the hardening branch, but there is not yet an automated or mandatory PR checklist that blocks closure without evidence.
+- Evidence: `docs/DEFECT_REGISTER.md`, `docs/QUALITY_GATE.md` and `.github/pull_request_template.md` now exist on the hardening branch. GitHub branch-protection enforcement is not verified and cannot be inferred from the presence of a template.
 - Required fix: maintain both documents; every issue gets root cause, files, severity, fix commit, test, CI run and device evidence. Reopened issues retain their original IDs.
-- Acceptance: PR checklist blocks closure without evidence; no duplicate rediscovery and no "complete" claim while critical/high issues remain open.
-- Status: [~] PARTIAL — permanent register and quality-gate documents are committed; enforced PR closure gate remains open.
+- Acceptance: repository rules require the checklist/review and block closure without evidence; no duplicate rediscovery and no "complete" claim while critical/high issues remain open.
+- Status: [~] PARTIAL — permanent register, quality-gate document and PR checklist template are committed; repository-level required-review/branch-protection enforcement remains unverified.
 
 ## Previously reported fixes — track them, do not rediscover as new issues
 These are not declared closed until their tests and evidence are attached to the final branch:
