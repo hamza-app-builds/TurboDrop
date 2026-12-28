@@ -270,7 +270,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
     if (widget.mode == TransferRadarMode.receive) {
       widget.controller.stopReceiveRadar();
       if (_startedFallbackHotspot) {
-        NativePlatformBridge.stopLocalHotspot();
+        unawaited(NativePlatformBridge.stopLocalHotspot());
       }
     }
     super.dispose();
