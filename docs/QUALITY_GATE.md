@@ -33,6 +33,9 @@ The TD-005 audit found active native call paths for the remaining high-impact ma
 ## APK signer integrity implementation (2026-12-28)
 Android CI now derives the expected SHA-256 certificate fingerprint from the decoded official release keystore and alias, compares it against the signer reported for each generated APK, fails on missing/multiple/mismatched signer certificates, and uploads the signer fingerprint plus APK SHA-256 checksums. This proves consistency with the keystore configured in CI, not historical continuity with an independently approved prior release; that comparison remains a release gate. The new step still requires a passing run on the resulting commit.
 
+## Foreground service lifecycle audit (2026-12-28)
+`TransferForegroundService` is declared as `dataSync`, posts a persistent notification, handles Android 15+ timeout by stopping foreground state, and deliberately returns `START_NOT_STICKY` because the Dart-owned LAN listener cannot be recreated by a service-only restart. The Dart engine starts the service with the local server and stops it during engine disposal. `onTaskRemoved` currently delegates to `super` and does not persist or restore transfer state. Process death/reboot recovery and physical-device timeout/background tests remain mandatory; a foreground notification is not proof that transfers survive process death.
+
 ## Evidence rules
 1. A green CI badge proves only the jobs that actually ran.
 2. A successful compile is not feature acceptance.
