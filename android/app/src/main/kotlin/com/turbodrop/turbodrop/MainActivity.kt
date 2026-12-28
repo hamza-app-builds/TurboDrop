@@ -137,6 +137,22 @@ class MainActivity : FlutterFragmentActivity() {
         } catch (_: Throwable) {}
     }
 
+    /** T1: bind process sockets to Wi-Fi/Ethernet (never cellular). */
+    private fun bindToLocalNetwork(): Boolean {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val local = cm.allNetworks.firstOrNull { network ->
+                val caps = cm.getNetworkCapabilities(network)
+                caps != null && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+            } ?: return false
+            cm.bindProcessToNetwork(local)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     override fun onDestroy() {
         cleanupNetworkResources()
         ioExecutor.shutdownNow()
@@ -333,6 +349,16 @@ class MainActivity : FlutterFragmentActivity() {
 
                     "stopLocalHotspot" -> {
                         releaseHotspot()
+                        releaseNetworkBinding()
+                        result.success(true)
+                    }
+
+                    "bindToLocalNetwork" -> {
+                        result.success(bindToLocalNetwork())
+                    }
+
+                    "releaseNetworkBinding" -> {
+                        releaseNetworkBinding()
                         result.success(true)
                     }
 
@@ -1053,6 +1079,13 @@ class MainActivity : FlutterFragmentActivity() {
                         responded = true
                         runOnUiThread { result.success(true) }
                     }
+                }
+
+                override fun onLost(network: Network) {
+                    super.onLost(network)
+                    // Hotspot cut mid-transfer: release the binding at
+                    // once instead of leaving the process pinned.
+                    releaseNetworkBinding()
                 }
 
                 override fun onUnavailable() {

@@ -20,6 +20,7 @@ import '../engine/smart_schedule.dart';
 import '../engine/transfer_pipeline.dart';
 import '../engine/vault_transfer_mode.dart';
 import '../engine/zero_data_guard.dart';
+import '../engine/data_guard_coordinator.dart';
 import '../engine/download_service.dart';
 import '../engine/multi_recipient_scheduler.dart';
 import '../engine/network_qos_probe.dart';
@@ -30,90 +31,8 @@ import '../engine/vault_engine.dart';
 import '../engine/vault_lockout_store.dart';
 import '../engine/vault_recovery.dart';
 import '../platform/native_bridge.dart';
-
-class QrPairingOutcome {
-  const QrPairingOutcome({
-    required this.success,
-    required this.message,
-    this.peer,
-    this.transferredCount = 0,
-  });
-
-  final bool success;
-  final String message;
-  final PeerDevice? peer;
-  final int transferredCount;
-}
-
-/// Real-time batch transfer session powering the SHAREit-style Live Transfer Screen
-/// (master top overall progress indicator + per-file progress bars & post-completion actions).
-class ActiveTransferSession {
-  ActiveTransferSession({
-    required this.sessionId,
-    required this.peerName,
-    required this.isOutgoing,
-    required this.items,
-    this.peer,
-    this.stageMessage = '',
-    this.isConnecting = false,
-    this.hasError = false,
-    this.errorMessage,
-  });
-
-  final String sessionId;
-  String peerName;
-  final bool isOutgoing;
-  final List<TransferItem> items;
-  PeerDevice? peer;
-  String stageMessage;
-  bool isConnecting;
-  bool hasError;
-  String? errorMessage;
-
-  int get totalBytes => items.fold(0, (a, b) => a + b.totalBytes);
-  int get transferredBytes => items.fold(0, (a, b) => a + b.transferredBytes);
-  int get completedCount =>
-      items.where((i) => i.status == TransferStatus.completed).length;
-  int get failedCount =>
-      items.where((i) => i.status == TransferStatus.failed).length;
-  int get totalCount => items.length;
-
-  double get overallProgress {
-    if (items.isEmpty) return 0.0;
-    if (totalBytes <= 0) {
-      return (completedCount / items.length).clamp(0.0, 1.0);
-    }
-    return (transferredBytes / totalBytes).clamp(0.0, 1.0);
-  }
-
-  bool get isFinished =>
-      !isConnecting &&
-      items.isNotEmpty &&
-      (completedCount + failedCount) >= items.length;
-
-  int get remainingBytes =>
-      (totalBytes - transferredBytes).clamp(0, totalBytes).toInt();
-
-  double get activeSpeedMBps => items
-      .where((item) => item.status == TransferStatus.transferring)
-      .fold<double>(0, (sum, item) => sum + item.speedMBps);
-
-  int? get estimatedRemainingSeconds {
-    if (isConnecting || hasError || failedCount > 0 || isFinished || remainingBytes <= 0) {
-      return null;
-    }
-    if (!items.any((item) => item.status == TransferStatus.transferring)) {
-      return null;
-    }
-    final speedBytesPerSecond = activeSpeedMBps * 1024 * 1024;
-    if (!speedBytesPerSecond.isFinite || speedBytesPerSecond <= 0) {
-      return null;
-    }
-    final seconds = remainingBytes / speedBytesPerSecond;
-    if (!seconds.isFinite || seconds < 1 || seconds > 604800) return null;
-    return seconds.ceil();
-  }
-}
+import 'transfer_session_models.dart';
+export 'transfer_session_models.dart';
 
 /// Real storage for [ReceiveOpenCoordinator]: normal files land in the
 /// user's destination folder without overwriting; vault blobs land in a
@@ -238,6 +157,47 @@ class AppController extends ChangeNotifier {
   TransferPipeline? _transferPipeline;
   TransferPipeline? get transferPipeline => _transferPipeline;
 
+  /// T1: always-on data guard, attached at construction so every
+  /// send/receive is gated even before a pairing pipeline exists.
+  final DataGuardCoordinator dataGuard = DataGuardCoordinator();
+  bool _boundToLocalNetwork = false;
+
+  NetworkPathSnapshot? _currentPathSnapshot() {
+    final ip = effectiveLocalIp;
+    if (ip.isEmpty) return null;
+    return NetworkPathSnapshot(
+      kind: _hardwareReadiness.hotspotActive
+          ? TransportInterfaceKind.hotspot
+          : TransportInterfaceKind.wifi,
+      interfaceName: 'wlan0',
+      localAddress: ip,
+      boundToInterface: _boundToLocalNetwork,
+      at: DateTime.now(),
+    );
+  }
+
+  /// Bind process sockets to the local Wi-Fi/hotspot network, then ask
+  /// the guard. Returns the refusal reason, or null when allowed.
+  Future<String?> _guardBegin(String sessionId, String peerIp) async {
+    _boundToLocalNetwork =
+        await NativePlatformBridge.bindToLocalNetwork() ||
+            _boundToLocalNetwork;
+    final decision = dataGuard.begin(
+      sessionId: sessionId,
+      peerAddress: peerIp,
+      path: _currentPathSnapshot(),
+    );
+    return decision.allowed ? null : decision.reasonAr;
+  }
+
+  /// T2: single release point for the network binding — called on
+  /// success, failure, cancel and hotspot cut alike.
+  Future<void> releaseNetworkBinding() async {
+    _boundToLocalNetwork = false;
+    dataGuard.end();
+    await NativePlatformBridge.releaseNetworkBinding();
+  }
+
   ReceiveOpenOutcome? _lastReceiveOutcome;
   ReceiveOpenOutcome? get lastReceiveOutcome => _lastReceiveOutcome;
 
@@ -336,6 +296,18 @@ class AppController extends ChangeNotifier {
 
   void notifyPipelinePathChange(NetworkPathSnapshot? path) {
     _transferPipeline?.notifyPathChange(path);
+    final decision = dataGuard.onPathChange(path);
+    if (!decision.allowed) {
+      // Switched to mobile data / lost local path: stop new files and
+      // pause in-flight ones instead of draining the bundle.
+      _bannerMessage = decision.reasonAr;
+      final session = _activeSession;
+      if (session != null) {
+        for (final item in session.items) {
+          _engine.setTransferPaused(item.id, true);
+        }
+      }
+    }
     _safeNotify();
   }
 
@@ -1392,6 +1364,14 @@ class AppController extends ChangeNotifier {
     }
     final recipients = uniquePeers.values.toList(growable: false);
     if (sendable.isEmpty || recipients.length < 2) return 0;
+    for (final peer in recipients) {
+      final refusal = await _guardBegin('multi_${peer.id}', peer.ip);
+      if (refusal != null) {
+        _bannerMessage = refusal;
+        _safeNotify();
+        return 0;
+      }
+    }
 
     final batchId =
         'multi_${DateTime.now().microsecondsSinceEpoch}_${_rng.nextInt(1 << 30).toRadixString(16)}';
@@ -1661,6 +1641,19 @@ class AppController extends ChangeNotifier {
       _safeNotify();
       return 0;
     }
+    final guardRefusal = await _guardBegin(feedSessionId, peer.ip);
+    if (guardRefusal != null) {
+      _bannerMessage = guardRefusal;
+      if (_activeSession != null) {
+        _activeSession!
+          ..isConnecting = false
+          ..hasError = true
+          ..errorMessage = guardRefusal
+          ..stageMessage = guardRefusal;
+      }
+      _safeNotify();
+      return 0;
+    }
     final feedStart =
         preSendCoordinator.start(confirmedFingerprint: feedPlan.fingerprint);
     if (!feedStart.started) {
@@ -1755,6 +1748,7 @@ class AppController extends ChangeNotifier {
     var succeeded = 0;
     try {
       for (final f in sendable) {
+        if (!dataGuard.mayStartNextFile) break;
         final res = await _engine.sendRealFileToPeer(
           peer: peer,
           filePath: f.path,
@@ -1827,6 +1821,7 @@ class AppController extends ChangeNotifier {
             'تم إرسال $succeeded من ${sendable.length} — تأكد أن الجهاز الآخر على نفس الواي فاي أو الهوتسبوت.',
             'Sent $succeeded/${sendable.length} — ensure both devices share Wi-Fi or Hotspot.',
           );
+    await releaseNetworkBinding();
     _safeNotify();
     return succeeded;
   }

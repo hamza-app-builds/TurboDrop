@@ -783,6 +783,29 @@ class NativePlatformBridge {
     return false;
   }
 
+  /// T1/T2: bind process sockets to the local Wi-Fi/Ethernet network
+  /// so transfers cannot reroute over mobile data. False when no local
+  /// network is available (the data guard then refuses to start).
+  static Future<bool> bindToLocalNetwork() async {
+    if (!kIsWeb) {
+      try {
+        final ok = await _channel.invokeMethod<bool>('bindToLocalNetwork');
+        return ok == true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  /// T2: the single release for [bindToLocalNetwork] and hotspot
+  /// binding — success, failure, cancel and hotspot cut all call this.
+  static Future<void> releaseNetworkBinding() async {
+    if (!kIsWeb) {
+      try {
+        await _channel.invokeMethod<bool>('releaseNetworkBinding');
+      } catch (_) {}
+    }
+  }
+
   static Future<Uint8List?> generateQrPng(
     String data, {
     int size = 480,

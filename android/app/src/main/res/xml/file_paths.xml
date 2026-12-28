@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- T5: no whole-storage exposure. Only app-owned areas
+     and the received-files Download folder can be shared. -->
 <paths>
     <cache-path name="shared_apks" path="." />
     <files-path name="internal_app_files" path="." />

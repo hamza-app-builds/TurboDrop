@@ -1804,12 +1804,14 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
     // Bound authenticated write bursts per remote peer without throttling
     // ordinary discovery, reads, or the 20-lane download path.
+    // T4: authenticated chunk/commit traffic is the transfer itself —
+    // thousands of small files must not trip the burst limiter. The
+    // limiter still guards session setup routes, and clients honor
+    // 429 + Retry-After there (see the Safari uploader).
     final isWriteBurstRoute = req.method == 'POST' &&
         (path == '/api/turbodrop/session-start' ||
          path == '/api/turbodrop/secure-session' ||
-         path == '/api/turbodrop/secure-session-close' ||
-         path == '/api/turbodrop/upload-chunk' ||
-         path == '/api/turbodrop/commit-upload');
+         path == '/api/turbodrop/secure-session-close');
     if (isWriteBurstRoute) {
       if (!_requestRateLimiter.allow(remoteKey)) {
         req.response.statusCode = HttpStatus.tooManyRequests;
@@ -2828,6 +2830,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
 </style>
 </head>
 <body>
+<div style="background:#7f1d1d;color:#fff;padding:12px 16px;font-family:sans-serif;font-size:15px;line-height:1.6">
+⚠️ تحذير: صفحة المتصفح دي بتشتغل على الشبكة المحلية من غير تشفير HTTPS. استخدمها بس على هوت سبوت الجهاز أو واي فاي تثق فيه، ومتستخدمهاش على شبكة عامة. النقل بين تطبيقين TurboDrop مشفر، ومسار المتصفح/الآيفون لسه مش مشفر بالكامل.
+</div>
 <div class="wrap">
   <div class="hero">
     <h1>⚡ TurboDrop • بوابة الآيفون 🍎</h1>
