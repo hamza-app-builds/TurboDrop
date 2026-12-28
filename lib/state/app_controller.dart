@@ -12,6 +12,7 @@ import '../core/themes.dart';
 import '../engine/ai_engine.dart';
 import '../engine/download_service.dart';
 import '../engine/multi_recipient_scheduler.dart';
+import '../engine/network_qos_probe.dart';
 import '../engine/turbo_engine.dart';
 import '../engine/transfer_policy.dart';
 import '../engine/vault_engine.dart';
@@ -230,6 +231,7 @@ class AppController extends ChangeNotifier {
 
   late List<AiPackModel> _aiPacks;
   List<PeerDevice> _peers = []; // Strictly REAL discovered peers only!
+  final Map<String, TransferNetworkSnapshot> _qosByPeer = {};
   String? _selectedPeerId;
   final List<TransferItem> _transfers = [];
   final List<double> _speedHistory = [0, 0, 0, 0, 0, 0];
@@ -266,10 +268,15 @@ class AppController extends ChangeNotifier {
       TransferPolicy.decide(
         priority: _transferPriority,
         selection: _laneSelection,
-        network: TransferNetworkSnapshot(
-          peerMaxStreams: peer?.maxParallelStreams ?? 20,
-          estimatedMbps: peer?.estimatedMbps ?? 0,
-        ),
+        network: peer == null
+            ? const TransferNetworkSnapshot(
+                peerMaxStreams: 20,
+                estimatedMbps: 0,
+              )
+            : _qosByPeer[peer.id] ?? TransferNetworkSnapshot(
+                peerMaxStreams: peer.maxParallelStreams,
+                estimatedMbps: peer.estimatedMbps,
+              ),
         profileMaxStreams: _speedProfile.maxStreams,
       );
   CompatMode get compatMode => _compatMode;
@@ -903,6 +910,26 @@ class AppController extends ChangeNotifier {
       _safeNotify();
     }
     return peer;
+  }
+
+  /// Measures the peer's real UDP RTT/probe-loss and reads native battery/
+  /// thermal telemetry before lane policy is evaluated for this transfer.
+  Future<void> _refreshPeerQos(PeerDevice peer) async {
+    try {
+      final measured = await TransferQosMonitor.measure(
+        host: peer.ip,
+        port: 53317,
+        attempts: 4,
+        timeout: const Duration(milliseconds: 250),
+      );
+      _qosByPeer[peer.id] = measured.toPolicySnapshot(
+        peerMaxStreams: peer.maxParallelStreams,
+        estimatedMbps: peer.estimatedMbps,
+      );
+      _safeNotify();
+    } catch (_) {
+      // Keep the explicitly unmeasured fallback; never fabricate telemetry.
+    }
   }
 
   void clearActiveSessionForPairing() {
@@ -1780,6 +1807,8 @@ class AppController extends ChangeNotifier {
         await Future<void>.delayed(const Duration(milliseconds: 650));
       }
     }
+
+    await _refreshPeerQos(peer);
 
     if (peer == null) {
       final errMsg = s.t(
