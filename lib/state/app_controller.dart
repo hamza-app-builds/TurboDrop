@@ -136,7 +136,8 @@ class AppController extends ChangeNotifier {
   bool _aiSmartRedactEnabled = true;
   bool _aiSmartTranscodeEnabled = true;
   bool _aiSmartShrinkOptional = false;
-  bool _trustedAutoAccept = true;
+  // Fail closed until cryptographic peer identity and revocation are enforced.
+  bool _trustedAutoAccept = false;
 
   bool _receiveDirectToVault = false;
   bool _remoteInternetEnabled = false;
@@ -2389,7 +2390,9 @@ class AppController extends ChangeNotifier {
   }
 
   void setTrustedAutoAccept(bool v) {
-    _trustedAutoAccept = v;
+    // Auto-accept is intentionally disabled until every receive path verifies
+    // a persistent cryptographic peer identity and its revocation state.
+    _trustedAutoAccept = false;
     notifyListeners();
   }
 
