@@ -264,13 +264,24 @@ class _IoTurboEngine implements TurboEnginePlatform {
     await _cleanupStaleStageDirectories();
     await _refreshLocalIps();
 
+    // Mobile listeners follow the currently selected LAN interface. When a
+    // receiver explicitly enables or disables its fallback hotspot, rebind the
+    // HTTP listener to the new local address instead of keeping a stale IP.
+    final isMobile = Platform.isAndroid || Platform.isIOS;
+    final bindAddress = isMobile
+        ? (InternetAddress.tryParse(_localIp) ?? InternetAddress.anyIPv4)
+        : InternetAddress.anyIPv4;
+    if (_server != null &&
+        isMobile &&
+        _server!.address.address != bindAddress.address) {
+      await _server!.close(force: true);
+      _server = null;
+      _sessionToken = _generateSecureToken();
+      _incomingSecureSessions.clear();
+      _downloadTickets.clear();
+    }
     if (_server == null) {
       _sessionToken = _generateSecureToken();
-      // Mobile transfer listeners bind only to the selected LAN address.
-      // Desktop builds keep wildcard binding for multi-interface PC use.
-      final bindAddress = (Platform.isAndroid || Platform.isIOS)
-          ? (InternetAddress.tryParse(_localIp) ?? InternetAddress.anyIPv4)
-          : InternetAddress.anyIPv4;
       try {
         _server = await HttpServer.bind(bindAddress, preferredPort);
       } catch (_) {
