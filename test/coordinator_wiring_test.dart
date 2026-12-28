@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:turbodrop/engine/library_media_coordinator.dart';
@@ -84,7 +85,7 @@ void main() {
       final dir = await Directory.systemTemp.createTemp('td-vault');
       addTearDown(() => dir.delete(recursive: true));
       final storage = AppReceiveStorage(() => dir.path);
-      await storage.storeVaultBlob('blob1', [1, 2, 3]);
+      await storage.storeVaultBlob('blob1', Uint8List.fromList([1, 2, 3]));
       expect(
           await File('${dir.path}/.vault-blobs/.nomedia').exists(), isTrue);
       expect(
