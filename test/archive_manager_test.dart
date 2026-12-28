@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:koni_archive/io.dart';
 import 'package:turbodrop/engine/archive_manager.dart';
+import 'package:turbodrop/engine/archive_manager_io.dart' show ArchiveExtractionBounds;
 
 void main() {
   test('archive extraction guard enforces the actual per-entry byte ceiling', () {

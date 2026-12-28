@@ -51,7 +51,7 @@ void main() {
 
       // Receive session creation and chunk writes must also require the
       // session bearer credential; discovery visibility is not receive approval.
-      req = await client.postUrl(
+      var req = await client.postUrl(
         Uri.parse('$base/api/turbodrop/session-start'),
       );
       req.headers.contentType = ContentType.json;
@@ -60,7 +60,7 @@ void main() {
         'senderName': 'Untrusted Sender',
         'files': [{'name': 'payload.bin', 'sizeBytes': 1}],
       }));
-      res = await req.close();
+      var res = await req.close();
       expect(res.statusCode, HttpStatus.unauthorized);
       await res.drain<void>();
 
@@ -79,8 +79,8 @@ void main() {
       await res.drain<void>();
 
       // 1. Unauthenticated /api/turbodrop/files -> HTTP 401
-      var req = await client.getUrl(Uri.parse('$base/api/turbodrop/files'));
-      var res = await req.close();
+      req = await client.getUrl(Uri.parse('$base/api/turbodrop/files'));
+      res = await req.close();
       expect(res.statusCode, HttpStatus.unauthorized);
       await res.drain<void>();
 
