@@ -512,6 +512,24 @@ class LibraryMediaCoordinator {
     final item = _requireItem(itemId);
     final inspection = item.inspection;
 
+    // A magic-byte/extension mismatch is never opened or converted by
+    // guessing, even when the detected bytes already equal the target.
+    if (inspection.mismatch) {
+      final blocked = planConversion(
+        inspection: inspection,
+        target: targetFormat ?? FileFormat.pdf,
+        capabilities: _capabilities,
+        allowLossy: allowLossy,
+      );
+      return LibraryOpenPlan(
+        item: item,
+        kind: LibraryOpenKind.conversion,
+        reasonAr: 'امتداد الملف لا يطابق محتواه؛ تم إيقاف الفتح والتحويل.',
+        conversionPlan: blocked,
+        warningsAr: blocked.warnings,
+      );
+    }
+
     if (targetFormat != null && targetFormat != inspection.detected) {
       final plan = conversionPlanFor(itemId, targetFormat,
           allowLossy: allowLossy);
