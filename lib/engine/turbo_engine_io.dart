@@ -119,10 +119,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
       _sessionToken,
       'TurboDrop/v1/pairing/${req.method}/${req.uri.path}/$context',
     );
-    return _constantTimeEquals(
-      expected,
-      req.headers.value('x-turbo-pairing-proof') ?? '',
-    );
+    final proofHeader = req.uri.path == '/api/turbodrop/download'
+        ? (req.method == 'HEAD' ? 'x-turbo-head-proof' : 'x-turbo-get-proof')
+        : 'x-turbo-pairing-proof';
+    if (req.uri.path == '/api/turbodrop/download' &&
+        context != (req.uri.queryParameters['name'] ?? '')) return false;
+    return _constantTimeEquals(expected, req.headers.value(proofHeader) ?? '');
   }
 
   Future<bool> _verifySecureUploadProof(
@@ -1117,9 +1119,11 @@ class _IoTurboEngine implements TurboEnginePlatform {
         'http://${peer.ip}:${peer.port}/api/turbodrop/files?queuedOnly=1',
       );
       final listReq = await client.getUrl(listUri);
-      if (peer.sessionToken.isNotEmpty) {
-        listReq.headers.set('X-Turbo-Token', peer.sessionToken);
-      }
+      listReq.headers.set('X-Turbo-Pairing-Context', 'files');
+      listReq.headers.set('X-Turbo-Pairing-Proof', await _createPairingProof(
+        peer.sessionToken,
+        'TurboDrop/v1/pairing/GET/${listUri.path}/files',
+      ));
       final listRes = await listReq.close().timeout(const Duration(seconds: 10));
       if (listRes.statusCode != HttpStatus.ok) {
         await listRes.drain<void>();
@@ -1206,7 +1210,15 @@ class _IoTurboEngine implements TurboEnginePlatform {
             fileName: safeName,
             expectedShaOrCrc32: expectedCrc.isEmpty ? null : expectedCrc,
             requestHeaders: {
-              if (peer.sessionToken.isNotEmpty) 'X-Turbo-Token': peer.sessionToken,
+              'X-Turbo-Pairing-Context': safeName,
+              'X-Turbo-Head-Proof': await _createPairingProof(
+                peer.sessionToken,
+                'TurboDrop/v1/pairing/HEAD/${downloadUri.path}/$safeName',
+              ),
+              'X-Turbo-Get-Proof': await _createPairingProof(
+                peer.sessionToken,
+                'TurboDrop/v1/pairing/GET/${downloadUri.path}/$safeName',
+              ),
             },
             onProgress: emitSnapshot,
           );
@@ -1403,7 +1415,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     );
     req.response.headers.set(
       'Access-Control-Allow-Headers',
-      'Content-Type, Range, If-Range, X-Turbo-Token, X-Turbo-Pairing-Proof, X-Turbo-Pairing-Context, X-Turbo-Session-Proof, X-Turbo-Secure-Version, X-Turbo-Commit-Context, X-Turbo-File-Name, X-Turbo-Sender-Name, X-Turbo-Upload-Id, X-Turbo-Chunk-Index, X-Turbo-Total-Chunks, X-Turbo-Total-Bytes, X-Turbo-Parallel-Streams, X-Chunk-CRC32',
+      'Content-Type, Range, If-Range, X-Turbo-Token, X-Turbo-Pairing-Proof, X-Turbo-Pairing-Context, X-Turbo-Head-Proof, X-Turbo-Get-Proof, X-Turbo-Session-Proof, X-Turbo-Secure-Version, X-Turbo-Commit-Context, X-Turbo-File-Name, X-Turbo-Sender-Name, X-Turbo-Upload-Id, X-Turbo-Chunk-Index, X-Turbo-Total-Chunks, X-Turbo-Total-Bytes, X-Turbo-Parallel-Streams, X-Chunk-CRC32',
     );
     req.response.headers.set(
       'Access-Control-Expose-Headers',
@@ -1476,7 +1488,10 @@ class _IoTurboEngine implements TurboEnginePlatform {
     final isSecureBootstrap = path == '/api/turbodrop/secure-session' && req.method == 'POST';
     final isPairingProofRoute =
         (path == '/api/turbodrop/auth' && req.method == 'GET') ||
-        (path == '/api/turbodrop/session-start' && req.method == 'POST');
+        (path == '/api/turbodrop/session-start' && req.method == 'POST') ||
+        (path == '/api/turbodrop/files' && req.method == 'GET') ||
+        (path == '/api/turbodrop/download' &&
+            (req.method == 'GET' || req.method == 'HEAD'));
     final isSecureUploadRoute = req.headers.value('x-turbo-secure-version') == '1' &&
         ((path == '/api/turbodrop/upload-status' && req.method == 'GET') ||
          (path == '/api/turbodrop/upload-chunk' && req.method == 'POST') ||
