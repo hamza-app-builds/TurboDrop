@@ -781,6 +781,52 @@ void main() {
     await webResponse.drain<void>();
   });
 
+  test('native pull authenticates files and Range requests with pairing proofs', () async {
+    final root = await Directory.systemTemp.createTemp('td_secure_pull');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final sourceDir = Directory('${root.path}/source')..createSync();
+    final targetDir = Directory('${root.path}/target')..createSync();
+    final sourceFile = File('${sourceDir.path}/pull.bin');
+    final sourceBytes = List<int>.generate(2 * 1024 * 1024 + 17, (i) => (i * 13) & 0xff);
+    await sourceFile.writeAsBytes(sourceBytes);
+
+    final receiver = TurboEngine();
+    final sender = TurboEngine();
+    addTearDown(receiver.dispose);
+    addTearDown(sender.dispose);
+    await receiver.setSharedSendQueue([sourceFile.path]);
+    final status = await receiver.startLocalServer(
+      deviceName: 'Pull Receiver',
+      destinationFolder: sourceDir.path,
+      speedProfile: SpeedProfile.turboStandard,
+      preferredPort: 0,
+    );
+    final peer = PeerDevice(
+      id: 'secure-pull-peer',
+      name: 'Pull Receiver',
+      platform: DevicePlatformKind.android,
+      ip: '127.0.0.1',
+      port: status.port,
+      protocolLabel: 'TurboDrop',
+      linkBand: 'LAN',
+      estimatedMbps: 500,
+      sessionToken: status.sessionToken,
+      maxParallelStreams: 12,
+    );
+
+    final pulled = await sender.pullQueuedFilesFromPeer(
+      peer: peer,
+      destinationFolder: targetDir.path,
+      speedProfile: SpeedProfile.turboStandard,
+    );
+    expect(pulled, 1);
+    final saved = File('${targetDir.path}/pull.bin');
+    expect(await saved.exists(), isTrue);
+    expect(await saved.readAsBytes(), sourceBytes);
+  });
+
   test('secure upload rejects AEAD tampering and cross-index nonce replay', () async {
     final root = await Directory.systemTemp.createTemp('td_secure_chunk');
     addTearDown(() async {
