@@ -540,7 +540,7 @@ void main() {
             expect(plaintext, isNotEmpty);
             // Hold each accepted request long enough to observe the full
             // concurrent batch rather than measuring loopback scheduling jitter.
-            await Future<void>.delayed(const Duration(milliseconds: 500));
+            await Future<void>.delayed(const Duration(seconds: 2));
             req.response.statusCode = HttpStatus.ok;
             req.response.write('{"ok":true}');
             await req.response.close();
