@@ -95,7 +95,6 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
         // The receiver listener and its QR ticket are available immediately;
         // complete nearby discovery before exposing QR as the second path.
         await c.startReceiveRadar();
-        await c.scanRadar();
         _receiverConnectionPlan.finishNearbyDiscovery();
       }
       final r = await c.refreshHardwareReadiness();
