@@ -4,7 +4,7 @@
 ## Verified repository asset
 | Model | Evidence | Status |
 |---|---|---|
-| Tesseract Arabic LSTM (tessdata_fast ara.traineddata) | File: assets/tessdata/ara.traineddata; 1,432,056 bytes; source pinned in assets/tessdata/README.md to upstream commit 87416418657359cb625c412a48b6e1d6d41c29bd; README states Apache-2.0 and approx. 1.4 MB before APK compression. | Bundled asset verified. Exact license-file audit, release checksum verification, runtime integration, OCR accuracy and physical-device latency still require proof. |
+| Tesseract Arabic LSTM (tessdata_fast ara.traineddata) | File: assets/tessdata/ara.traineddata; 1,432,056 bytes; source: tesseract-ocr/tessdata_fast at commit 87416418657359cb625c412a48b6e1d6d41c29bd; Apache-2.0 in assets/tessdata/LICENSE; SHA-256: e3206d3dc87fd50c24a0fb9f01838615911d25168f4e64415244b67d2bb3e729. | Bundle integrity is now checked in CI through LocalModelRegistry.verifyBundledAsset. Actual OCR inference, accuracy and physical-device latency remain unverified; OCR is not yet a claimable runtime capability. |
 ## Requested models — not verified as bundled and active
 | Requested model | Required task | Source/license | Bundled bytes | Accuracy/latency | Status |
 |---|---|---|---|---|---|
