@@ -976,7 +976,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       commitReq.headers.set('X-Turbo-Secure-Version', '1');
       commitReq.headers.set('X-Turbo-Upload-Id', uploadId);
       final commitContext = [
-        fileName,
+        rawFileName,
         senderName,
         '$totalChunks',
         '$totalBytes',
@@ -2165,7 +2165,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final body = await utf8.decoder.bind(req).join();
       final decoded = jsonDecode(body) as Map<String, dynamic>;
       final uploadId = _sanitizeName((decoded['uploadId'] ?? '').toString());
-      final fileName = _sanitizeName((decoded['fileName'] ?? '').toString());
+      final rawFileName = (decoded['fileName'] ?? '').toString();
+      final fileName = _sanitizeName(rawFileName);
       if (req.headers.value('x-turbo-secure-version') == '1' &&
           req.headers.value('x-turbo-upload-id') != uploadId) {
         req.response.statusCode = HttpStatus.badRequest;
