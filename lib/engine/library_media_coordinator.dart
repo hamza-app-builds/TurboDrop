@@ -240,7 +240,7 @@ class LibraryMediaCoordinator {
     MusicPlayer? musicPlayer,
     FolderSyncPlanner? syncPlanner,
     SyncChangeLog? syncChangeLog,
-    List<ConverterCapability>? this._converterCapabilities,
+    this._converterCapabilities,
   })  : faceLearner = faceLearner ?? AdaptiveFaceLearner(),
         occasionSearch = occasionSearch ?? OccasionSearch(),
         arabicIndex = arabicIndex ?? ArabicSearchIndex(),
