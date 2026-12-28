@@ -91,7 +91,7 @@ class UdpQosProbe {
     try {
       for (var i = 0; i < attempts; i++) {
         final nonce =
-            '${DateTime.now().microsecondsSinceEpoch}-${i}-${random.nextInt(1 << 30)}';
+            '${DateTime.now().microsecondsSinceEpoch}-$i-${random.nextInt(1 << 30)}';
         final completer = Completer<double?>();
         final watch = Stopwatch()..start();
         pending[nonce] = completer;
@@ -142,7 +142,7 @@ class TransferQosSnapshot {
         peerMaxStreams: peerMaxStreams,
         estimatedMbps: estimatedMbps,
         roundTripMs: network.averageRoundTripMs,
-        packetLossPercent: network.probeLossPercent,
+        packetLossPercent: network.responses == 0 ? null : network.probeLossPercent,
         thermalPressure: device?.thermalPressure ?? 0,
         batteryPercent: device?.batteryPercent,
         internetBusy: internetBusy,
