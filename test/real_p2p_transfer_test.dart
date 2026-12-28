@@ -816,12 +816,15 @@ void main() {
       maxParallelStreams: 12,
     );
 
+    final pullProgress = <RealTransferProgress>[];
     final pulled = await sender.pullQueuedFilesFromPeer(
       peer: peer,
       destinationFolder: targetDir.path,
       speedProfile: SpeedProfile.turboStandard,
+      onProgress: pullProgress.add,
     );
     expect(pulled, 1);
+    expect(pullProgress.any((event) => event.completed && event.isEncrypted), isTrue);
     final saved = File('${targetDir.path}/pull.bin');
     expect(await saved.exists(), isTrue);
     expect(await saved.readAsBytes(), sourceBytes);
