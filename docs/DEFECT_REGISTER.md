@@ -10,6 +10,14 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Runs #315 (52247176510, push) and #316 (52247182971, pull_request) were observed in progress after those fixes. No passing result has yet been recorded; affected defects remain OPEN/PARTIAL and none are CLOSED on this evidence.
 - Transport audit at the same head confirms ordinary native chunk upload and iPhone browser upload still send raw chunk bytes over HTTP. `/api/turbodrop/info` currently returns only app/version/device/platform/readiness/queue count/lane limit/bridge readiness; no session token is present in its response. This is source inspection, not a packet-capture acceptance test.
 
+## Latest CI evidence — 2026-12-28 (verified on GitHub)
+- Target branch head at review: `2ce6a094be90fd9989ac6800371b9f04f1f65e24` (`fix(security): align identity keypair constructor argument`).
+- PR run #433 (`52266792202`, `pull_request`) completed with conclusion `success` on this exact head. All required jobs succeeded: Analyze & Test, Web Drop Companion Build, Android Lite + Ultra APK builds, APK signature verification against the decoded release keystore with SHA-256 recording, Linux PC Build, and Windows PC Build. Artifact upload steps succeeded. The optional direct-publication job was skipped; no public release or download-link publication was performed.
+- Push run #432 (`52266785114`) also completed successfully on the same head, including both Android variants, signature verification, and artifact uploads.
+- These runs prove CI/build/signature checks only. They do not prove real two-device transfer, packet-capture/zero-cellular-data acceptance, iOS device behavior, MITM resistance, durable peer trust/revocation, or thermal/battery QoS measurements. No defect is closed by these runs alone.
+- PR #2 remains Draft and targets `main`. PR #1 is also open/Draft on the separate `multi-recipient-ui-engine-v2` branch; it changes overlapping pairing, QR, engine, vault, Android/iOS, OCR/face, and workflow files. Its changes are not presumed present in PR #2 and must be reviewed/compared before selective integration. No PR was merged.
+- Current register status at this update: 19 OPEN, 17 PARTIAL, 0 CLOSED across the 36 existing IDs (TD-001..TD-030 and TD-035..TD-040). No status was changed by this CI evidence update.
+
 ## Status legend
 - [ ] OPEN — confirmed gap or risk; fix/validation required.
 - [~] IN PROGRESS / PARTIAL — some code exists, but end-to-end acceptance is not proven.
