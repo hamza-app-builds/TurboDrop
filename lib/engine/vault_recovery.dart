@@ -78,20 +78,41 @@ class VaultRecovery {
     required String passphrase,
   }) async {
     _requireStrongPassphrase(passphrase);
+    final encoded = exported.trim();
+    // Bound parsing work before base64/JSON decoding. A valid v1 export is
+    // well below this limit; oversized input is malformed, not a recovery file.
+    if (encoded.isEmpty || encoded.length > 8192) {
+      throw const FormatException('Recovery export size is invalid.');
+    }
     final Map<String, dynamic> json;
     try {
-      json = jsonDecode(utf8.decode(base64Decode(exported.trim())))
-          as Map<String, dynamic>;
+      final decoded = jsonDecode(utf8.decode(base64Decode(encoded)));
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Recovery export must be a JSON object.');
+      }
+      json = decoded;
     } on FormatException {
       throw const FormatException('Recovery export is not valid.');
+    } on TypeError {
+      throw const FormatException('Recovery export is not valid.');
+    }
+    const expectedFields = <String>{
+      'v', 'kdf', 'iterations', 'salt', 'nonce', 'cipherText', 'mac',
+    };
+    if (json.keys.toSet().difference(expectedFields).isNotEmpty ||
+        !expectedFields.difference(json.keys.toSet()).isEmpty) {
+      throw const FormatException('Recovery export fields are invalid.');
     }
     if (json['v'] != 1 || json['kdf'] != 'pbkdf2-sha256') {
       throw const FormatException('Unsupported recovery export version.');
     }
-    final iterations = (json['iterations'] as num?)?.toInt() ?? 0;
-    if (iterations < 100000 || iterations > 2000000) {
+    final rawIterations = json['iterations'];
+    if (rawIterations is! int ||
+        rawIterations < 100000 ||
+        rawIterations > 2000000) {
       throw const FormatException('Recovery export KDF cost is invalid.');
     }
+    final iterations = rawIterations;
     final salt = base64Decode((json['salt'] ?? '').toString());
     final nonce = base64Decode((json['nonce'] ?? '').toString());
     final cipherText = base64Decode((json['cipherText'] ?? '').toString());

@@ -86,6 +86,57 @@ void main() {
     expect(await target.readKey(), isNull);
   });
 
+  test('malformed recovery envelopes are rejected before key derivation', () async {
+    final source = InMemoryVaultMasterKeyStore();
+    await source.writeKey(Uint8List.fromList(List.filled(32, 0x4D)));
+    final exported = await VaultRecovery.exportMasterKey(
+      keyStore: source,
+      passphrase: 'correct horse battery staple',
+    );
+    final target = InMemoryVaultMasterKeyStore();
+
+    Future<String> envelope(Map<String, dynamic> changes) async {
+      final decoded = jsonDecode(utf8.decode(base64Decode(exported)))
+          as Map<String, dynamic>;
+      decoded.addAll(changes);
+      return base64Encode(utf8.encode(jsonEncode(decoded)));
+    }
+
+    await expectLater(
+      VaultRecovery.importMasterKey(
+        keyStore: target,
+        exported: base64Encode(utf8.encode('[]')),
+        passphrase: 'correct horse battery staple',
+      ),
+      throwsFormatException,
+    );
+    await expectLater(
+      VaultRecovery.importMasterKey(
+        keyStore: target,
+        exported: await envelope({'unexpected': true}),
+        passphrase: 'correct horse battery staple',
+      ),
+      throwsFormatException,
+    );
+    await expectLater(
+      VaultRecovery.importMasterKey(
+        keyStore: target,
+        exported: await envelope({'iterations': 210000.5}),
+        passphrase: 'correct horse battery staple',
+      ),
+      throwsFormatException,
+    );
+    await expectLater(
+      VaultRecovery.importMasterKey(
+        keyStore: target,
+        exported: 'A' * 8193,
+        passphrase: 'correct horse battery staple',
+      ),
+      throwsFormatException,
+    );
+    expect(await target.readKey(), isNull);
+  });
+
   test('short passphrases and missing keys are rejected', () async {
     final empty = InMemoryVaultMasterKeyStore();
     await expectLater(
