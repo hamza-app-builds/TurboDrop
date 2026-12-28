@@ -1,0 +1,122 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:turbodrop/engine/receiver_transfer_policy.dart';
+
+void main() {
+  group('ReceiverStoragePolicy', () {
+    test('requires full payload plus bounded reserve before first byte', () {
+      final required = ReceiverStoragePolicy.requiredFreeBytes(
+        totalBytes: 100 * 1024 * 1024,
+        verifiedStagedBytes: 0,
+      );
+      expect(required, 102 * 1024 * 1024);
+      expect(
+        ReceiverStoragePolicy.hasEnoughSpace(
+          availableBytes: required - 1,
+          totalBytes: 100 * 1024 * 1024,
+          verifiedStagedBytes: 0,
+        ),
+        isFalse,
+      );
+      expect(
+        ReceiverStoragePolicy.hasEnoughSpace(
+          availableBytes: required,
+          totalBytes: 100 * 1024 * 1024,
+          verifiedStagedBytes: 0,
+        ),
+        isTrue,
+      );
+    });
+
+    test('resume preflight subtracts only previously verified bytes', () {
+      final required = ReceiverStoragePolicy.requiredFreeBytes(
+        totalBytes: 100 * 1024 * 1024,
+        verifiedStagedBytes: 40 * 1024 * 1024,
+      );
+      expect(required, 62 * 1024 * 1024);
+    });
+
+    test('does not let unverified staged bytes satisfy the reserve', () {
+      final required = ReceiverStoragePolicy.requiredFreeBytes(
+        totalBytes: 20 * 1024 * 1024,
+        verifiedStagedBytes: 20 * 1024 * 1024,
+      );
+      expect(required, 8 * 1024 * 1024);
+    });
+  });
+
+  group('AppBundleTransferPolicy', () {
+    const signer = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    test('recognizes only TurboDrop app bundle extension', () {
+      expect(AppBundleTransferPolicy.isAppBundleName('org.demo.app.tdapp'), isTrue);
+      expect(AppBundleTransferPolicy.isAppBundleName('org.demo.app.apk'), isFalse);
+    });
+
+    test('trust requires native verification, package identity and signer digest', () {
+      expect(
+        AppBundleTransferPolicy.isVerifiedIdentity(
+          nativeVerificationPassed: true,
+          packageName: 'org.example.reader',
+          signerSha256: signer,
+          apkCount: 3,
+          obbCount: 1,
+        ),
+        isTrue,
+      );
+      expect(
+        AppBundleTransferPolicy.isVerifiedIdentity(
+          nativeVerificationPassed: false,
+          packageName: 'org.example.reader',
+          signerSha256: signer,
+          apkCount: 3,
+          obbCount: 1,
+        ),
+        isFalse,
+      );
+      expect(
+        AppBundleTransferPolicy.isVerifiedIdentity(
+          nativeVerificationPassed: true,
+          packageName: '../malicious',
+          signerSha256: signer,
+          apkCount: 1,
+          obbCount: 0,
+        ),
+        isFalse,
+      );
+      expect(
+        AppBundleTransferPolicy.isVerifiedIdentity(
+          nativeVerificationPassed: true,
+          packageName: 'org.example.reader',
+          signerSha256: 'not-a-digest',
+          apkCount: 1,
+          obbCount: 0,
+        ),
+        isFalse,
+      );
+    });
+
+    test('unverified app bundles are never routed directly to the vault', () {
+      expect(
+        AppBundleTransferPolicy.mayRouteToVault(
+          isAppBundle: true,
+          signatureVerified: false,
+        ),
+        isFalse,
+      );
+      expect(
+        AppBundleTransferPolicy.mayRouteToVault(
+          isAppBundle: true,
+          signatureVerified: true,
+        ),
+        isTrue,
+      );
+      expect(
+        AppBundleTransferPolicy.mayRouteToVault(
+          isAppBundle: false,
+          signatureVerified: false,
+        ),
+        isTrue,
+      );
+    });
+  });
+}
