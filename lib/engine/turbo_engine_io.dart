@@ -95,6 +95,59 @@ class _IoTurboEngine implements TurboEnginePlatform {
     return diff == 0;
   }
 
+  Future<String> _createPairingProof(String token, String transcript) =>
+      TurboDropPairingCrypto.createTranscriptProof(
+        secretKey: SecretKey(utf8.encode(token)),
+        transcript: transcript,
+      );
+
+  Future<String> _createSecureRequestProof(
+    SecretKey key,
+    String method,
+    String path,
+    String uploadId,
+    String detail,
+  ) => TurboDropPairingCrypto.createTranscriptProof(
+    secretKey: key,
+    transcript: 'TurboDrop/v1/request/$method/$path/$uploadId/$detail',
+  );
+
+  Future<bool> _verifyPairingProof(HttpRequest req) async {
+    final context = (req.headers.value('x-turbo-pairing-context') ?? '').trim();
+    if (context.isEmpty || context.length > 128) return false;
+    final expected = await _createPairingProof(
+      _sessionToken,
+      'TurboDrop/v1/pairing/${req.method}/${req.uri.path}/$context',
+    );
+    return _constantTimeEquals(
+      expected,
+      req.headers.value('x-turbo-pairing-proof') ?? '',
+    );
+  }
+
+  Future<bool> _verifySecureUploadProof(
+    HttpRequest req,
+    String uploadId,
+    String detail,
+  ) async {
+    final session = _incomingSecureSessions[uploadId];
+    if (session == null || !DateTime.now().isBefore(session.expiresAt)) {
+      _incomingSecureSessions.remove(uploadId);
+      return false;
+    }
+    final expected = await _createSecureRequestProof(
+      session.key,
+      req.method,
+      req.uri.path,
+      uploadId,
+      detail,
+    );
+    return _constantTimeEquals(
+      expected,
+      req.headers.value('x-turbo-session-proof') ?? '',
+    );
+  }
+
   bool _isAuthorized(HttpRequest req) {
     final headerToken = (req.headers.value('x-turbo-token') ?? '').trim();
     if (_constantTimeEquals(headerToken, _sessionToken)) return true;
@@ -1376,8 +1429,35 @@ class _IoTurboEngine implements TurboEnginePlatform {
       return;
     }
 
-    // Every non-discovery route requires a valid session token.
-    if (!_isAuthorized(req)) {
+    // Native bootstrap and native upload requests authenticate with transcript
+    // proofs. The long-lived QR secret is never sent in an HTTP header.
+    final isSecureBootstrap = path == '/api/turbodrop/secure-session' && req.method == 'POST';
+    final isPairingProofRoute =
+        (path == '/api/turbodrop/auth' && req.method == 'GET') ||
+        (path == '/api/turbodrop/session-start' && req.method == 'POST');
+    final isSecureUploadRoute = req.headers.value('x-turbo-secure-version') == '1' &&
+        ((path == '/api/turbodrop/upload-status' && req.method == 'GET') ||
+         (path == '/api/turbodrop/upload-chunk' && req.method == 'POST') ||
+         (path == '/api/turbodrop/commit-upload' && req.method == 'POST'));
+    if (isPairingProofRoute) {
+      if (!await _verifyPairingProof(req)) {
+        await _sendUnauthorized(req);
+        return;
+      }
+    } else if (isSecureUploadRoute) {
+      final uploadId = path == '/api/turbodrop/upload-status'
+          ? (req.uri.queryParameters['uploadId'] ?? '')
+          : (req.headers.value('x-turbo-upload-id') ?? '');
+      final detail = path == '/api/turbodrop/upload-status'
+          ? '${req.uri.queryParameters['totalBytes']}/${req.uri.queryParameters['totalChunks']}/${req.uri.queryParameters['chunkSize']}'
+          : path == '/api/turbodrop/upload-chunk'
+              ? (req.headers.value('x-turbo-chunk-index') ?? '')
+              : 'commit';
+      if (!await _verifySecureUploadProof(req, uploadId, detail)) {
+        await _sendUnauthorized(req);
+        return;
+      }
+    } else if (!isSecureBootstrap && !_isAuthorized(req)) {
       await _sendUnauthorized(req);
       return;
     }
@@ -1432,7 +1512,17 @@ class _IoTurboEngine implements TurboEnginePlatform {
         final decoded = jsonDecode(body) as Map<String, dynamic>;
         final uploadId = (decoded['uploadId'] ?? '').toString();
         final remotePublicKey = base64Url.decode((decoded['publicKey'] ?? '').toString());
-        if (uploadId.isEmpty || uploadId.length > 96 ||
+        final clientNonce = base64Url.decode((decoded['clientNonce'] ?? '').toString());
+        final clientPublicKeyB64 = base64Url.encode(remotePublicKey);
+        final clientNonceB64 = base64Url.encode(clientNonce);
+        final clientTranscript = 'TurboDrop/v1/handshake/client/$uploadId/$clientPublicKeyB64/$clientNonceB64';
+        final expectedClientProof = await _createPairingProof(_sessionToken, clientTranscript);
+        if (!_constantTimeEquals(expectedClientProof, (decoded['proof'] ?? '').toString())) {
+          req.response.statusCode = HttpStatus.unauthorized;
+          await req.response.close();
+          return;
+        }
+        if (clientNonce.length != 32 || uploadId.isEmpty || uploadId.length > 96 ||
             !uploadId.codeUnits.every((unit) =>
                 (unit >= 48 && unit <= 57) || (unit >= 65 && unit <= 90) ||
                 (unit >= 97 && unit <= 122) || unit == 45 || unit == 95) ||
@@ -1455,11 +1545,16 @@ class _IoTurboEngine implements TurboEnginePlatform {
           expiresAt: DateTime.now().add(const Duration(minutes: 10)),
           nonceChunks: <String, int>{},
         );
+        final serverPublicKeyB64 = base64Url.encode(serverEphemeral.publicKey);
+        final saltB64 = base64Url.encode(salt);
+        final serverTranscript = 'TurboDrop/v1/handshake/server/$uploadId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64';
+        final serverProof = await _createPairingProof(_sessionToken, serverTranscript);
         req.response.headers.contentType = ContentType.json;
         req.response.write(jsonEncode({
           'version': 1,
-          'publicKey': base64Url.encode(serverEphemeral.publicKey),
-          'salt': base64Url.encode(salt),
+          'publicKey': serverPublicKeyB64,
+          'salt': saltB64,
+          'serverProof': serverProof,
         }));
       } catch (_) {
         req.response.statusCode = HttpStatus.badRequest;
