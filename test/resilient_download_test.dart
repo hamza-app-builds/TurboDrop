@@ -487,6 +487,28 @@ void main() {
   );
 
   test(
+    'ArchiveIntegrityValidator enforces ZIP structure for TurboDrop app bundles',
+    () async {
+      final zipBytes = buildValidTestZip(32 * 1024);
+      final tempDir = await Directory.systemTemp.createTemp('td_app_bundle_zip_test');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      final validBundle = File('${tempDir.path}/valid.tdapp');
+      await validBundle.writeAsBytes(zipBytes, flush: true);
+      expect(await ArchiveIntegrityValidator.verifyFileIntegrity(validBundle), isTrue);
+
+      final brokenBundle = File('${tempDir.path}/broken.tdapp');
+      await brokenBundle.writeAsBytes(
+        zipBytes.sublist(0, zipBytes.length - 40),
+        flush: true,
+      );
+      expect(await ArchiveIntegrityValidator.verifyFileIntegrity(brokenBundle), isFalse);
+    },
+  );
+
+  test(
     'Hyper-Turbo really runs at least 16 simultaneous verified Range lanes',
     () async {
       final zipBytes = buildValidTestZip(2 * 1024 * 1024);
