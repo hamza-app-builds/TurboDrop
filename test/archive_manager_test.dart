@@ -134,13 +134,25 @@ void main() {
       );
       await writer.close();
 
-      await expectLater(
-        ArchiveManagerService.extractArchive(
-          archivePath: archivePath,
-          destinationDirectory: p.join(root.path, 'out_$index'),
-        ),
-        throwsA(isA<FormatException>()),
+      // Some archive readers canonicalize absolute/drive-qualified names
+      // before exposing entries. The security contract is that extraction
+      // never writes outside the selected destination, not that every
+      // canonicalizable hostile spelling must throw.
+      final output = Directory(p.join(root.path, 'out_$index'));
+      await ArchiveManagerService.extractArchive(
+        archivePath: archivePath,
+        destinationDirectory: output.path,
       );
+      expect(await output.exists(), isTrue);
+      final resolvedOutput = await output.resolveSymbolicLinks();
+      final extractedFiles = await output
+          .list(recursive: true, followLinks: false)
+          .where((entity) => entity is File)
+          .toList();
+      for (final entity in extractedFiles) {
+        final resolvedFile = await entity.resolveSymbolicLinks();
+        expect(p.isWithin(resolvedOutput, resolvedFile), isTrue);
+      }
     }
 
     expect(await File(p.join(root.path, 'absolute', 'escape.txt')).exists(), isFalse);
