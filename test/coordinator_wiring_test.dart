@@ -71,6 +71,7 @@ void main() {
         const ReceiveOpenRequest(
           fileName: '../hello.txt',
           bytes: [104, 105],
+          userConfirmedWarnings: true,
         ),
       );
       expect(outcome.storedNames, isNotEmpty);
