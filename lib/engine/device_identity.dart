@@ -89,7 +89,7 @@ class DeviceIdentityStore {
         .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
         .join();
     return TurboDropDeviceIdentity._(
-      _keyPair: keyPair,
+      keyPair: keyPair,
       publicKey: List<int>.unmodifiable(publicKey.bytes),
       fingerprint: fingerprint,
     );
