@@ -187,6 +187,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Status: [ ] OPEN
 
 ### TD-024 — Trusted auto-accept is not backed by verified peer identity
+- Receive-path audit (2026-12-28): /api/turbodrop/session-start and /api/turbodrop/upload-chunk are behind the shared session-token authorization gate; new integration assertions reject both routes without the bearer token. Discovery endpoints remain intentionally unauthenticated and do not authorize receiving. A valid session token still represents a bearer session, not a persisted cryptographic peer identity, and there is no per-session trust approval/revocation lifecycle; this remains partial.
 - Severity: HIGH
 - Evidence (rechecked 2026-12-28): `lib/state/app_controller.dart` initializes `_trustedAutoAccept = false`; `setTrustedAutoAccept` unconditionally keeps it false. The prior statement that it defaults to true was stale. Full enforcement at every receive/approval entry point has not been proven.
 - Mitigation: default is fail-closed; setter refuses to enable auto-accept; settings switch is disabled and explains the security limitation.

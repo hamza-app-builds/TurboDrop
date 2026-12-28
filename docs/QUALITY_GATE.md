@@ -79,3 +79,6 @@ Extraction now enforces the 512 MB per-entry ceiling using bytes actually emitte
 
 ## Release authorization and cross-platform artifact checksums (2026-12-28)
 A tag push can build artifacts but cannot publish a release. The publish job now requires a manual workflow dispatch on a tag and the explicit `publish_release=true` input. Windows, Linux, and Web artifacts also emit SHA-256 checksum files. Verify the workflow on CI before treating TD-028 or TD-029 as accepted.
+
+## Receive authorization regression coverage (2026-12-28)
+The P2P integration test now verifies that both incoming session-manifest creation and incoming chunk writes reject requests without the session bearer token. Discovery remains unauthenticated but cannot write transfer data. This does not replace persistent peer identity, per-session consent/revocation, or E2E authentication; TD-024 and TD-008 remain open/partial.

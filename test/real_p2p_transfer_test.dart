@@ -49,6 +49,35 @@ void main() {
       addTearDown(() => client.close(force: true));
       final base = 'http://127.0.0.1:${status.port}';
 
+      // Receive session creation and chunk writes must also require the
+      // session bearer credential; discovery visibility is not receive approval.
+      req = await client.postUrl(
+        Uri.parse('$base/api/turbodrop/session-start'),
+      );
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode({
+        'sessionId': 'unauthenticated-session',
+        'senderName': 'Untrusted Sender',
+        'files': [{'name': 'payload.bin', 'sizeBytes': 1}],
+      }));
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.unauthorized);
+      await res.drain<void>();
+
+      req = await client.postUrl(
+        Uri.parse('$base/api/turbodrop/upload-chunk?uploadId=unauthenticated_upload&chunk=0'),
+      );
+      req.headers.set('X-Turbo-Upload-Id', 'unauthenticated_upload');
+      req.headers.set('X-Turbo-Chunk-Index', '0');
+      req.headers.set('X-Turbo-Total-Chunks', '1');
+      req.headers.set('X-Turbo-Total-Bytes', '1');
+      req.headers.set('X-Turbo-File-Name', 'payload.bin');
+      req.contentLength = 1;
+      req.add([0x41]);
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.unauthorized);
+      await res.drain<void>();
+
       // 1. Unauthenticated /api/turbodrop/files -> HTTP 401
       var req = await client.getUrl(Uri.parse('$base/api/turbodrop/files'));
       var res = await req.close();
