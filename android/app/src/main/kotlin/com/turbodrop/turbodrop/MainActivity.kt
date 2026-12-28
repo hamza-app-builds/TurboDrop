@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -20,6 +21,8 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
+import android.os.BatteryManager
+import android.os.PowerManager
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -163,6 +166,45 @@ class MainActivity : FlutterFragmentActivity() {
                                 "vaultRootDir" to vaultDir.absolutePath,
                                 "internalStorageRoot" to Environment.getExternalStorageDirectory().absolutePath,
                                 "hasStoragePermission" to hasFullOrMediaPermission()
+                            )
+                        )
+                    }
+
+                    "getDeviceTelemetry" -> {
+                        val batteryManager = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                        val batteryLevel = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+                        val batteryIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                        val temperatureTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+                        val thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.currentThermalStatus ?: -1
+                        } else {
+                            -1
+                        }
+                        val thermalPressure = when (thermalStatus) {
+                            PowerManager.THERMAL_STATUS_LIGHT -> 0.2
+                            PowerManager.THERMAL_STATUS_MODERATE -> 0.4
+                            PowerManager.THERMAL_STATUS_SEVERE -> 0.7
+                            PowerManager.THERMAL_STATUS_CRITICAL -> 0.9
+                            PowerManager.THERMAL_STATUS_EMERGENCY,
+                            PowerManager.THERMAL_STATUS_SHUTDOWN -> 1.0
+                            else -> 0.0
+                        }
+                        val thermalState = when (thermalStatus) {
+                            PowerManager.THERMAL_STATUS_NONE -> "nominal"
+                            PowerManager.THERMAL_STATUS_LIGHT -> "light"
+                            PowerManager.THERMAL_STATUS_MODERATE -> "moderate"
+                            PowerManager.THERMAL_STATUS_SEVERE -> "severe"
+                            PowerManager.THERMAL_STATUS_CRITICAL -> "critical"
+                            PowerManager.THERMAL_STATUS_EMERGENCY -> "emergency"
+                            PowerManager.THERMAL_STATUS_SHUTDOWN -> "shutdown"
+                            else -> "unavailable"
+                        }
+                        result.success(
+                            mapOf(
+                                "batteryPercent" to if (batteryLevel in 0..100) batteryLevel else null,
+                                "batteryTemperatureC" to if (temperatureTenths >= 0) temperatureTenths / 10.0 else null,
+                                "thermalPressure" to thermalPressure,
+                                "thermalState" to thermalState
                             )
                         )
                     }
