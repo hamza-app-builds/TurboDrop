@@ -1373,6 +1373,9 @@ class MainActivity : FlutterFragmentActivity() {
             var totalExpanded = 0L
             var entries = 0
             val apkFiles = mutableListOf<File>()
+            val apkEntryNames = mutableListOf<String>()
+            val obbEntryNames = mutableListOf<String>()
+            val seenEntries = mutableSetOf<String>()
             var obbCount = 0
             ZipInputStream(bundle.inputStream().buffered()).use { zip ->
                 while (true) {
@@ -1380,6 +1383,9 @@ class MainActivity : FlutterFragmentActivity() {
                     entries++
                     if (entries > 512) throw IllegalStateException("Bundle contains too many entries")
                     val name = entry.name
+                    if (!seenEntries.add(name)) {
+                        throw IllegalStateException("Duplicate bundle entry")
+                    }
                     if (entry.isDirectory || name.startsWith("/") || name.contains("\\") ||
                         name.split("/").any { it == ".." || it.isEmpty() } ||
                         !(name == "manifest.json" || name == "base.apk" ||
@@ -1417,8 +1423,14 @@ class MainActivity : FlutterFragmentActivity() {
                                 outputStream.write(buffer, 0, count)
                             }
                         }
-                        if (name.endsWith(".apk")) apkFiles.add(destination)
-                        if (name.startsWith("obb/")) obbCount++
+                        if (name.endsWith(".apk")) {
+                            apkFiles.add(destination)
+                            apkEntryNames.add(name)
+                        }
+                        if (name.startsWith("obb/")) {
+                            obbCount++
+                            obbEntryNames.add(name)
+                        }
                     }
                     zip.closeEntry()
                 }
@@ -1429,8 +1441,16 @@ class MainActivity : FlutterFragmentActivity() {
             }
             val packageName = meta.optString("packageName")
             val expectedSigner = meta.optString("signerSha256")
-            if (packageName.isBlank() || expectedSigner.isBlank() || apkFiles.isEmpty() ||
-                apkFiles.none { it.name == "base.apk" }) {
+            val manifestApks = meta.optJSONArray("apkEntries")
+            val manifestObbs = meta.optJSONArray("obbEntries")
+            val declaredApks = (0 until (manifestApks?.length() ?: 0))
+                .map { manifestApks!!.optString(it) }.sorted()
+            val declaredObbs = (0 until (manifestObbs?.length() ?: 0))
+                .map { manifestObbs!!.optString(it) }.sorted()
+            if (packageName.isBlank() || expectedSigner.isBlank() ||
+                declaredApks != apkEntryNames.sorted() ||
+                declaredObbs != obbEntryNames.sorted() ||
+                apkFiles.isEmpty() || apkFiles.none { it.name == "base.apk" }) {
                 throw IllegalStateException("Incomplete app bundle manifest")
             }
             val identities = apkFiles.map { apkSignerIdentity(it) ?: throw IllegalStateException("APK signature invalid or unreadable") }
