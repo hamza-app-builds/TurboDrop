@@ -84,6 +84,13 @@ class _WebTurboEngine implements TurboEnginePlatform {
   }) async => null;
 
   @override
+  Future<String?> redeemPairingTicket(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+  }) async => null;
+
+  @override
   Future<bool> notifySessionStart({
     required PeerDevice peer,
     required String sessionId,
