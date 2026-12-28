@@ -551,9 +551,18 @@ void main() {
             expect(req.headers.value('x-turbo-secure-version'), '1');
             final uploadId = req.headers.value('x-turbo-upload-id')!;
             final chunkIndex = int.parse(req.headers.value('x-turbo-chunk-index')!);
+            final chunkProofDetail = [
+              '$chunkIndex',
+              req.headers.value('x-turbo-total-chunks') ?? '',
+              req.headers.value('x-turbo-total-bytes') ?? '',
+              req.headers.value('x-turbo-file-name') ?? '',
+              req.headers.value('x-turbo-sender-name') ?? '',
+              req.headers.value('x-turbo-parallel-streams') ?? '',
+              req.headers.value('x-chunk-crc32') ?? '',
+            ].join('|');
             final expectedProof = await TurboDropPairingCrypto.createTranscriptProof(
               secretKey: secureSessions[uploadId]!,
-              transcript: 'TurboDrop/v1/request/POST/api/turbodrop/upload-chunk/$uploadId/$chunkIndex',
+              transcript: 'TurboDrop/v1/request/POST/api/turbodrop/upload-chunk/$uploadId/$chunkProofDetail',
             );
             expect(req.headers.value('x-turbo-session-proof'), expectedProof);
             expect(wire.length, greaterThanOrEqualTo(28));
@@ -581,13 +590,20 @@ void main() {
         }
         if (req.uri.path == '/api/turbodrop/commit-upload') {
           final uploadId = req.headers.value('x-turbo-upload-id')!;
+          final commitContext = req.headers.value('x-turbo-commit-context')!;
           final expectedProof = await TurboDropPairingCrypto.createTranscriptProof(
             secretKey: secureSessions[uploadId]!,
-            transcript: 'TurboDrop/v1/request/POST/api/turbodrop/commit-upload/$uploadId/commit',
+            transcript: 'TurboDrop/v1/request/POST/api/turbodrop/commit-upload/$uploadId/$commitContext',
           );
           expect(req.headers.value('x-turbo-session-proof'), expectedProof);
           final body = jsonDecode(await utf8.decoder.bind(req).join())
               as Map<String, dynamic>;
+          final expectedContext = [
+            body['fileName'], body['senderName'], body['totalChunks'],
+            body['totalBytes'], body['expectedCrc32'], body['parallelStreams'],
+            body['vaultToVault'] == true ? '1' : '0',
+          ].join('|');
+          expect(commitContext, expectedContext);
           req.response.headers.contentType = ContentType.json;
           req.response.write(jsonEncode({
             'ok': true,
@@ -800,14 +816,19 @@ void main() {
       final req = await client.postUrl(Uri.parse('$base/api/turbodrop/upload-chunk'));
       req.headers.set('X-Turbo-Secure-Version', '1');
       req.headers.set('X-Turbo-Upload-Id', uploadId);
-      req.headers.set('X-Turbo-Session-Proof', await TurboDropPairingCrypto.createTranscriptProof(
-        secretKey: sessionKey,
-        transcript: 'TurboDrop/v1/request/POST/api/turbodrop/upload-chunk/$uploadId/$index',
-      ));
       req.headers.set('X-Turbo-Chunk-Index', '$index');
       req.headers.set('X-Turbo-Total-Chunks', '2');
       req.headers.set('X-Turbo-Total-Bytes', '2');
       req.headers.set('X-Turbo-File-Name', 'secure.bin');
+      req.headers.set('X-Turbo-Sender-Name', 'Tester');
+      req.headers.set('X-Turbo-Parallel-Streams', '1');
+      final chunkProofDetail = [
+        '$index', '2', '2', 'secure.bin', 'Tester', '1', '',
+      ].join('|');
+      req.headers.set('X-Turbo-Session-Proof', await TurboDropPairingCrypto.createTranscriptProof(
+        secretKey: sessionKey,
+        transcript: 'TurboDrop/v1/request/POST/api/turbodrop/upload-chunk/$uploadId/$chunkProofDetail',
+      ));
       req.headers.contentLength = wire.length;
       req.add(wire);
       return req.close();
