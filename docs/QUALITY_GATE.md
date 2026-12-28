@@ -24,6 +24,12 @@ Baseline: `be203855c3125bd777d4b00a573bdeeca686459a`
 ## Android permission audit note (2026-12-28)
 The TD-005 audit found active native call paths for the remaining high-impact manifest permissions: read-only contact export (`READ_CONTACTS`), full-device file browsing (`MANAGE_EXTERNAL_STORAGE`), installed-app enumeration for migration (`QUERY_ALL_PACKAGES`), and explicit APK installation (`REQUEST_INSTALL_PACKAGES`). Do not remove these declarations without replacing the corresponding user-facing feature with a scoped platform API. This audit is not proof of least privilege or store-policy compliance; just-in-time consent, denial/revocation behavior, merged-manifest inspection, and Android device/API-level tests are still required.
 
+## Latest transport and QR security audit (2026-12-28)
+- TD-002: cleartext HTTP is used throughout the LAN transfer API and Safari bridge, not just on the QR landing page. Removing `usesCleartextTraffic` before replacing those flows would break connectivity; retaining the global flag leaves a broad cleartext allowance. A scoped exception has not been proven because the listener can fall back to `anyIPv4`.
+- TD-003: the Safari QR embeds the active session token in `/ios?token=...`; the custom pairing QR also serializes `tok`. These credentials are reusable until session rotation; no one-time QR redemption/expiry exchange was found. API query tokens are rejected except for `/ios`, which is a useful mitigation but not a complete solution.
+- TD-008: `OPTIONS` short-circuits with an empty 204 before protected handlers; discovery routes are unauthenticated and expose limited device metadata; download tickets expire after 60 seconds but one-time consumption/replay protection is not yet established. CORS restrictions alone do not establish CSRF safety.
+- No E2E/TLS replacement was implemented in this audit. Keep these defects open until a compatible end-to-end transport migration and adversarial tests are completed.
+
 ## Evidence rules
 1. A green CI badge proves only the jobs that actually ran.
 2. A successful compile is not feature acceptance.
