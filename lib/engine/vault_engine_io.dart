@@ -287,12 +287,19 @@ class _IoVaultEngine implements VaultEngineDelegate {
         } finally {
           await targetRaf.close();
         }
-        if (targetVersion != 2 && targetVersion != 3) {
-          throw StateError('Vault migration recovery found an unknown target format.');
+        if (targetVersion == 2) {
+          // A TDV2 target means the replacement did not complete. Restore the
+          // preserved original over the target rather than discarding it.
+          await target.delete();
+          await entity.rename(targetPath);
+          continue;
         }
-        // If the target is valid TDV2, the original never moved; if it is TDV3,
-        // the replacement completed. In either case the backup is redundant.
-        await entity.delete();
+        if (targetVersion == 3) {
+          // The verified TDV3 replacement completed; the old backup is obsolete.
+          await entity.delete();
+          continue;
+        }
+        throw StateError('Vault migration recovery found an unknown target format.');
       } else if (name.contains('.tdv3-migration-') && name.endsWith('.tmp')) {
         await entity.delete();
       }
@@ -303,7 +310,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
     required File temporary,
     required File target,
   }) async {
-    final backup = File(target.path + '.tdv2-backup');
+    final backup = File('${target.path}.tdv2-backup');
     if (await backup.exists()) {
       throw StateError('Unrecovered vault migration backup exists.');
     }
@@ -344,47 +351,49 @@ class _IoVaultEngine implements VaultEngineDelegate {
     if (!await source.exists()) return false;
 
     final sourceRaf = await source.open();
-    final headerBytes = await sourceRaf.read(TurboVaultCipher.headerLength);
-    final metadata = TurboVaultCipher.parseHeader(headerBytes);
-    if (metadata.formatVersion == 3) {
-      await sourceRaf.close();
-      return false;
-    }
-
-    final chunkCount = metadata.plainLength == 0
-        ? 1
-        : (metadata.plainLength + TurboVaultCipher.plainChunkSize - 1) ~/
-            TurboVaultCipher.plainChunkSize;
-    final expectedLength = TurboVaultCipher.headerLength +
-        metadata.plainLength +
-        chunkCount * TurboVaultCipher.macLength;
-    if (await sourceRaf.length() != expectedLength) {
-      await sourceRaf.close();
-      throw const FormatException('Legacy TDV2 vault entry is truncated or has trailing bytes.');
-    }
-
-    final oldKey = await TurboVaultCipher.deriveKey(
-      secret: TurboVaultCipher.vaultSecret(
-        pin: pin,
-        formatVersion: 2,
-      ),
-      salt: metadata.salt,
-    );
-    final newSalt = TurboVaultCipher.randomBytes(TurboVaultCipher.saltLength);
-    final newNonce = TurboVaultCipher.randomBytes(TurboVaultCipher.baseNonceLength);
-    final newKey = await TurboVaultCipher.deriveKey(
-      secret: TurboVaultCipher.vaultSecret(
-        pin: pin,
-        formatVersion: 3,
-        deviceKey: deviceKey,
-      ),
-      salt: newSalt,
-    );
-    final temporary = File(
-      source.path + '.tdv3-migration-' + _randomHex(8) + '.tmp',
-    );
-    final sink = temporary.openWrite(mode: FileMode.write);
+    File? temporary;
+    IOSink? sink;
     try {
+      final headerBytes = await sourceRaf.read(TurboVaultCipher.headerLength);
+      final metadata = TurboVaultCipher.parseHeader(headerBytes);
+      if (metadata.formatVersion == 3) return false;
+
+      final chunkCount = metadata.plainLength == 0
+          ? 1
+          : (metadata.plainLength + TurboVaultCipher.plainChunkSize - 1) ~/
+              TurboVaultCipher.plainChunkSize;
+      final expectedLength = TurboVaultCipher.headerLength +
+          metadata.plainLength +
+          chunkCount * TurboVaultCipher.macLength;
+      if (await sourceRaf.length() != expectedLength) {
+        throw const FormatException(
+          'Legacy TDV2 vault entry is truncated or has trailing bytes.',
+        );
+      }
+
+      final oldKey = await TurboVaultCipher.deriveKey(
+        secret: TurboVaultCipher.vaultSecret(
+          pin: pin,
+          formatVersion: 2,
+        ),
+        salt: metadata.salt,
+      );
+      final newSalt = TurboVaultCipher.randomBytes(TurboVaultCipher.saltLength);
+      final newNonce = TurboVaultCipher.randomBytes(
+        TurboVaultCipher.baseNonceLength,
+      );
+      final newKey = await TurboVaultCipher.deriveKey(
+        secret: TurboVaultCipher.vaultSecret(
+          pin: pin,
+          formatVersion: 3,
+          deviceKey: deviceKey,
+        ),
+        salt: newSalt,
+      );
+      temporary = File(
+        '${source.path}.tdv3-migration-${_randomHex(8)}.tmp',
+      );
+      sink = temporary.openWrite(mode: FileMode.write);
       sink.add(
         TurboVaultCipher.buildHeader(
           salt: newSalt,
@@ -436,25 +445,30 @@ class _IoVaultEngine implements VaultEngineDelegate {
         plainRead += plain.length;
         chunkIndex++;
       } while (plainRead < metadata.plainLength);
+
       await sink.flush();
       await sink.close();
-      await sourceRaf.close();
+      sink = null;
       await _replaceVaultFileAtomically(
         temporary: temporary,
         target: source,
       );
+      temporary = null;
       return true;
     } catch (_) {
-      try {
-        await sink.close();
-      } catch (_) {}
-      if (await temporary.exists()) {
+      if (sink != null) {
+        try {
+          await sink.close();
+        } catch (_) {}
+      }
+      if (temporary != null && await temporary.exists()) {
         try {
           await temporary.delete();
         } catch (_) {}
       }
-      await sourceRaf.close();
       rethrow;
+    } finally {
+      await sourceRaf.close();
     }
   }
 
@@ -473,7 +487,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
       deviceKey: _vaultMasterKey,
     );
     final target = _indexFile(decoyMode);
-    final temporary = File(target.path + '.tdv3-migration-' + _randomHex(8) + '.tmp');
+    final temporary = File('${target.path}.tdv3-migration-${_randomHex(8)}.tmp');
     await temporary.writeAsBytes(enc, flush: true);
     await _replaceVaultFileAtomically(temporary: temporary, target: target);
   }
