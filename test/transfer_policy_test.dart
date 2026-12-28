@@ -59,6 +59,22 @@ void main() {
     expect(result.applicationLanes, 2);
   });
 
+
+  test('reports missing live telemetry instead of implying congestion was measured', () {
+    final result = TransferPolicy.decide(
+      priority: TransferPriority.balanced,
+      selection: TransferLaneSelection.automatic,
+      network: const TransferNetworkSnapshot(
+        peerMaxStreams: 20,
+        estimatedMbps: 0,
+      ),
+      profileMaxStreams: 24,
+    );
+
+    expect(result.reason, contains('live RTT, packet-loss, thermal'));
+    expect(result.reason, contains('no telemetry-based backoff was applied'));
+  });
+
   test('balanced mode caps a healthy manual request at eight', () {
     final result = TransferPolicy.decide(
       priority: TransferPriority.balanced,

@@ -85,6 +85,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 ### TD-010 — Adaptive QoS policy does not receive live network/thermal telemetry
 - Severity: HIGH
 - Evidence: policy accepts RTT, packet loss and thermal inputs, but controller currently supplies peer capability and estimated link rate only; docs say live telemetry is not yet wired.
+- Correctness hardening (2026-12-28): policy diagnostics now explicitly state when live RTT, packet-loss, thermal, and internet-contention telemetry is unavailable, rather than implying those signals were measured or applied. This is a reporting fix only; the controller still does not supply those measurements.
 - Required fix: feed measured RTT/loss/retry/throughput/thermal/battery and internet-contention signals; conservative fallback when unavailable; never claim zero impact.
 - Acceptance: controlled congestion tests with concurrent internet video/download and measured p50/p95 RTT, throughput, loss, heat and battery.
 - Status: [ ] OPEN

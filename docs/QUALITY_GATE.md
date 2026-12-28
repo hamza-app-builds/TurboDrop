@@ -70,3 +70,6 @@ The archive test suite now includes absolute POSIX, drive-qualified Windows, and
 - Branch: `codex/turbodrop-v3.1.3-comprehensive-hardening`
 - Commit: `be203855c3125bd777d4b00a573bdeeca686459a`
 - APK artifacts were built and apksigner verification step passed; approved signer fingerprint comparison remains open.
+
+## QoS telemetry honesty guard (2026-12-28)
+The transfer policy now reports whether live RTT, packet-loss, thermal, and internet-contention signals were actually supplied. When absent, it explicitly says no telemetry-based backoff was applied. This prevents a policy explanation from overstating measurements; it does not close TD-010 or replace wiring real telemetry and controlled congestion benchmarks.

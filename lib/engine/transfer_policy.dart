@@ -112,9 +112,16 @@ class TransferPolicy {
     if (chosen < 1) chosen = 1;
 
     final automatic = selection == TransferLaneSelection.automatic;
+    final hasLiveTelemetry = network.roundTripMs != null ||
+        network.packetLossPercent != null ||
+        network.thermalPressure > 0 ||
+        network.internetBusy;
+    final telemetryNote = hasLiveTelemetry
+        ? 'available live telemetry was applied'
+        : 'live RTT, packet-loss, thermal, and internet-contention telemetry is unavailable; no telemetry-based backoff was applied';
     final reason = automatic
-        ? 'Auto selected $chosen app-level lanes from peer capability, link estimate, priority, congestion, and thermal pressure.'
-        : 'Requested ${requested ?? chosen} lanes; effective limit is $chosen after peer, priority, congestion, and thermal caps.';
+        ? 'Auto selected $chosen app-level lanes from peer capability, link estimate, and priority; $telemetryNote.'
+        : 'Requested ${requested ?? chosen} lanes; effective limit is $chosen after peer and priority caps; $telemetryNote.';
 
     return TransferPolicyDecision(
       applicationLanes: chosen,
