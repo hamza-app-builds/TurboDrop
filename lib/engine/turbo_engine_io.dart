@@ -935,7 +935,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
     void Function(List<SessionManifestFile> manifest)? onManifestLoaded,
   }) async {
     if (peer.sessionToken.isEmpty ||
-        !LocalNetworkPolicy.isLocalTransferAddress(peer.ip)) return 0;
+        !LocalNetworkPolicy.isLocalTransferAddress(peer.ip)) {
+      return 0;
+    }
     final targetDir = Directory(
       destinationFolder.isEmpty ? _storageDir().path : destinationFolder,
     );
