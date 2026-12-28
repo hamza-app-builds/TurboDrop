@@ -1389,12 +1389,28 @@ class _IoTurboEngine implements TurboEnginePlatform {
     // Per-upload ephemeral X25519 bootstrap for native transfer peers.
     if (path == '/api/turbodrop/secure-session' && req.method == 'POST') {
       try {
-        if (req.contentLength < 2 || req.contentLength > 4096) {
+        if (req.contentLength > 4096) {
           req.response.statusCode = HttpStatus.requestEntityTooLarge;
           await req.response.close();
           return;
         }
-        final body = await utf8.decoder.bind(req).join();
+        final bodyBuffer = BytesBuilder(copy: false);
+        var bodyLength = 0;
+        await for (final part in req) {
+          bodyLength += part.length;
+          if (bodyLength > 4096) {
+            req.response.statusCode = HttpStatus.requestEntityTooLarge;
+            await req.response.close();
+            return;
+          }
+          bodyBuffer.add(part);
+        }
+        if (bodyLength < 2) {
+          req.response.statusCode = HttpStatus.badRequest;
+          await req.response.close();
+          return;
+        }
+        final body = utf8.decode(bodyBuffer.takeBytes());
         final decoded = jsonDecode(body) as Map<String, dynamic>;
         final uploadId = (decoded['uploadId'] ?? '').toString();
         final remotePublicKey = base64Url.decode((decoded['publicKey'] ?? '').toString());
