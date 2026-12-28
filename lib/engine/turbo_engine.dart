@@ -15,6 +15,7 @@ class WebDropStatus {
     required this.port,
     required this.receivedFilesCount,
     this.sessionToken = '',
+    this.pairingTicket = '',
   });
 
   final bool isRunning;
@@ -23,10 +24,11 @@ class WebDropStatus {
   final int port;
   final int receivedFilesCount;
   final String sessionToken;
+  final String pairingTicket;
 
-  String get iphoneBridgeUrl => sessionToken.isEmpty
+  String get iphoneBridgeUrl => pairingTicket.isEmpty
       ? 'http://$localIp:$port/ios'
-      : 'http://$localIp:$port/ios?token=$sessionToken';
+      : 'http://$localIp:$port/ios?ticket=$pairingTicket';
 }
 
 class IncomingWebFile {
@@ -182,6 +184,12 @@ class TurboEngine {
     int port = 53318,
     String sessionToken = '',
   }) => _delegate.probePeerByIp(ip, port: port, sessionToken: sessionToken);
+
+  Future<String?> redeemPairingTicket(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+  }) => _delegate.redeemPairingTicket(ip, port: port, ticket: ticket);
 
   Future<bool> notifySessionStart({
     required PeerDevice peer,
