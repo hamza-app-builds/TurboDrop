@@ -137,7 +137,7 @@ void main() {
 
   test('idle channel steals the tail of a loaded queue', () {
     final b = brain();
-    b.enqueue(units(12));
+    b.enqueue(units(8));
     final first = b.pump();
     expect(first.length, 4);
     // Drain channel 0 twice; the other channels still hold queued work.
