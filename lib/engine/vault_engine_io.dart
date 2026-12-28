@@ -715,5 +715,9 @@ class _IoVaultEngine implements VaultEngineDelegate {
   @override
   Future<void> dispose() async {
     await _streamServer?.close(force: true);
+    _vaultMasterKey?.fillRange(0, _vaultMasterKey!.length, 0);
+    _vaultMasterKey = null;
+    _activePin = '';
+    _sessionToken = '';
   }
 }
