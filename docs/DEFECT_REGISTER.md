@@ -21,6 +21,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 ### TD-002 — Android cleartext HTTP is globally enabled
 - Severity: CRITICAL
 - Evidence: `android/app/src/main/AndroidManifest.xml` sets `android:usesCleartextTraffic="true"`; QR iPhone bridge currently constructs an `http://` URL.
+- Audit update (2026-12-28): cleartext is not confined to the QR page: the native LAN transfer engine constructs `http://` URLs for discovery, pairing/auth, session start, upload status/chunks, commit, file listing and download. The iPhone Safari bridge also uses HTTP. Removing the manifest flag without first migrating these clients/listeners would break existing LAN and iPhone flows; leaving it enabled permits cleartext beyond the intended local peer. No TLS or authenticated encrypted transport was established in this audit. Do not claim a narrow local-only exception: the listener can fall back to `InternetAddress.anyIPv4` when the selected interface address is unavailable.
 - Required fix: remove global cleartext allowance; migrate transfer/bridge to authenticated TLS or a carefully designed authenticated encrypted transport; if a narrowly scoped local exception is unavoidable, document and isolate it with explicit network security config and security review.
 - Acceptance: manifest/network-security tests and packet-capture verification.
 - Status: [ ] OPEN
@@ -28,6 +29,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 ### TD-003 — QR pairing embeds the session token in a URL query
 - Severity: HIGH
 - Evidence: `lib/core/qr_payload.dart` builds `http://<ip>:<port>/ios?token=...`; QR payload also carries the session token.
+- Audit update (2026-12-28): the Safari URL puts the active session token in the query string; `_isAuthorized` accepts that query token only for `/ios` (API routes reject query tokens), but the token remains reusable until the session token rotates. The custom `turbodrop://pair` QR also serializes `tok` directly. No one-time ticket, server-side redemption/consumption, QR-token expiry, or browser bootstrap exchange was found. The token is also retained as the peer session credential for authenticated API requests. This is therefore a real credential-exposure/replay surface, not only a cosmetic URL concern.
 - Required fix: short-lived, single-use pairing ticket; exchange for a session credential over authenticated encrypted channel; redact logs/history/referrers; bind ticket to peer/session and expire/revoke it.
 - Acceptance: ticket replay, expiry, history/referrer/log leakage, and wrong-peer tests.
 - Status: [ ] OPEN
@@ -65,6 +67,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 ### TD-008 — Session/QR credentials and local HTTP endpoints need a full threat review
 - Severity: HIGH
 - Evidence (route/CORS audit, 2026-12-28): QR bridge uses local HTTP and `/ios?token=...`; `/api/turbodrop/info` and `/api/localsend/v2/info` are intentionally unauthenticated discovery endpoints; `OPTIONS` returns 204 before authorization. CORS emits `Access-Control-Allow-Origin` only for the exact current LAN origin and loopback origins on the listener port; foreign origins receive no allow-origin header. Remaining routes pass through `_isAuthorized` (session token header, with query-token exception only for `/ios`, plus 60-second in-memory download tickets). Vault stream is loopback-only with a token path. This is an initial inventory, not a completed route-by-route threat review; CSRF beyond browser CORS, rate limiting, replay and log redaction remain unverified.
+- Additional route semantics: the pre-authorization `OPTIONS` branch returns an empty 204 and does not execute protected route handlers; this is a CORS preflight response, not proof of an authenticated action. The discovery endpoints disclose device name/platform/readiness and queue count (and a derived device fingerprint on the LocalSend-compatible endpoint); verify whether each field is necessary and whether discovery should be rate-limited. `_downloadTickets` are in-memory, expire after 60 seconds and are not visibly consumed on first successful download in the inspected authorization path; replay/one-time semantics must be tested and enforced. The listener can bind `anyIPv4` as a fallback, so interface isolation is not guaranteed under all failure paths.
 - Required fix: inventory every listener/route, enforce interface binding, authorization, origin/CSRF protections where browser-facing, expiry, rate limits and log redaction.
 - Acceptance: automated route matrix and LAN adversarial tests.
 - Status: [ ] OPEN
