@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:turbodrop/state/app_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -130,7 +131,44 @@ void main() {
 
   test('recovery import is blocked in main and decoy unlocked sessions', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
+
     SharedPreferences.setMockInitialValues({});
+    const secureStorageChannel =
+        MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
+    final secureValues = <String, String>{};
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(secureStorageChannel, (call) async {
+      final args = (call.arguments as Map?)?.cast<String, Object?>() ??
+          const <String, Object?>{};
+      final key = args['key'] as String?;
+      switch (call.method) {
+        case 'read':
+          return key == null ? null : secureValues[key];
+        case 'write':
+          final value = args['value'];
+          if (key == null || value is! String) {
+            throw ArgumentError('Invalid secure-storage write arguments.');
+          }
+          secureValues[key] = value;
+          return null;
+        case 'delete':
+          if (key != null) secureValues.remove(key);
+          return null;
+        case 'deleteAll':
+          secureValues.clear();
+          return null;
+        case 'readAll':
+          return Map<String, String>.from(secureValues);
+        case 'containsKey':
+          return key != null && secureValues.containsKey(key);
+        default:
+          return null;
+      }
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(secureStorageChannel, null);
+    });
     final liveStore = InMemoryVaultMasterKeyStore();
     final controller = AppController(
       autoStartServer: false,
