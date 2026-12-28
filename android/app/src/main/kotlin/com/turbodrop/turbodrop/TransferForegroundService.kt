@@ -28,7 +28,10 @@ class TransferForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startAsForeground()
-        return START_STICKY
+        // The transfer listener is owned by the Flutter process. Restarting this
+        // service alone would leave an active notification with no listener.
+        // The app must restore transfer state before starting the service again.
+        return START_NOT_STICKY
     }
 
     private fun createNotificationChannel() {
@@ -76,6 +79,26 @@ class TransferForegroundService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+    }
+
+    /**
+     * Android 15+ can time out dataSync foreground services. Stop cleanly;
+     * the app must restore/re-authenticate interrupted transfers on next run.
+     */
+    override fun onTimeout(startId: Int) {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep the user-visible transfer service alive when the task is dismissed.
+        // Android's foreground-service timeout remains authoritative.
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
