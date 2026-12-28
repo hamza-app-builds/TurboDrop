@@ -6,8 +6,67 @@ import 'package:turbodrop/state/app_controller.dart';
 import 'package:turbodrop/engine/vault_master_key_store.dart';
 import 'package:turbodrop/engine/vault_recovery.dart';
 
+class _TrackingVaultKeyStore implements VaultMasterKeyStore {
+  Uint8List? storedKey;
+  Uint8List? lastReadBuffer;
+
+  @override
+  Future<Uint8List?> readKey() async {
+    final stored = storedKey;
+    if (stored == null) return null;
+    lastReadBuffer = Uint8List.fromList(stored);
+    return lastReadBuffer;
+  }
+
+  @override
+  Future<void> writeKey(Uint8List key) async {
+    storedKey = Uint8List.fromList(key);
+  }
+
+  @override
+  Future<void> deleteKey() async {
+    storedKey?.fillRange(0, storedKey!.length, 0);
+    storedKey = null;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('recovery export zeroizes its temporary key buffer', () async {
+    final store = _TrackingVaultKeyStore();
+    final key = Uint8List.fromList(List.generate(32, (i) => i + 3));
+    await store.writeKey(key);
+
+    await VaultRecovery.exportMasterKey(
+      keyStore: store,
+      passphrase: 'correct horse battery staple',
+    );
+
+    expect(store.lastReadBuffer, everyElement(0));
+    expect(store.storedKey, key);
+  });
+
+  test('recovery import zeroizes the temporary existing-key read buffer', () async {
+    final source = InMemoryVaultMasterKeyStore();
+    final key = Uint8List.fromList(List.generate(32, (i) => 255 - i));
+    await source.writeKey(key);
+    final exported = await VaultRecovery.exportMasterKey(
+      keyStore: source,
+      passphrase: 'correct horse battery staple',
+    );
+    final target = _TrackingVaultKeyStore();
+    await target.writeKey(key);
+
+    await VaultRecovery.importMasterKey(
+      keyStore: target,
+      exported: exported,
+      passphrase: 'correct horse battery staple',
+    );
+
+    expect(target.lastReadBuffer, everyElement(0));
+    expect(target.storedKey, key);
+  });
+
   test('recovery export/import restores the exact master key', () async {
     final source = InMemoryVaultMasterKeyStore();
     final key = Uint8List.fromList(List.generate(32, (i) => i * 7 % 256));
