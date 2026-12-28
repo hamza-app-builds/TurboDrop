@@ -1,0 +1,46 @@
+# TurboDrop 3.1.3 — Release Quality Gate
+Branch: `codex/turbodrop-v3.1.3-comprehensive-hardening`
+Baseline: `be203855c3125bd777d4b00a573bdeeca686459a`
+
+## Non-negotiable release conditions
+- [ ] No open Critical defects.
+- [ ] No open High security/privacy defects.
+- [ ] Every defect in `docs/DEFECT_REGISTER.md` has a stable ID and root-cause disposition.
+- [ ] Every fixed defect has a regression test and linked fix commit.
+- [ ] Flutter analyze and full automated test suite pass.
+- [ ] Android Lite and Ultra universal + arm64 APKs build.
+- [ ] APK signer certificate SHA-256 matches the pinned approved signing identity and prior approved build.
+- [ ] APK checksums are recorded and install/upgrade tests pass.
+- [ ] Android physical-device transfer tests pass: foreground/background, screen off, app swipe-away, Wi-Fi/cellular, disconnect/resume, large files, storage full and battery saver.
+- [ ] Two-device integrity, duplicate names, retry, parallel chunk and receipt consistency tests pass.
+- [ ] Security tests pass: E2E encryption, authentication, replay, token expiry, wrong peer, archive traversal and Vault lockout.
+- [ ] QoS tests measure concurrent internet traffic impact and verify backoff.
+- [ ] Face feature is either fully validated with a licensed local model or clearly disabled/not advertised.
+- [ ] Reader, OCR, archive and migration capabilities are accurately labelled by platform/format.
+- [ ] iOS/iPhone behavior is physically validated or explicitly marked unsupported/limited.
+- [ ] No public release, merge, or publishing step occurs without owner approval.
+
+## Evidence rules
+1. A green CI badge proves only the jobs that actually ran.
+2. A successful compile is not feature acceptance.
+3. `apksigner verify` proves signature structure, not continuity with a previously trusted certificate.
+4. Unit tests do not replace physical-device and network tests.
+5. A documented feature contract is not proof of implementation.
+6. Never close an issue based on visual presence of a button or a mocked result.
+7. Repeated discoveries reuse the original defect ID; do not create duplicate issues.
+8. Every final report must show OPEN / PARTIAL / CLOSED counts and list every remaining limitation.
+
+## Baseline CI snapshot (2026-12-28)
+- Run: https://github.com/hamza-app-builds/TurboDrop/actions/runs/52188561115
+- Result: completed / success.
+- Jobs passed: Analyze & Test; Android APKs Lite & Ultra; Windows; Linux; Web.
+- Publish Direct APK & PC Download Links: skipped (no tag release).
+- Artifacts: Lite APK, Ultra All-in-One APK, Windows, Linux, Web, resolved pubspec lock.
+- Artifact expiry reported by GitHub: 2027-03-27.
+- This run is not proof of iOS/macOS build, device acceptance, E2E encryption, or signing-certificate continuity.
+
+## Baseline build identity
+- Version: 3.1.3+13
+- Branch: `codex/turbodrop-v3.1.3-comprehensive-hardening`
+- Commit: `be203855c3125bd777d4b00a573bdeeca686459a`
+- APK artifacts were built and apksigner verification step passed; approved signer fingerprint comparison remains open.
