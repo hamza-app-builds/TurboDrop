@@ -31,6 +31,32 @@ void main() {
     expect(authority.pendingCount, 0);
   });
 
+  test('QR bootstrap ticket is one-use, 60 seconds, and not peer identity authentication', () {
+    var now = DateTime.utc(2026, 12, 28, 9);
+    final authority = PairingTicketAuthority(clock: () => now);
+    final ticket = authority.issueBootstrap();
+
+    expect(authority.pendingCount, 1);
+    expect(authority.consume(ticket: ticket, authenticatedPeerIdentity: 'peer-A'), isFalse);
+    expect(authority.pendingCount, 1);
+    expect(authority.consumeBootstrap(ticket), isTrue);
+    expect(authority.consumeBootstrap(ticket), isFalse);
+
+    final expiring = authority.issueBootstrap();
+    now = now.add(const Duration(seconds: 60));
+    expect(authority.consumeBootstrap(expiring), isFalse);
+  });
+
+  test('issuing a replacement QR can invalidate previous pending tickets', () {
+    final authority = PairingTicketAuthority();
+    final stale = authority.issueBootstrap();
+    authority.clear();
+    final current = authority.issueBootstrap();
+
+    expect(authority.consumeBootstrap(stale), isFalse);
+    expect(authority.consumeBootstrap(current), isTrue);
+  });
+
   test('ticket expires at its 60-second deadline', () {
     var now = DateTime.utc(2026, 12, 28, 9);
     final authority = PairingTicketAuthority(clock: () => now);
