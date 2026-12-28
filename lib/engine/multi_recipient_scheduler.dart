@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 
 /// Fair application-level scheduler for recipient-specific transfer chunks.
@@ -93,6 +94,128 @@ class MultiRecipientFairScheduler {
       throw ArgumentError('Invalid recipient chunk task.');
     }
   }
+}
+
+
+typedef MultiRecipientChunkDispatcher = Future<void> Function(
+  RecipientChunkTask task,
+  Future<void> Function() execute,
+);
+
+/// Runs real per-recipient chunk actions through [MultiRecipientFairScheduler].
+/// A short admission window lets all selected peers enqueue their first chunk
+/// before dispatch begins, then every bounded batch is awaited end-to-end.
+class MultiRecipientChunkCoordinator {
+  MultiRecipientChunkCoordinator({
+    required Set<String> expectedPeerIds,
+    int maxConcurrentChunks = 20,
+  })  : _expectedPeerIds = Set<String>.from(expectedPeerIds),
+        scheduler = MultiRecipientFairScheduler(
+          maxConcurrentChunks: maxConcurrentChunks,
+        ) {
+    if (_expectedPeerIds.isEmpty ||
+        _expectedPeerIds.any((id) => id.trim().isEmpty)) {
+      throw ArgumentError('At least one valid recipient is required.');
+    }
+  }
+
+  final MultiRecipientFairScheduler scheduler;
+  final Set<String> _expectedPeerIds;
+  final Set<String> _failedPeers = <String>{};
+  final Map<String, Future<void> Function()> _actions = {};
+  final Map<String, Completer<void>> _completions = {};
+  bool _started = false;
+  bool _pumpScheduled = false;
+  bool _pumping = false;
+
+  int get pendingCount => scheduler.pendingCount;
+  Set<String> get activePeers => scheduler.activePeers;
+
+  Future<void> schedule(
+    RecipientChunkTask task,
+    Future<void> Function() execute,
+  ) {
+    if (!_expectedPeerIds.contains(task.peerId)) {
+      throw StateError('Chunk task belongs to an unregistered recipient.');
+    }
+    final key = _key(task);
+    if (_actions.containsKey(key)) {
+      throw StateError('Duplicate recipient chunk task: $key');
+    }
+    final completion = Completer<void>();
+    scheduler.enqueue(task);
+    _actions[key] = execute;
+    _completions[key] = completion;
+    _schedulePump();
+    return completion.future;
+  }
+
+  void markPeerFailed(String peerId) {
+    if (!_expectedPeerIds.contains(peerId)) return;
+    _failedPeers.add(peerId);
+    _schedulePump();
+  }
+
+  void cancelPeer(String peerId) {
+    scheduler.cancelPeer(peerId);
+    _failedPeers.add(peerId);
+    final keys = _actions.keys
+        .where((key) => key.startsWith('$peerId|'))
+        .toList(growable: false);
+    for (final key in keys) {
+      _actions.remove(key);
+      final completion = _completions.remove(key);
+      if (completion != null && !completion.isCompleted) {
+        completion.completeError(StateError('Recipient transfer cancelled.'));
+      }
+    }
+    _schedulePump();
+  }
+
+  void _schedulePump() {
+    if (_pumpScheduled || _pumping) return;
+    _pumpScheduled = true;
+    Future<void>.delayed(const Duration(milliseconds: 25), () {
+      _pumpScheduled = false;
+      final admitted = _expectedPeerIds.every(
+        (id) => scheduler.activePeers.contains(id) || _failedPeers.contains(id),
+      );
+      if (!_started && !admitted) return;
+      _started = true;
+      _pump();
+    });
+  }
+
+  Future<void> _pump() async {
+    if (_pumping) return;
+    _pumping = true;
+    try {
+      while (scheduler.pendingCount > 0) {
+        final batch = scheduler.takeBatch();
+        if (batch.isEmpty) break;
+        await Future.wait(batch.map((task) async {
+          final key = _key(task);
+          final action = _actions.remove(key);
+          final completion = _completions.remove(key);
+          if (action == null || completion == null) return;
+          try {
+            await action();
+            if (!completion.isCompleted) completion.complete();
+          } catch (error, stackTrace) {
+            if (!completion.isCompleted) {
+              completion.completeError(error, stackTrace);
+            }
+          }
+        }));
+      }
+    } finally {
+      _pumping = false;
+      if (scheduler.pendingCount > 0) _schedulePump();
+    }
+  }
+
+  static String _key(RecipientChunkTask task) =>
+      '${task.peerId}|${task.sessionId}|${task.payloadId}|${task.chunkIndex}';
 }
 
 class RecipientChunkTask {
