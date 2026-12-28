@@ -1268,6 +1268,20 @@ class MainActivity : FlutterFragmentActivity() {
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
+    private fun apkArchiveVersionCode(apk: File): Long? {
+        return try {
+            val info = packageManager.getPackageArchiveInfo(apk.absolutePath, 0) ?: return null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun apkSignerIdentity(apk: File): Pair<String, String>? {
         if (!apk.isFile || apk.length() <= 0L) return null
         return try {
@@ -1458,6 +1472,19 @@ class MainActivity : FlutterFragmentActivity() {
                 throw IllegalStateException("Incomplete app bundle manifest")
             }
             val identities = apkFiles.map { apkSignerIdentity(it) ?: throw IllegalStateException("APK signature invalid or unreadable") }
+            val manifestVersionCode = meta.optLong("versionCode", -1L)
+            val apkVersionCodes = apkFiles.map {
+                apkArchiveVersionCode(it)
+                    ?: throw IllegalStateException("APK version code could not be verified")
+            }
+            if (!AppBundleManifestPolicy.isCoherent(
+                    versionCode = manifestVersionCode,
+                    packageName = packageName,
+                    apkVersionCodes = apkVersionCodes,
+                    obbEntryNames = obbEntryNames
+                )) {
+                throw IllegalStateException("APK or OBB version/package identity mismatch")
+            }
             if (identities.any { it.first != packageName || it.second != expectedSigner } ||
                 identities.map { it.second }.distinct().size != 1) {
                 throw IllegalStateException("APK package identity or signing certificate mismatch")
