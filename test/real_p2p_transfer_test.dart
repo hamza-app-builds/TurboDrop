@@ -286,9 +286,11 @@ void main() {
       expect(result.success, isTrue, reason: result.errorMessage);
       expect(result.bytesSent, payload.length);
       expect(sendProgressEvents.any((e) => e.completed), isTrue);
+      expect(sendProgressEvents.where((e) => e.completed).every((e) => e.isEncrypted), isTrue);
 
       await Future<void>.delayed(const Duration(milliseconds: 60));
       expect(recvProgressEvents.any((e) => e.completed), isTrue);
+      expect(recvProgressEvents.where((e) => e.completed).every((e) => e.isEncrypted), isTrue);
       expect(recvFiles.length, 1);
 
       final landedFile = File('${receiverNewFolder.path}/real_family_photo.jpg');
