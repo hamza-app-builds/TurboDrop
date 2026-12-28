@@ -50,3 +50,35 @@ class AppBundleTransferPolicy {
   }) =>
       !isAppBundle || signatureVerified;
 }
+
+enum ReceiverConnectionStage {
+  nearbyDiscovery,
+  qrPairing,
+  localHotspot,
+  connected,
+}
+
+/// Enforces the intended fallback order without auto-starting a hotspot.
+class ReceiverConnectionPlan {
+  ReceiverConnectionStage _stage = ReceiverConnectionStage.nearbyDiscovery;
+
+  ReceiverConnectionStage get stage => _stage;
+  bool get showQr => _stage != ReceiverConnectionStage.nearbyDiscovery;
+  bool get allowHotspotFallback => _stage == ReceiverConnectionStage.qrPairing;
+
+  void finishNearbyDiscovery() {
+    if (_stage == ReceiverConnectionStage.nearbyDiscovery) {
+      _stage = ReceiverConnectionStage.qrPairing;
+    }
+  }
+
+  bool startHotspotFallback() {
+    if (!allowHotspotFallback) return false;
+    _stage = ReceiverConnectionStage.localHotspot;
+    return true;
+  }
+
+  void markConnected() {
+    _stage = ReceiverConnectionStage.connected;
+  }
+}
