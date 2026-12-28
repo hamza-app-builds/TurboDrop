@@ -62,8 +62,13 @@ jobs:
           cache: true
       - name: Resolve Flutter dependencies
         run: flutter pub get
+      - name: Set up Gradle for Android unit tests
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.5.0"
+
       - name: Run Android app bundle manifest policy unit tests
-        run: cd android && ./gradlew testLiteDebugUnitTest
+        run: cd android && gradle testLiteDebugUnitTest
       - name: Decode Permanent Official Release Keystore
         env:
           KEYSTORE_B64: ${{ secrets.TURBODROP_KEYSTORE_B64 }}
