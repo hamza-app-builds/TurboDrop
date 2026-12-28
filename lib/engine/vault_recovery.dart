@@ -5,7 +5,6 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'vault_engine.dart';
-import 'vault_master_key_store.dart';
 
 /// User-held recovery export for the TDV3 vault master key (TD-006).
 ///
