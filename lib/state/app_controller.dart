@@ -1904,6 +1904,13 @@ class AppController extends ChangeNotifier {
     if (_hardwareReadiness.hotspotActive) {
       await NativePlatformBridge.stopLocalHotspot();
       await refreshHardwareReadiness();
+      if (_isReceiveRadarActive) {
+        _webDropStatus = await _engine.startLocalServer(
+          deviceName: _deviceName,
+          destinationFolder: _destinationFolder,
+          speedProfile: _speedProfile,
+        );
+      }
       _activationStatus = s.t(
         'تم إيقاف نقطة الاتصال المباشرة (Hotspot)',
         'Direct Local Hotspot stopped',
