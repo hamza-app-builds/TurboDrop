@@ -2835,6 +2835,11 @@ class _IoTurboEngine implements TurboEnginePlatform {
     <span class="badge">🔒 جلسة مؤمّنة برمز مصادقة خاص • 0 MB Data</span>
   </div>
 
+  <div class="card" role="alert" aria-live="polite" style="border-color:#F59E0B;background:#2A1B0A">
+    <h2 style="color:#FBBF24">⚠️ تنبيه أمان الاتصال</h2>
+    <p class="hint" style="color:#FDE68A">اتصال بوابة الآيفون الحالية محلي عبر HTTP وليس HTTPS؛ محتوى النقل غير مشفّر أثناء مروره على شبكة Wi‑Fi المحلية، رغم وجود رمز جلسة للمصادقة. لا تستخدمها لإرسال كلمات مرور أو مستندات أو ملفات شديدة الحساسية. استخدم شبكة موثوقة وافصل الأجهزة غير المعروفة عنها.</p>
+  </div>
+
   <div class="card">
     <h2>📤 إرسال من الآيفون إلى الأندرويد</h2>
     <p class="hint">اختر صوراً، فيديوهات 4K، أو ملفات من مكتبة الصور أو تطبيق «الملفات» — ستظهر فوراً على شاشة النقل في الأندرويد!</p>
