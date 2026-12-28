@@ -221,7 +221,7 @@ void main() {
       );
       res = await req.close();
       expect(res.statusCode, HttpStatus.ok);
-      final setCookie = res.headers.value(HttpHeaders.setCookie) ?? '';
+      final setCookie = res.headers.value('set-cookie') ?? '';
       expect(setCookie, contains('td_session='));
       final sessionCookie = setCookie.split(';').first;
       final iosHtml = await utf8.decoder.bind(res).join();
@@ -390,7 +390,7 @@ void main() {
   );
 
   test(
-    'TurboQrPayload encodes/decodes sessionToken, Hotspot credentials, Wi-Fi QR, and iPhone Bridge URL',
+    'TurboQrPayload encodes/decodes one-use ticket, Hotspot credentials, Wi-Fi QR, and iPhone Bridge URL',
     () {
       const original = TurboQrPayload(
         ip: '192.168.43.1',
@@ -401,7 +401,7 @@ void main() {
         hotspotSsid: 'AndroidShare_9421',
         hotspotPassword: 'td-secret-pass',
         vaultToVault: true,
-        sessionToken: 'abc123securetoken99',
+        pairingTicket: 'A'.padRight(43, 'A'),
       );
       final encoded = original.encode();
       expect(encoded, startsWith('turbodrop://pair?'));
@@ -417,7 +417,8 @@ void main() {
       expect(parsed.hotspotSsid, 'AndroidShare_9421');
       expect(parsed.hotspotPassword, 'td-secret-pass');
       expect(parsed.vaultToVault, isTrue);
-      expect(parsed.sessionToken, 'abc123securetoken99');
+      expect(parsed.pairingTicket, 'A'.padRight(43, 'A'));
+      expect(encoded, isNot(contains('tok=')));
 
       expect(
         TurboQrPayload.buildWifiQr(ssid: 'MyHotspot', password: 'pass;123'),
@@ -427,9 +428,9 @@ void main() {
         TurboQrPayload.buildIphoneBridgeUrl(
           ip: '192.168.43.1',
           port: 53318,
-          token: 'tok999',
+          ticket: 't'.padRight(43, 't'),
         ),
-        'http://192.168.43.1:53318/ios?token=tok999',
+        'http://192.168.43.1:53318/ios?ticket=${'t'.padRight(43, 't')}',
       );
 
       final httpFallback = TurboQrPayload.tryParse('http://192.168.1.55:53318');
