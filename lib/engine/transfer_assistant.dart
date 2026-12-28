@@ -281,7 +281,9 @@ class TransferAssistant {
       final h = f.contentHash;
       if (h != null && h.isNotEmpty) byHash.putIfAbsent(h, () => []).add(f);
     }
-    byHash.values.forEach((m) => addGroup(DuplicateKind.exact, m));
+    for (final group in byHash.values) {
+      addGroup(DuplicateKind.exact, group);
+    }
 
     // Near-identical media: perceptual hash within threshold.
     final withPhash =
@@ -305,8 +307,9 @@ class TransferAssistant {
           .putIfAbsent('${f.name.toLowerCase()}|${f.bytes}', () => [])
           .add(f);
     }
-    byNameSize.values
-        .forEach((m) => addGroup(DuplicateKind.sameNameAndSize, m));
+    for (final group in byNameSize.values) {
+      addGroup(DuplicateKind.sameNameAndSize, group);
+    }
 
     return groups;
   }
