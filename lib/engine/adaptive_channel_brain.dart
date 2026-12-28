@@ -612,7 +612,7 @@ class AdaptiveChannelBrain {
       final stranded = c.paused || c.id >= _targetChannels;
       // An active channel can spare even its last queued unit: its current
       // in-flight unit keeps it busy while the idle channel drains the tail.
-      if (!stranded && (c.queue.length < 2 || c.idle)) continue;
+      if (!stranded && c.idle) continue;
       if (c.queuedBytes > bestQueuedBytes) {
         bestQueuedBytes = c.queuedBytes;
         best = c;
