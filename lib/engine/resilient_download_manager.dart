@@ -237,6 +237,7 @@ class ResilientDownloadManager {
     String? fileName,
     String? expectedShaOrCrc32,
     Map<String, String> requestHeaders = const {},
+    Future<List<int>> Function(int chunkIndex, List<int> wireBytes)? decryptChunk,
     void Function(ResilientDownloadSnapshot snapshot)? onProgress,
   }) async {
     _pausedFlags[id] = false;
@@ -425,11 +426,15 @@ class ResilientDownloadManager {
           chunks: chunks,
           expectedChecksum: expectedShaOrCrc32,
           requestHeaders: requestHeaders,
+          decryptChunk: decryptChunk,
           onRetryIncrement: () => retriesCount++,
           onChunkRepaired: () => repairedChunks++,
           emit: emit,
         );
       } else {
+        if (decryptChunk != null) {
+          throw const HttpException('Encrypted peer downloads require verified HTTP Range support.');
+        }
         // Fallback single-stream atomic download with auto-retry if server
         // does not support HTTP Range.
         return await _runFallbackAtomicDownload(
@@ -472,6 +477,7 @@ class ResilientDownloadManager {
     required List<ChunkCheckpoint> chunks,
     required String? expectedChecksum,
     required Map<String, String> requestHeaders,
+    Future<List<int>> Function(int chunkIndex, List<int> wireBytes)? decryptChunk,
     required void Function() onRetryIncrement,
     required void Function() onChunkRepaired,
     required ResilientDownloadSnapshot Function({
@@ -678,7 +684,10 @@ class ResilientDownloadManager {
             await for (final data in res) {
               builder.add(data);
             }
-            final bytes = builder.takeBytes();
+            final wireBytes = builder.takeBytes();
+            final bytes = decryptChunk == null
+                ? wireBytes
+                : await decryptChunk(c.index, wireBytes);
 
             if (bytes.length != expectedLen) {
               onChunkRepaired();
