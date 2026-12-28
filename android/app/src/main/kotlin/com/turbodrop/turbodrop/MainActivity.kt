@@ -98,24 +98,47 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun releaseHotspot() {
-        try {
-            hotspotReservation?.close()
-        } catch (_: Throwable) {}
+        val reservation = hotspotReservation
         hotspotReservation = null
         hotspotSsid = ""
         hotspotPass = ""
+        try {
+            reservation?.close()
+        } catch (_: Throwable) {}
+    }
+
+    /**
+     * Single idempotent owner for the process-level Wi-Fi binding and its
+     * ConnectivityManager callback. Clear the field before unregistering so
+     * repeated cleanup (onLost + onDestroy, timeout + explicit disconnect)
+     * cannot unregister the same callback twice or retain a stale reference.
+     */
+    private fun releaseNetworkBinding() {
+        val callback = activeHotspotCallback
+        activeHotspotCallback = null
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        try {
+            if (callback != null) cm?.unregisterNetworkCallback(callback)
+        } catch (_: Throwable) {}
+        try {
+            cm?.bindProcessToNetwork(null)
+        } catch (_: Throwable) {}
+    }
+
+    /** Idempotent terminal cleanup for all Activity-owned network resources. */
+    private fun cleanupNetworkResources() {
+        releaseHotspot()
+        releaseNetworkBinding()
+        val lock = multicastLock
+        multicastLock = null
+        try {
+            if (lock?.isHeld == true) lock.release()
+        } catch (_: Throwable) {}
     }
 
     override fun onDestroy() {
-        releaseHotspot()
-        try {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            activeHotspotCallback?.let { cm?.unregisterNetworkCallback(it) }
-            cm?.bindProcessToNetwork(null)
-        } catch (_: Throwable) {}
-        try {
-            if (multicastLock?.isHeld == true) multicastLock?.release()
-        } catch (_: Throwable) {}
+        cleanupNetworkResources()
+        ioExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -309,6 +332,11 @@ class MainActivity : FlutterFragmentActivity() {
 
                     "stopLocalHotspot" -> {
                         releaseHotspot()
+                        result.success(true)
+                    }
+
+                    "disconnectFromHotspot" -> {
+                        releaseNetworkBinding()
                         result.success(true)
                     }
 
@@ -1016,9 +1044,7 @@ class MainActivity : FlutterFragmentActivity() {
         }
         try {
             releaseHotspot()
-            activeHotspotCallback?.let {
-                try { cm.unregisterNetworkCallback(it) } catch (_: Throwable) {}
-            }
+            releaseNetworkBinding()
             val specBuilder = WifiNetworkSpecifier.Builder().setSsid(ssid)
             if (pass.isNotEmpty()) {
                 specBuilder.setWpa2Passphrase(pass)
@@ -1042,15 +1068,22 @@ class MainActivity : FlutterFragmentActivity() {
 
                 override fun onUnavailable() {
                     super.onUnavailable()
+                    releaseNetworkBinding()
                     if (!responded) {
                         responded = true
                         runOnUiThread { result.success(false) }
                     }
                 }
+
+                override fun onLost(network: Network) {
+                    super.onLost(network)
+                    releaseNetworkBinding()
+                }
             }
             activeHotspotCallback = cb
             cm.requestNetwork(request, cb, 45000)
         } catch (_: Throwable) {
+            releaseNetworkBinding()
             result.success(false)
         }
     }
