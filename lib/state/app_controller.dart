@@ -119,6 +119,8 @@ class AppController extends ChangeNotifier {
   final List<ResilientDownloadTask> _resilientDownloads = [];
   final Random _rng = Random();
   bool _disposed = false;
+  int _themePreferenceRevision = 0;
+  Future<void> _themeWriteQueue = Future<void>.value();
 
   void _safeNotify() {
     if (!_disposed) notifyListeners();
@@ -1656,32 +1658,45 @@ class AppController extends ChangeNotifier {
   static const String _themeModePreferenceKey = 'turbodrop.theme_dark.v2';
 
   void setTheme(TurboThemeId id) {
+    _themePreferenceRevision++;
     _themeId = id;
     _persistThemePreferences();
     notifyListeners();
   }
 
   void setThemeBrightness(bool dark) {
+    _themePreferenceRevision++;
     _themeDark = dark;
     _persistThemePreferences();
     notifyListeners();
   }
 
-  Future<void> _persistThemePreferences() async {
-    try {
-      final preferences = SharedPreferencesAsync();
-      await preferences.setString(_themeIdPreferenceKey, _themeId.name);
-      await preferences.setBool(_themeModePreferenceKey, _themeDark);
-    } catch (_) {
-      // Theme selection still applies in memory if preferences are unavailable.
-    }
+  Future<void> _persistThemePreferences() {
+    // Snapshot both values and serialize writes so rapid UI changes cannot
+    // interleave an old theme ID with a newer brightness value.
+    final themeId = _themeId.name;
+    final themeDark = _themeDark;
+    _themeWriteQueue = _themeWriteQueue.then((_) async {
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.setString(_themeIdPreferenceKey, themeId);
+        await preferences.setBool(_themeModePreferenceKey, themeDark);
+      } catch (_) {
+        // Theme selection still applies in memory if preferences are unavailable.
+      }
+    });
+    return _themeWriteQueue;
   }
 
   Future<void> _loadThemePreferences() async {
+    final revisionAtStart = _themePreferenceRevision;
     try {
-      final preferences = SharedPreferencesAsync();
-      final savedId = await preferences.getString(_themeIdPreferenceKey);
-      final savedDark = await preferences.getBool(_themeModePreferenceKey);
+      // Use the same store as the rest of the app and the test harness.
+      final preferences = await SharedPreferences.getInstance();
+      final savedId = preferences.getString(_themeIdPreferenceKey);
+      final savedDark = preferences.getBool(_themeModePreferenceKey);
+      // A delayed startup read must never overwrite a newer user selection.
+      if (revisionAtStart != _themePreferenceRevision) return;
       final match = TurboThemeId.values.where((value) => value.name == savedId);
       if (match.isNotEmpty) _themeId = match.first;
       if (savedDark != null) _themeDark = savedDark;
