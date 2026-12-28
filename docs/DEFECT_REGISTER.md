@@ -1,0 +1,245 @@
+# TurboDrop 3.1.3 — Master Defect Register
+Last reviewed: 2026-12-28
+Branch: `codex/turbodrop-v3.1.3-comprehensive-hardening`
+Baseline commit: `be203855c3125bd777d4b00a573bdeeca686459a`
+Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked fix commit, a regression test, passing CI evidence, and device validation where applicable.
+
+## Status legend
+- [ ] OPEN — confirmed gap or risk; fix/validation required.
+- [~] IN PROGRESS / PARTIAL — some code exists, but end-to-end acceptance is not proven.
+- [x] CLOSED — only after evidence is recorded below. No item is closed in this baseline register.
+
+## Critical security and privacy
+
+### TD-001 — No authenticated end-to-end encryption for transfer payloads
+- Severity: CRITICAL
+- Evidence: Current product contract/PR description explicitly lists authenticated E2E transport encryption as still required. AES-GCM in the private Vault does not encrypt ordinary file transfers.
+- Required fix: authenticated key exchange with peer identity binding; derive session keys; AEAD per chunk with unique nonces and authenticated metadata; replay/session binding; fail closed; documented threat model.
+- Acceptance: adversarial tests for tampering, replay, wrong peer, downgrade, nonce uniqueness, reconnect, and packet capture proving payload confidentiality.
+- Status: [ ] OPEN
+
+### TD-002 — Android cleartext HTTP is globally enabled
+- Severity: CRITICAL
+- Evidence: `android/app/src/main/AndroidManifest.xml` sets `android:usesCleartextTraffic="true"`; QR iPhone bridge currently constructs an `http://` URL.
+- Required fix: remove global cleartext allowance; migrate transfer/bridge to authenticated TLS or a carefully designed authenticated encrypted transport; if a narrowly scoped local exception is unavoidable, document and isolate it with explicit network security config and security review.
+- Acceptance: manifest/network-security tests and packet-capture verification.
+- Status: [ ] OPEN
+
+### TD-003 — QR pairing embeds the session token in a URL query
+- Severity: HIGH
+- Evidence: `lib/core/qr_payload.dart` builds `http://<ip>:<port>/ios?token=...`; QR payload also carries the session token.
+- Required fix: short-lived, single-use pairing ticket; exchange for a session credential over authenticated encrypted channel; redact logs/history/referrers; bind ticket to peer/session and expire/revoke it.
+- Acceptance: ticket replay, expiry, history/referrer/log leakage, and wrong-peer tests.
+- Status: [ ] OPEN
+
+### TD-004 — No proven persistent trusted-peer identity and secure key storage
+- Severity: HIGH
+- Evidence: PR explicitly lists persistent trusted-peer identity, Android Keystore/iOS Keychain storage, expiry, revocation and QR-free reconnect as remaining work.
+- Required fix: cryptographic peer identity, explicit first-use verification, secure platform key storage, expiry/revocation, reset/reinstall behavior, QR-free reconnect only after verified trust.
+- Acceptance: cross-restart/reinstall/expiry/revocation and impersonation tests on Android/iOS.
+- Status: [ ] OPEN
+
+### TD-005 — Android manifest requests broad/high-risk permissions
+- Severity: HIGH
+- Evidence: Manifest includes MANAGE_EXTERNAL_STORAGE, READ/WRITE_CONTACTS, QUERY_ALL_PACKAGES, REQUEST_INSTALL_PACKAGES, legacy storage and broad media permissions.
+- Required fix: least-privilege audit; remove unused permissions; use Storage Access Framework/Photo Picker/scoped APIs; request each permission just in time with a clear feature reason.
+- Acceptance: merged-manifest audit and per-feature permission tests on supported Android versions.
+- Status: [ ] OPEN
+
+### TD-006 — Vault key protection is not tied to Android Keystore/iOS Keychain
+- Severity: HIGH
+- Evidence: Vault code derives keys from PIN using PBKDF2 and AES-GCM; no platform hardware-backed key binding was established in the inspected implementation. File-key PBKDF2 iteration count is 20,000.
+- Required fix: platform-backed key wrapping/derivation design, PIN hardening calibrated for device performance, secure key lifecycle and migration plan. Never silently invalidate existing vault files.
+- Acceptance: rooted/backup extraction threat review, migration tests, wrong-PIN/tamper tests, Android/iOS device verification.
+- Status: [ ] OPEN
+
+### TD-007 — Vault failed-attempt lockout persistence is unproven
+- Severity: HIGH
+- Evidence: controller has in-memory failed-attempt and lockout fields; persistence and tamper resistance across process death/reboot were not demonstrated.
+- Required fix: enforce throttling in the vault engine/native secure boundary, persist tamper-resistant lockout state, rate-limit across app restarts, test decoy/main PIN paths.
+- Acceptance: repeated-attempt tests across process kill, reboot, clock changes and app-data restore.
+- Status: [ ] OPEN
+
+### TD-008 — Session/QR credentials and local HTTP endpoints need a full threat review
+- Severity: HIGH
+- Evidence: QR bridge uses local HTTP; Vault stream is loopback-only with a token path; ordinary transfer authentication and all endpoints require end-to-end review.
+- Required fix: inventory every listener/route, enforce interface binding, authorization, origin/CSRF protections where browser-facing, expiry, rate limits and log redaction.
+- Acceptance: automated route matrix and LAN adversarial tests.
+- Status: [ ] OPEN
+
+## Transfer correctness, resilience and network behavior
+
+### TD-009 — Foreground service lifecycle is incomplete for modern Android behavior
+- Severity: HIGH
+- Evidence: `TransferForegroundService.kt` starts a dataSync foreground service and returns START_STICKY, but inspected code has no explicit onTimeout/onTaskRemoved/recovery handling.
+- Required fix: implement Android-version-aware timeout handling, stop/restart policy, notification state, service/task removal handling, and resumable transfer handoff.
+- Acceptance: API-level device tests, screen-off/background, app swipe-away, timeout, battery saver and process death.
+- Status: [ ] OPEN
+
+### TD-010 — Adaptive QoS policy does not receive live network/thermal telemetry
+- Severity: HIGH
+- Evidence: policy accepts RTT, packet loss and thermal inputs, but controller currently supplies peer capability and estimated link rate only; docs say live telemetry is not yet wired.
+- Required fix: feed measured RTT/loss/retry/throughput/thermal/battery and internet-contention signals; conservative fallback when unavailable; never claim zero impact.
+- Acceptance: controlled congestion tests with concurrent internet video/download and measured p50/p95 RTT, throughput, loss, heat and battery.
+- Status: [ ] OPEN
+
+### TD-011 — Web Drop/Safari transfer concurrency is separate from lane preferences
+- Severity: MEDIUM
+- Evidence: implementation contract says browser-side concurrency is not governed by the lane/priority controls.
+- Required fix: unify or clearly separate and label browser-side concurrency; apply negotiated limits and backoff where technically possible.
+- Acceptance: browser sender/receiver tests for 4/8/12/16/20 and priority behavior.
+- Status: [ ] OPEN
+
+### TD-012 — 20 lanes are application requests, not 20 independent radio channels
+- Severity: MEDIUM
+- Evidence: transfer policy correctly describes application-level concurrent requests; actual throughput and device impact are not yet benchmarked.
+- Required fix: keep UI wording accurate, negotiate peer/resource caps, measure memory/CPU/thermal/throughput and tune safe defaults.
+- Acceptance: benchmark low/mid/high devices and weak/strong links; no unsupported speed promises.
+- Status: [ ] OPEN
+
+### TD-013 — Transfer resume after process death/reboot and peer re-authentication needs proof
+- Severity: HIGH
+- Evidence: acceptance plan requires persisted manifests, chunk hashes, re-authentication, process-death recovery; full device validation not demonstrated.
+- Required fix: durable manifest, verified chunk hashes, authenticated peer rejoin, atomic finalization, cleanup of stale partials.
+- Acceptance: kill app/device, disconnect peer, fill storage, corrupt chunks, restart and resume tests.
+- Status: [ ] OPEN
+
+### TD-014 — Multi-lane chunk accounting and write serialization need end-to-end race proof
+- Severity: HIGH
+- Evidence: PR description reports per-upload serialization/accounting fix; this is treated as implemented-but-unverified until stress/regression evidence is attached.
+- Required fix: preserve per-upload locking/atomic counters across every write path; ensure cancellation/retry cannot double-count or acknowledge uncommitted bytes.
+- Acceptance: high-concurrency randomized stress test, duplicate/reordered chunks, process interruption and receipt consistency.
+- Status: [~] PARTIAL — fix reported; proof required
+
+### TD-015 — Duplicate-name, receive receipt and Vault restore fixes require regression proof on final branch
+- Severity: HIGH
+- Evidence: PR reports fixes for same-basename files, file-before-receipt commit ordering, and safe Vault restore without overwrite; tests exist but full device acceptance is outstanding.
+- Required fix: retain tests and prove all paths including retries, collisions, receipt write failure, malicious metadata and low storage.
+- Acceptance: tests for duplicate source paths vs different same-named files; rollback and retry; Vault traversal/truncation/collision.
+- Status: [~] PARTIAL — fixes reported; proof required
+
+## Product features and capability honesty
+
+### TD-016 — Face grouping is not a complete face-recognition feature
+- Severity: HIGH (privacy/feature correctness)
+- Evidence: only deterministic embedding clustering core is present; no audited detector or licensed bundled embedding model.
+- Required fix: integrate licensed on-device detector + embedding model with provenance/checksum/version; no cloud upload by default.
+- Acceptance: representative labeled dataset with precision/recall, false merge/split, airplane-mode, privacy and device performance tests.
+- Status: [ ] OPEN
+
+### TD-017 — Face grouping workflow, private cache and review controls are missing
+- Severity: HIGH
+- Evidence: scan/gallery integration, encrypted embedding cache, rename/merge/split/exclude, cancel/resume and delete-derived-data controls are documented as missing.
+- Required fix: implement owner-selected scan, reviewable unnamed groups, encrypted local cache, cancellation/resume, delete-all face data.
+- Acceptance: multi-face/group-photo, duplicate transfer, cancel/resume, process-death, deletion and no-network tests.
+- Status: [ ] OPEN
+
+### TD-018 — AI label overstates deterministic heuristics / non-integrated telemetry
+- Severity: MEDIUM
+- Evidence: AI engine and tuner need capability audit; current lane policy is deterministic thresholds and keyword actions, not a general AI model. No fabricated estimates allowed.
+- Required fix: accurately label heuristic automation; inventory each AI pack/model, license, offline behavior and actual inference path.
+- Acceptance: feature-to-model inventory and tests proving every advertised AI action is implemented.
+- Status: [ ] OPEN
+
+### TD-019 — Built-in document reader does not support literally all file formats
+- Severity: MEDIUM
+- Evidence: implementation contract lists PDF, DOC/DOCX, PPT/PPTX, XLS/XLSX, CSV, TXT and Markdown plus images; unsupported/proprietary/damaged formats require external fallback.
+- Required fix: publish a precise supported-format matrix, safe external-open fallback, large-file/malformed-file handling and no macro/script execution.
+- Acceptance: representative fixtures, corrupted/malicious documents, large files and memory pressure on each platform.
+- Status: [ ] OPEN
+
+### TD-020 — RAR creation is not supported
+- Severity: MEDIUM
+- Evidence: `archive_manager_io.dart` explicitly says RAR is read/extract-only; ZIP creation is supported.
+- Required fix: label RAR as list/extract only in all UI/help text; do not promise RAR creation unless a licensed writer is integrated.
+- Acceptance: UI capability tests and ZIP/RAR compatibility/security fixtures.
+- Status: [ ] OPEN
+
+### TD-021 — Archive security and compatibility require adversarial validation
+- Severity: HIGH
+- Evidence: code includes entry/size/total limits and path checks; must prove archive bombs, symlinks, duplicate names, malformed/encrypted archives and disk exhaustion are safely handled.
+- Required fix: harden extraction and conflict resolution; verify partial outputs are deleted on failure.
+- Acceptance: traversal, symlink, archive-bomb, corrupt/password-protected, duplicate-name and low-storage tests.
+- Status: [~] PARTIAL — defenses exist; adversarial proof required
+
+### TD-022 — Arabic OCR is platform-limited and not integrated into scanned-PDF indexing
+- Severity: MEDIUM
+- Evidence: OCR implementation explicitly supports Android/iOS only, image input up to 20 MiB; docs say it is not integrated into document reader/scanned-PDF indexing.
+- Required fix: clear capability labels; add PDF OCR/indexing only if implemented and supported; handle RTL/layout/confidence and large files.
+- Acceptance: Arabic fixtures, mixed Arabic/English, rotated/low-quality scans, PDF pages and offline verification.
+- Status: [ ] OPEN
+
+### TD-023 — Phone migration cannot copy all private app/message data
+- Severity: MEDIUM
+- Evidence: platform contract recognizes OS sandbox restrictions and supported export/root limitations.
+- Required fix: guided category preview and explicit exclusions; never imply private app data or messaging databases are clonable without supported OS export.
+- Acceptance: Android/iOS migration matrix and tests per category.
+- Status: [ ] OPEN
+
+### TD-024 — Trusted auto-accept defaults to true and must be audited
+- Severity: HIGH
+- Evidence: controller initializes `_trustedAutoAccept = true`; full enforcement at every receive/approval entry point has not been proven.
+- Required fix: default to approval-required unless a cryptographically trusted peer is explicitly configured; bind acceptance to verified identity and revocable policy.
+- Acceptance: untrusted peer, spoofed name/IP, expired trust, revoked trust and restart tests.
+- Status: [ ] OPEN
+
+## Platform, release and quality process
+
+### TD-025 — iOS/macOS physical build and native behavior are not validated
+- Severity: HIGH
+- Evidence: current CI run has Android, Windows, Linux and Web jobs; no iOS/macOS build job appears in the run.
+- Required fix: add macOS/iOS CI where feasible and validate real iPhone pairing, Safari bridge, permissions, background behavior and receive/send.
+- Acceptance: signed/unsigned build checks as appropriate and physical iPhone/iPad test report.
+- Status: [ ] OPEN
+
+### TD-026 — Android target API 36 behavior is not device-validated
+- Severity: HIGH
+- Evidence: Gradle targetSdk is 36; CI compile does not prove Android 15/16 runtime permission, foreground-service or storage behavior.
+- Required fix: validate supported Android API levels and OEM background/battery policies.
+- Acceptance: physical-device matrix including Android 14/15/16 where available.
+- Status: [ ] OPEN
+
+### TD-027 — Signing identity continuity is not independently proven
+- Severity: HIGH
+- Evidence: CI runs apksigner verification and prints certificates, but workflow does not compare signer SHA-256 against a pinned expected fingerprint or previous official release.
+- Required fix: pin expected certificate fingerprint in protected configuration; compare every APK; verify key alias/rotation policy and reproducible artifact hashes.
+- Acceptance: CI fails on wrong/debug/unexpected signer; compare APK cert fingerprint with last approved release.
+- Status: [ ] OPEN
+
+### TD-028 — APK artifacts exist, but no public/direct release was published
+- Severity: MEDIUM
+- Evidence: run 52188561115 produced Lite and Ultra APK artifacts; publish job was skipped because run was not a tag release. Artifacts expire on 2027-03-27.
+- Required fix: after owner approval only, provide durable private/direct distribution or an approved GitHub release; verify APK download, checksum and signer. Do not auto-publish.
+- Acceptance: download/install/upgrade test and durable link; no release without explicit approval.
+- Status: [ ] OPEN
+
+### TD-029 — CI workflow maintainability and diagnostics need restoration
+- Severity: MEDIUM
+- Evidence: current workflow runs correctly, but several steps are anonymous and prior descriptive labels/diagnostic steps were lost in the rewrite.
+- Required fix: restore meaningful step names, explicit artifact checksums and diagnostic output while preserving branch/PR triggers and no automatic public release.
+- Acceptance: workflow review and a clean full CI run.
+- Status: [ ] OPEN
+
+### TD-030 — No single enforced quality gate / permanent defect ledger existed
+- Severity: HIGH (process)
+- Evidence: `docs/DEFECT_REGISTER.md` was absent when checked on the working branch.
+- Required fix: maintain this register and `docs/QUALITY_GATE.md` in the branch; every issue gets root cause, files, severity, fix commit, test, CI run and device evidence. Reopened issues retain their original IDs.
+- Acceptance: PR checklist blocks closure without evidence; no duplicate rediscovery and no "complete" claim while critical/high issues remain open.
+- Status: [~] IN PROGRESS — this register is being established
+
+## Previously reported fixes — track them, do not rediscover as new issues
+These are not declared closed until their tests and evidence are attached to the final branch:
+- Duplicate source-path deduplication and same-basename collision handling.
+- Receive final-file commit before durable success receipt; rollback on receipt failure.
+- Per-upload serialized chunk writes and byte accounting.
+- Vault restore path sanitization, truncation checks, collision-safe naming and temp-file commit.
+- Burn-after-view must not trigger on Range/seek; only a successful full-body GET is eligible.
+- Query-token rejection on API routes and one-use browser download tickets.
+- LAN listener binding to selected interface.
+- 20 application-level lane cap and no invented link-speed estimate.
+- ZIP extraction path/size/count defenses.
+
+## Closure record
+No defect is closed in the baseline review. Append evidence here when a defect is genuinely accepted:
+| ID | Fix commit | Regression test(s) | CI run | Device evidence | Closed date |
+|---|---|---|---|---|---|
