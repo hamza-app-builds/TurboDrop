@@ -610,7 +610,9 @@ class AdaptiveChannelBrain {
       // the target and able to run it itself; queues of paused or
       // above-target channels are fully stealable.
       final stranded = c.paused || c.id >= _targetChannels;
-      if (!stranded && c.queue.length < 2) continue;
+      // An active channel can spare even its last queued unit: its current
+      // in-flight unit keeps it busy while the idle channel drains the tail.
+      if (!stranded && (c.queue.length < 2 || c.idle)) continue;
       if (c.queuedBytes > bestQueuedBytes) {
         bestQueuedBytes = c.queuedBytes;
         best = c;
