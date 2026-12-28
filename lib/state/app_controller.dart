@@ -28,6 +28,7 @@ import '../engine/turbo_engine.dart';
 import '../engine/transfer_policy.dart';
 import '../engine/receiver_transfer_policy.dart';
 import '../engine/vault_engine.dart';
+import '../engine/vault_media_isolation.dart';
 import '../engine/vault_lockout_store.dart';
 import '../engine/vault_recovery.dart';
 import '../platform/native_bridge.dart';
@@ -92,9 +93,9 @@ class AppReceiveStorage implements ReceiveStoragePort {
 
   @override
   Future<void> ensureVaultNomedia() async {
-    await _vaultDir.create(recursive: true);
-    final marker = File('${_vaultDir.path}/.nomedia');
-    if (!await marker.exists()) await marker.writeAsBytes(const []);
+    // Fail closed: a blocked .nomedia marker throws here, before any
+    // vault blob is written into a media-scannable folder.
+    await ensureVaultMediaIsolation(_vaultDir);
   }
 
   @override
@@ -1268,6 +1269,13 @@ class AppController extends ChangeNotifier {
       _qosByPeer[peer.id] = measured.toPolicySnapshot(
         peerMaxStreams: peer.maxParallelStreams,
         estimatedMbps: peer.estimatedMbps,
+        // TD-010: only a throughput this device actually measured on
+        // a live transfer; 0 means unmeasured, so pass null. Chunk
+        // retry accounting is not produced by the engine yet, so
+        // retryRatePercent stays null rather than being estimated.
+        measuredThroughputMbps: _currentSpeedMBps > 0
+            ? _currentSpeedMBps * 8
+            : null,
       );
       _safeNotify();
     } catch (_) {

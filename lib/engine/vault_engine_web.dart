@@ -80,7 +80,8 @@ class _WebVaultEngine implements VaultEngineDelegate {
     bool burnAfterView = false,
     bool redactedSensitiveData = false,
   }) async {
-    final id = 'vw_${DateTime.now().millisecondsSinceEpoch}';
+    final id =
+        'vw_${TurboVaultCipher.randomBytes(16).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
     _memStore[id] = await TurboVaultCipher.encryptBytes(
       plainBytes: plainBytes,
       pin: pin,
@@ -126,7 +127,12 @@ class _WebVaultEngine implements VaultEngineDelegate {
     required VaultEntry entry,
     required String pin,
     required String destinationDir,
-  }) async => '$destinationDir/${entry.fileName}';
+  }) async {
+    // The web delegate has no filesystem restore; never fabricate a
+    // path (and never let stored metadata traverse one).
+    if (!VaultEntry.isValidId(entry.id)) return null;
+    return null;
+  }
 
   @override
   Future<void> shredEntry(

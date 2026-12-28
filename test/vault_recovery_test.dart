@@ -302,4 +302,67 @@ void main() {
     );
     expect(await target.readKey(), isNull);
   });
+
+  // TD-006: AEAD tampering and KDF-downgrade attempts must not import.
+  test('tampered ciphertext/MAC and downgraded KDF are rejected', () async {
+    final source = InMemoryVaultMasterKeyStore();
+    await source.writeKey(Uint8List.fromList(List.filled(32, 0x2B)));
+    const passphrase = 'correct horse battery staple';
+    final exported = await VaultRecovery.exportMasterKey(
+      keyStore: source,
+      passphrase: passphrase,
+    );
+    final target = InMemoryVaultMasterKeyStore();
+
+    String mutated(void Function(Map<String, dynamic>) change) {
+      final decoded = jsonDecode(utf8.decode(base64Decode(exported)))
+          as Map<String, dynamic>;
+      change(decoded);
+      return base64Encode(utf8.encode(jsonEncode(decoded)));
+    }
+
+    String flipFirstByte(String encoded) {
+      final bytes = base64Decode(encoded);
+      bytes[0] ^= 0x01;
+      return base64Encode(bytes);
+    }
+
+    for (final bad in [
+      mutated((j) => j['cipherText'] = flipFirstByte(j['cipherText'] as String)),
+      mutated((j) => j['mac'] = flipFirstByte(j['mac'] as String)),
+      mutated((j) => j['salt'] = flipFirstByte(j['salt'] as String)),
+      mutated((j) => j['iterations'] = 1000),
+      mutated((j) => j['v'] = 2),
+      mutated((j) => j['kdf'] = 'none'),
+    ]) {
+      await expectLater(
+        VaultRecovery.importMasterKey(
+          keyStore: target,
+          exported: bad,
+          passphrase: passphrase,
+        ),
+        throwsFormatException,
+      );
+      expect(await target.readKey(), isNull);
+    }
+
+    // The untouched export still imports after the rejected attempts,
+    // and a re-export from the restored store round-trips the same key.
+    await VaultRecovery.importMasterKey(
+      keyStore: target,
+      exported: exported,
+      passphrase: passphrase,
+    );
+    final reExported = await VaultRecovery.exportMasterKey(
+      keyStore: target,
+      passphrase: passphrase,
+    );
+    final third = InMemoryVaultMasterKeyStore();
+    await VaultRecovery.importMasterKey(
+      keyStore: third,
+      exported: reExported,
+      passphrase: passphrase,
+    );
+    expect(await third.readKey(), Uint8List.fromList(List.filled(32, 0x2B)));
+  });
 }

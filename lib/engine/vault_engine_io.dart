@@ -9,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'vault_engine.dart';
 import 'vault_engine_stub.dart';
+import 'vault_media_isolation.dart';
 
 VaultEngineDelegate createVaultEngineDelegate({VaultMasterKeyStore? keyStore}) =>
     _IoVaultEngine(keyStore: keyStore);
@@ -107,11 +108,10 @@ class _IoVaultEngine implements VaultEngineDelegate {
       _vaultMasterKey = Uint8List.fromList(storedMasterKey);
     }
 
-    // Guarantee `.nomedia` exists so Android MediaStore NEVER indexes Vault files!
-    final noMedia = File('${dir.path}${Platform.pathSeparator}.nomedia');
-    if (!await noMedia.exists()) {
-      await noMedia.writeAsString('');
-    }
+    // Guarantee `.nomedia` in the vault root and every subdirectory so
+    // Android MediaStore NEVER indexes Vault files. Fails closed when a
+    // marker path is blocked, instead of unlocking into a scannable tree.
+    await ensureVaultMediaIsolation(dir);
 
     // Remove any legacy unencrypted plaintext index if present.
     final legacyPlainIndex = File(
@@ -151,8 +151,12 @@ class _IoVaultEngine implements VaultEngineDelegate {
     '${_rootDir!.path}${Platform.pathSeparator}${decoyMode ? "vault_decoy_index.tdv2" : "vault_main_index.tdv2"}',
   );
 
-  File _entryFile(String id) =>
-      File('${_rootDir!.path}${Platform.pathSeparator}$id.tdv');
+  File _entryFile(String id) {
+    if (!VaultEntry.isValidId(id)) {
+      throw ArgumentError.value(id, 'id', 'Invalid vault entry id');
+    }
+    return File('${_rootDir!.path}${Platform.pathSeparator}$id.tdv');
+  }
 
   @override
   Future<bool> hasPersistedPinConfig() async {
@@ -263,7 +267,12 @@ class _IoVaultEngine implements VaultEngineDelegate {
 
     for (final item in rawEntries) {
       if (item is Map<String, dynamic>) {
-        _entries.add(VaultEntry.fromJson(item));
+        final entry = VaultEntry.fromJson(item);
+        // TD-015: never let stored metadata address files outside the
+        // vault root through a crafted entry ID.
+        if (VaultEntry.isValidId(entry.id)) {
+          _entries.add(entry);
+        }
       }
     }
 
@@ -288,7 +297,10 @@ class _IoVaultEngine implements VaultEngineDelegate {
   }
 
   Future<void> _recoverVaultMigrationArtifacts(Directory dir) async {
-    await for (final entity in dir.list(followLinks: false)) {
+    // Snapshot first: recovery renames/deletes entries, and mutating a
+    // directory while streaming its listing can skip or repeat files.
+    final entities = await dir.list(followLinks: false).toList();
+    for (final entity in entities) {
       if (entity is! File) continue;
       final name = entity.uri.pathSegments.isEmpty
           ? entity.path
@@ -309,6 +321,12 @@ class _IoVaultEngine implements VaultEngineDelegate {
           targetVersion = TurboVaultCipher.parseHeader(
             await targetRaf.read(TurboVaultCipher.headerLength),
           ).formatVersion;
+        } on FormatException {
+          // Unknown/truncated target: fail closed and keep the backup
+          // untouched for manual recovery; never guess which copy wins.
+          throw StateError(
+            'Vault migration recovery found an unknown target format.',
+          );
         } finally {
           await targetRaf.close();
         }
@@ -522,6 +540,16 @@ class _IoVaultEngine implements VaultEngineDelegate {
     (_) => _rng.nextInt(256).toRadixString(16).padLeft(2, '0'),
   ).join();
 
+  /// Collision-proof entry ID: 128 random bits, verified unused on disk
+  /// and in the loaded index before any blob is written.
+  Future<String> _newEntryId() async {
+    while (true) {
+      final id = 'v_${_randomHex(16)}';
+      if (_entries.any((entry) => entry.id == id)) continue;
+      if (!await _entryFile(id).exists()) return id;
+    }
+  }
+
   Future<void> _ensureStreamServer() async {
     if (_streamServer != null) return;
     _sessionToken = _randomHex(24);
@@ -536,13 +564,20 @@ class _IoVaultEngine implements VaultEngineDelegate {
     // Expected: /vault-stream/<token>/<entryId> (loopback 127.0.0.1 only!)
     if (segs.length != 3 ||
         segs[0] != 'vault-stream' ||
-        segs[1] != _sessionToken) {
+        _sessionToken.isEmpty ||
+        !TurboVaultCipher.constantTimeEquals(segs[1], _sessionToken) ||
+        (req.method != 'GET' && req.method != 'HEAD')) {
       req.response.statusCode = HttpStatus.forbidden;
       await req.response.close();
       return;
     }
 
     final entryId = segs[2];
+    if (!VaultEntry.isValidId(entryId)) {
+      req.response.statusCode = HttpStatus.forbidden;
+      await req.response.close();
+      return;
+    }
     final entry = _entries.where((e) => e.id == entryId).firstOrNull;
     if (entry == null) {
       req.response.statusCode = HttpStatus.notFound;
@@ -565,6 +600,18 @@ class _IoVaultEngine implements VaultEngineDelegate {
       final headerBytes = await raf.read(TurboVaultCipher.headerLength);
       final meta = TurboVaultCipher.parseHeader(headerBytes);
       final totalLen = meta.plainLength;
+      final chunkCount = totalLen == 0
+          ? 1
+          : (totalLen + TurboVaultCipher.plainChunkSize - 1) ~/
+              TurboVaultCipher.plainChunkSize;
+      final expectedFileLength = TurboVaultCipher.headerLength +
+          totalLen +
+          chunkCount * TurboVaultCipher.macLength;
+      if (await raf.length() != expectedFileLength) {
+        throw const FormatException(
+          'Vault entry is truncated or has trailing bytes.',
+        );
+      }
       final fileSecret = TurboVaultCipher.vaultSecret(
         pin: _activePin,
         formatVersion: meta.formatVersion,
@@ -585,13 +632,23 @@ class _IoVaultEngine implements VaultEngineDelegate {
       var end = max(0, totalLen - 1);
       final range = req.headers.value(HttpHeaders.rangeHeader);
       var isPartial = false;
-      if (range != null && range.startsWith('bytes=')) {
-        final parts = range.substring(6).split('-');
-        start = int.tryParse(parts[0]) ?? 0;
-        if (parts.length > 1 && parts[1].isNotEmpty) {
-          end = min(int.tryParse(parts[1]) ?? (totalLen - 1), totalLen - 1);
+      if (range != null) {
+        final parts = range.startsWith('bytes=')
+            ? range.substring(6).split('-')
+            : const <String>[];
+        final parsedStart = parts.length == 2 ? int.tryParse(parts[0]) : null;
+        final parsedEnd = parts.length == 2 && parts[1].isNotEmpty
+            ? int.tryParse(parts[1])
+            : null;
+        start = parsedStart ?? -1;
+        if (parsedEnd != null) {
+          end = min(parsedEnd, totalLen - 1);
         }
-        if (start >= 0 && start < totalLen && end >= start) {
+        if (parsedStart != null &&
+            (parts[1].isEmpty || parsedEnd != null) &&
+            start >= 0 &&
+            start < totalLen &&
+            end >= start) {
           isPartial = true;
         } else {
           req.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
@@ -611,7 +668,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
 
       // O(1) seekable AES-256-GCM chunk decryption directly in RAM!
       var cursor = start;
-      var remaining = length;
+      var remaining = req.method == 'HEAD' ? 0 : length;
       while (remaining > 0) {
         final chunkIdx = cursor ~/ TurboVaultCipher.plainChunkSize;
         final offsetInChunk = cursor % TurboVaultCipher.plainChunkSize;
@@ -708,7 +765,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
 
     await _loadEncryptedIndex(pin: pin, decoyMode: decoyMode);
 
-    final id = 'v_${DateTime.now().millisecondsSinceEpoch}_${_rng.nextInt(9999)}';
+    final id = await _newEntryId();
     final salt = TurboVaultCipher.randomBytes(TurboVaultCipher.saltLength);
     final baseNonce8 = TurboVaultCipher.randomBytes(
       TurboVaultCipher.baseNonceLength,
@@ -728,6 +785,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
     // Stream-encrypt file in authenticated 256KB AES-256-GCM chunks (supports multi-GB 4K videos!)
     final raf = await src.open();
     final sink = dst.openWrite(mode: FileMode.write);
+    var plainWritten = 0;
     try {
       sink.add(
         TurboVaultCipher.buildHeader(
@@ -747,10 +805,12 @@ class _IoVaultEngine implements VaultEngineDelegate {
           ),
         );
       } else {
-        var offset = 0;
         var chunkIdx = 0;
-        while (offset < totalSize) {
-          final chunk = await raf.read(TurboVaultCipher.plainChunkSize);
+        while (plainWritten < totalSize) {
+          final remaining = totalSize - plainWritten;
+          final chunk = await raf.read(
+            min(TurboVaultCipher.plainChunkSize, remaining),
+          );
           if (chunk.isEmpty) break;
           final enc = await TurboVaultCipher.encryptChunk(
             plainChunk: chunk,
@@ -759,14 +819,28 @@ class _IoVaultEngine implements VaultEngineDelegate {
             chunkIndex: chunkIdx,
           );
           sink.add(enc);
-          offset += chunk.length;
+          plainWritten += chunk.length;
           chunkIdx++;
         }
       }
       await sink.flush();
+    } catch (_) {
+      try {
+        await sink.close();
+        if (await dst.exists()) await dst.delete();
+      } catch (_) {}
+      rethrow;
     } finally {
       await raf.close();
       await sink.close();
+    }
+    if (plainWritten != totalSize) {
+      // Source shrank mid-import: never index a truncated blob whose
+      // header promises bytes that were never encrypted.
+      try {
+        if (await dst.exists()) await dst.delete();
+      } catch (_) {}
+      return null;
     }
 
     final entry = VaultEntry(
@@ -782,7 +856,16 @@ class _IoVaultEngine implements VaultEngineDelegate {
       burnAfterView: burnAfterView,
     );
     _entries.insert(0, entry);
-    await _saveEncryptedIndex(pin: pin, decoyMode: decoyMode);
+    try {
+      await _saveEncryptedIndex(pin: pin, decoyMode: decoyMode);
+    } catch (_) {
+      _entries.removeWhere((candidate) => candidate.id == entry.id);
+      try {
+        final blob = _entryFile(entry.id);
+        if (await blob.exists()) await blob.delete();
+      } catch (_) {}
+      rethrow;
+    }
     return entry;
   }
 
@@ -797,7 +880,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
   }) async {
     await _loadEncryptedIndex(pin: pin, decoyMode: decoyMode);
 
-    final id = 'v_${DateTime.now().millisecondsSinceEpoch}_${_rng.nextInt(9999)}';
+    final id = await _newEntryId();
     final enc = await TurboVaultCipher.encryptBytes(
       plainBytes: plainBytes,
       pin: pin,
@@ -818,7 +901,16 @@ class _IoVaultEngine implements VaultEngineDelegate {
       burnAfterView: burnAfterView,
     );
     _entries.insert(0, entry);
-    await _saveEncryptedIndex(pin: pin, decoyMode: decoyMode);
+    try {
+      await _saveEncryptedIndex(pin: pin, decoyMode: decoyMode);
+    } catch (_) {
+      _entries.removeWhere((candidate) => candidate.id == entry.id);
+      try {
+        final blob = _entryFile(entry.id);
+        if (await blob.exists()) await blob.delete();
+      } catch (_) {}
+      rethrow;
+    }
     return entry;
   }
 
@@ -827,6 +919,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
     required VaultEntry entry,
     required String pin,
   }) async {
+    if (!VaultEntry.isValidId(entry.id)) return null;
     final f = _entryFile(entry.id);
     if (!await f.exists()) return null;
     try {
@@ -846,6 +939,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
     required VaultEntry entry,
     required String pin,
   }) async {
+    if (!VaultEntry.isValidId(entry.id)) return null;
     _activePin = pin;
     await _ensureStreamServer();
     if (_streamServer == null) return null;
@@ -858,6 +952,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
     required String pin,
     required String destinationDir,
   }) async {
+    if (!VaultEntry.isValidId(entry.id)) return null;
     final encFile = _entryFile(entry.id);
     if (!await encFile.exists()) return null;
 
@@ -866,29 +961,95 @@ class _IoVaultEngine implements VaultEngineDelegate {
 
     // Treat vault metadata as untrusted when choosing a filesystem path.
     final requestedName = entry.fileName.replaceAll(String.fromCharCode(92), '/').split('/').last.trim();
-    final safeName = requestedName
+    var safeName = requestedName
         .replaceAll(RegExp(r'[\x00-\x1F<>:"/\\|?*]'), '_')
         .replaceAll(RegExp(r'^\.+'), '')
+        .replaceAll(RegExp(r'[. ]+$'), '')
         .trim();
     if (safeName.isEmpty) return null;
-    final dot = safeName.lastIndexOf('.');
-    final stem = dot > 0 ? safeName.substring(0, dot) : safeName;
-    final extension = dot > 0 ? safeName.substring(dot) : '';
-    var outputName = safeName;
-    var suffix = 2;
-    var outFile = File('${dir.path}${Platform.pathSeparator}$outputName');
-    while (await outFile.exists() || await Directory(outFile.path).exists()) {
-      outputName = '$stem ($suffix)$extension';
-      suffix++;
-      outFile = File('${dir.path}${Platform.pathSeparator}$outputName');
+    var dot = safeName.lastIndexOf('.');
+    var stem = dot > 0 ? safeName.substring(0, dot) : safeName;
+    var extension = dot > 0 ? safeName.substring(dot) : '';
+    if (extension.length > 32) {
+      stem = safeName;
+      extension = '';
+    }
+    stem = stem.replaceAll(RegExp(r'[. ]+$'), '');
+    if (stem.isEmpty) return null;
+    // Windows device names must never be restored as plain files.
+    if (RegExp(r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])$', caseSensitive: false)
+        .hasMatch(stem)) {
+      stem = '${stem}_';
+    }
+    // Truncate overlong metadata names while preserving the extension
+    // and leaving room for a collision suffix.
+    const maxNameLength = 180;
+    if (stem.length + extension.length > maxNameLength) {
+      stem = stem.substring(0, maxNameLength - extension.length);
+    }
+    safeName = '$stem$extension';
+    dot = safeName.lastIndexOf('.');
+    stem = dot > 0 ? safeName.substring(0, dot) : safeName;
+    extension = dot > 0 ? safeName.substring(dot) : '';
+
+    // Reserve the destination name with an exclusive placeholder so
+    // concurrent restores (or a file appearing mid-restore) can never be
+    // overwritten by the final rename.
+    late final File outFile;
+    var reserved = false;
+    var suffix = 1;
+    while (!reserved) {
+      final outputName = suffix == 1
+          ? safeName
+          : '$stem ($suffix)$extension';
+      final candidate = File(
+        '${dir.path}${Platform.pathSeparator}$outputName',
+      );
+      try {
+        await candidate.create(exclusive: true);
+        outFile = candidate;
+        reserved = true;
+      } on FileSystemException {
+        if (await FileSystemEntity.type(candidate.path, followLinks: false) ==
+            FileSystemEntityType.notFound) {
+          return null;
+        }
+        suffix++;
+        if (suffix > 10000) return null;
+      }
     }
 
-    final tempFile = File('${outFile.path}.tdrestore-${_rng.nextInt(1 << 32)}.tmp');
-    final raf = await encFile.open();
+    final tempFile = File('${outFile.path}.tdrestore-${_randomHex(8)}.tmp');
+    final RandomAccessFile raf;
+    try {
+      raf = await encFile.open();
+    } catch (_) {
+      try {
+        if (await outFile.exists() && await outFile.length() == 0) {
+          await outFile.delete();
+        }
+      } catch (_) {}
+      return null;
+    }
     final sink = tempFile.openWrite(mode: FileMode.write);
     try {
       final headerBytes = await raf.read(TurboVaultCipher.headerLength);
       final meta = TurboVaultCipher.parseHeader(headerBytes);
+      if (meta.plainLength != entry.sizeBytes) {
+        throw const FormatException('Vault entry size metadata mismatch.');
+      }
+      final chunkCount = meta.plainLength == 0
+          ? 1
+          : (meta.plainLength + TurboVaultCipher.plainChunkSize - 1) ~/
+              TurboVaultCipher.plainChunkSize;
+      final expectedFileLength = TurboVaultCipher.headerLength +
+          meta.plainLength +
+          chunkCount * TurboVaultCipher.macLength;
+      if (await raf.length() != expectedFileLength) {
+        throw const FormatException(
+          'Vault entry is truncated or has trailing bytes.',
+        );
+      }
       final fileSecret = TurboVaultCipher.vaultSecret(
         pin: pin,
         formatVersion: meta.formatVersion,
@@ -901,11 +1062,15 @@ class _IoVaultEngine implements VaultEngineDelegate {
 
       var plainWritten = 0;
       var chunkIdx = 0;
-      while (plainWritten < meta.plainLength) {
-        final expectedPlain = min(
-          TurboVaultCipher.plainChunkSize,
-          meta.plainLength - plainWritten,
-        );
+      // do-while: a zero-length entry still has one authenticated chunk
+      // whose MAC must verify before an empty file is restored.
+      do {
+        final expectedPlain = meta.plainLength == 0
+            ? 0
+            : min(
+                TurboVaultCipher.plainChunkSize,
+                meta.plainLength - plainWritten,
+              );
         final encChunk = await raf.read(
           expectedPlain + TurboVaultCipher.macLength,
         );
@@ -918,21 +1083,35 @@ class _IoVaultEngine implements VaultEngineDelegate {
           baseNonce8: meta.baseNonce8,
           chunkIndex: chunkIdx,
         );
+        if (plain.length != expectedPlain) {
+          throw const FormatException('Vault entry chunk length mismatch.');
+        }
         sink.add(plain);
         plainWritten += plain.length;
         chunkIdx++;
-      }
+      } while (plainWritten < meta.plainLength);
       await sink.flush();
       await sink.close();
-      if (await outFile.exists()) {
-        throw const FileSystemException('Restore destination already exists.');
+      try {
+        // Replaces only our own exclusive placeholder on POSIX.
+        await tempFile.rename(outFile.path);
+      } on FileSystemException {
+        // Windows refuses rename-over-existing: drop the placeholder we
+        // reserved, then rename into the still-reserved name.
+        if (await outFile.exists() && await outFile.length() == 0) {
+          await outFile.delete();
+        }
+        await tempFile.rename(outFile.path);
       }
-      await tempFile.rename(outFile.path);
       return outFile.path;
     } catch (_) {
       try {
         await sink.close();
         if (await tempFile.exists()) await tempFile.delete();
+        // Remove only the empty placeholder we reserved.
+        if (await outFile.exists() && await outFile.length() == 0) {
+          await outFile.delete();
+        }
       } catch (_) {}
       return null;
     } finally {
@@ -960,6 +1139,11 @@ class _IoVaultEngine implements VaultEngineDelegate {
     required String pin,
     required bool decoyMode,
   }) async {
+    if (!VaultEntry.isValidId(entryId)) {
+      _entries.removeWhere((e) => e.id == entryId);
+      await _saveEncryptedIndex(pin: pin, decoyMode: decoyMode);
+      return;
+    }
     final f = _entryFile(entryId);
     if (await f.exists()) {
       try {

@@ -24,6 +24,18 @@ class LocalMediaSearchIndex {
     _corrections[normalized] = documentId;
   }
 
+  int get correctionCount => _corrections.length;
+
+  /// Undoes one learned correction; false when none existed.
+  bool forgetCorrection(String query) =>
+      _corrections.remove(normalize(query)) != null;
+
+  int clearCorrections() {
+    final removed = _corrections.length;
+    _corrections.clear();
+    return removed;
+  }
+
   List<LocalMediaSearchResult> search(
     String query, {
     LocalMediaSort sort = LocalMediaSort.relevance,

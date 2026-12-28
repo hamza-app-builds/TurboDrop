@@ -22,7 +22,7 @@ Baseline: `be203855c3125bd777d4b00a573bdeeca686459a`
 - [ ] No public release, merge, or publishing step occurs without owner approval.
 
 ## Android permission audit note (2026-12-28)
-The TD-005 audit found active native call paths for the remaining high-impact manifest permissions: read-only contact export (`READ_CONTACTS`), full-device file browsing (`MANAGE_EXTERNAL_STORAGE`), installed-app enumeration for migration (`QUERY_ALL_PACKAGES`), and explicit APK installation (`REQUEST_INSTALL_PACKAGES`). Do not remove these declarations without replacing the corresponding user-facing feature with a scoped platform API. This audit is not proof of least privilege or store-policy compliance; just-in-time consent, denial/revocation behavior, merged-manifest inspection, and Android device/API-level tests are still required.
+The TD-005 audit found active native call paths for the remaining high-impact manifest permissions: read-only contact export (`READ_CONTACTS`), full-device file browsing (`MANAGE_EXTERNAL_STORAGE`), and explicit APK installation (`REQUEST_INSTALL_PACKAGES`). Installed-app enumeration no longer declares `QUERY_ALL_PACKAGES`; it uses launcher-visibility `<queries>` instead. Every declared permission is bound to a named feature in `test/android_manifest_permission_test.dart`, and adding/removing one without updating that audit map fails CI. Do not remove these declarations without replacing the corresponding user-facing feature with a scoped platform API. This audit is not proof of least privilege or store-policy compliance; just-in-time consent, denial/revocation behavior, merged-manifest inspection, and Android device/API-level tests are still required.
 
 ## Latest transport and QR security audit (2026-12-28)
 - TD-002: cleartext HTTP is used throughout the LAN transfer API and Safari bridge, not just on the QR landing page. Removing `usesCleartextTraffic` before replacing those flows would break connectivity; retaining the global flag leaves a broad cleartext allowance. A scoped exception has not been proven because the listener can fall back to `anyIPv4`.
@@ -38,6 +38,14 @@ Android CI now derives the expected SHA-256 certificate fingerprint from the dec
 
 ## Archive extraction adversarial test expansion (2026-12-28)
 The archive test suite now includes absolute POSIX, drive-qualified Windows, and backslash parent-traversal paths in addition to existing parent traversal and symlink-directory cases. These tests must pass in CI. They do not replace zip-bomb, malformed/encrypted archive, duplicate entry, or low-storage failure testing; TD-021 remains partial.
+
+## Machine-checkable gate (TD-030, 2026-12-29, pending CI)
+The gate is machine-checkable in CI, not prose only:
+- `test/quality_gate_contract_test.dart` (run by the workflow `verify` job) parses `docs/DEFECT_REGISTER.md` and fails if a TD ID is dropped/duplicated/invented, a defect lacks a parseable status, or an item is marked CLOSED without a closure-record row; it also fails if this document loses a non-negotiable condition, a workflow step loses its descriptive name, a platform SHA-256 checksum step disappears, publishing stops being manual-approval-only, or the PR template loses its evidence checklist.
+- `test/android_manifest_permission_test.dart` binds every Android permission to a justified feature (TD-005).
+- `tool/ci/verify_apk_signer.py`, covered by `test/apk_signer_verifier_test.dart`, fails the Android job on a wrong/missing/multiple APK signer and on a mismatch with the optional pinned approved fingerprint variable `TURBODROP_EXPECTED_SIGNER_SHA256` (TD-027). The pin is not set yet; setting it to the approved release fingerprint is an owner/repository-configuration action.
+- Every workflow step is named and every platform artifact (Android, Windows, Linux, Web) emits SHA-256 checksums; the publish job re-verifies all seven checksummed files and uploads the checksum/signer records with the release (TD-029).
+- This does not replace repository branch protection/required checks, which remain disabled and require repository administration; TD-030 therefore stays PARTIAL. A passing contract test is process evidence, not device acceptance for any defect.
 
 ## Evidence rules
 1. A green CI badge proves only the jobs that actually ran.

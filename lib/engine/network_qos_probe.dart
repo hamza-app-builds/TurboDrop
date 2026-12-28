@@ -137,6 +137,8 @@ class TransferQosSnapshot {
     required int peerMaxStreams,
     required int estimatedMbps,
     bool internetBusy = false,
+    double? retryRatePercent,
+    double? measuredThroughputMbps,
   }) =>
       TransferNetworkSnapshot(
         peerMaxStreams: peerMaxStreams,
@@ -146,6 +148,11 @@ class TransferQosSnapshot {
         thermalPressure: device?.thermalPressure ?? 0,
         batteryPercent: device?.batteryPercent,
         internetBusy: internetBusy,
+        // TD-010: forwarded only when the caller actually measured
+        // them; the UDP probe itself measures neither retries nor
+        // throughput and must not invent either.
+        retryRatePercent: retryRatePercent,
+        measuredThroughputMbps: measuredThroughputMbps,
       );
 }
 

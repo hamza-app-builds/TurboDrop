@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:turbodrop/engine/multi_recipient_scheduler.dart';
 
@@ -206,5 +208,199 @@ void main() {
     }
     expect(scheduler.takeBatch(), hasLength(2));
     expect(scheduler.pendingCount, 2);
+  });
+
+  test('cancelling one recipient mid-flight isolates the other two',
+      () async {
+    final coordinator = MultiRecipientChunkCoordinator(
+      expectedPeerIds: {'peer-A', 'peer-B', 'peer-C'},
+      maxConcurrentChunks: 2,
+    );
+    final gate = Completer<void>();
+    final started = <String>[];
+    final delivered = <String, List<int>>{
+      'peer-A': [],
+      'peer-B': [],
+      'peer-C': [],
+    };
+    final errors = <String, Object>{};
+
+    Future<void> enqueue(String peer, int index) async {
+      try {
+        await coordinator.schedule(
+          RecipientChunkTask(
+            peerId: peer,
+            sessionId: 'session-$peer',
+            payloadId: 'payload-$peer',
+            chunkIndex: index,
+          ),
+          () async {
+            started.add('$peer:$index');
+            await gate.future;
+            // Each recipient's payload bytes are distinct; delivery is
+            // recorded per peer so cross-recipient leakage would show.
+            delivered[peer]!.add(peer.codeUnitAt(peer.length - 1) + index);
+          },
+        );
+      } catch (error) {
+        errors['$peer:$index'] = error;
+      }
+    }
+
+    final futures = <Future<void>>[
+      for (final peer in ['peer-A', 'peer-B', 'peer-C'])
+        for (var i = 0; i < 3; i++) enqueue(peer, i),
+    ];
+    // Wait until the first bounded batch is actually executing.
+    for (var i = 0; i < 200 && started.length < 2; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(started, hasLength(2));
+    final startedBeforeCancel = List<String>.from(started);
+
+    coordinator.cancelPeer('peer-B');
+    gate.complete();
+    await Future.wait(futures);
+
+    // A and C received every chunk, byte-exact and only their own.
+    expect(delivered['peer-A'], [65, 66, 67]);
+    expect(delivered['peer-C'], [67, 68, 69]);
+    // B's in-flight chunk settled; its queued chunks errored and no new
+    // B chunk started after cancellation.
+    expect(errors.keys.where((k) => k.startsWith('peer-B')), hasLength(2));
+    expect(
+      started.where((k) => k.startsWith('peer-B')),
+      startedBeforeCancel.where((k) => k.startsWith('peer-B')),
+    );
+    expect(coordinator.pendingCount, 0);
+    expect(coordinator.outstandingCount, 0);
+  });
+
+  test('session of a cancelled recipient can never be reused by another',
+      () async {
+    final coordinator = MultiRecipientChunkCoordinator(
+      expectedPeerIds: {'peer-A', 'peer-B'},
+      maxConcurrentChunks: 2,
+    );
+    coordinator.markPeerComplete('peer-A');
+    await coordinator.schedule(
+      const RecipientChunkTask(
+        peerId: 'peer-B',
+        sessionId: 'session-B',
+        payloadId: 'payload-B',
+        chunkIndex: 0,
+      ),
+      () async {},
+    );
+    coordinator.cancelPeer('peer-B');
+
+    // Another recipient adopting the dead session is substitution.
+    await expectLater(
+      coordinator.schedule(
+        const RecipientChunkTask(
+          peerId: 'peer-A',
+          sessionId: 'session-B',
+          payloadId: 'payload-A',
+          chunkIndex: 0,
+        ),
+        () async {},
+      ),
+      throwsStateError,
+    );
+    // The same recipient swapping sessions mid-transfer is also refused.
+    final fresh = MultiRecipientChunkCoordinator(
+      expectedPeerIds: {'peer-A'},
+      maxConcurrentChunks: 1,
+    );
+    await fresh.schedule(
+      const RecipientChunkTask(
+        peerId: 'peer-A',
+        sessionId: 'session-1',
+        payloadId: 'p',
+        chunkIndex: 0,
+      ),
+      () async {},
+    );
+    await expectLater(
+      fresh.schedule(
+        const RecipientChunkTask(
+          peerId: 'peer-A',
+          sessionId: 'session-2',
+          payloadId: 'p',
+          chunkIndex: 1,
+        ),
+        () async {},
+      ),
+      throwsStateError,
+    );
+  });
+
+  test('cancelling releases capacity waiters of that peer only', () async {
+    final coordinator = MultiRecipientChunkCoordinator(
+      expectedPeerIds: {'peer-A', 'peer-B'},
+      maxConcurrentChunks: 1,
+      maxOutstandingChunks: 2,
+    );
+    final gate = Completer<void>();
+    var aCompleted = 0;
+    Future<void> enqueueA(int index) => coordinator.schedule(
+          RecipientChunkTask(
+            peerId: 'peer-A',
+            sessionId: 'session-A',
+            payloadId: 'payload-A',
+            chunkIndex: index,
+          ),
+          () async {
+            await gate.future;
+            aCompleted++;
+          },
+        );
+    final aFutures = [enqueueA(0), enqueueA(1)];
+    // Outstanding is now at the bound; B's schedule waits for capacity.
+    final bFuture = coordinator.schedule(
+      const RecipientChunkTask(
+        peerId: 'peer-B',
+        sessionId: 'session-B',
+        payloadId: 'payload-B',
+        chunkIndex: 0,
+      ),
+      () async {},
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    coordinator.cancelPeer('peer-B');
+    await expectLater(bFuture, throwsStateError);
+
+    gate.complete();
+    await Future.wait(aFutures);
+    expect(aCompleted, 2);
+    expect(coordinator.outstandingCount, 0);
+  });
+
+  test('one large recipient cannot starve a small one', () async {
+    final coordinator = MultiRecipientChunkCoordinator(
+      expectedPeerIds: {'big', 'small'},
+      maxConcurrentChunks: 2,
+    );
+    final completionOrder = <String>[];
+    Future<void> enqueue(String peer, int index) => coordinator.schedule(
+          RecipientChunkTask(
+            peerId: peer,
+            sessionId: 'session-$peer',
+            payloadId: 'payload-$peer',
+            chunkIndex: index,
+          ),
+          () async {
+            await Future<void>.delayed(const Duration(milliseconds: 2));
+            completionOrder.add('$peer:$index');
+          },
+        );
+    await Future.wait([
+      for (var i = 0; i < 40; i++) enqueue('big', i),
+      enqueue('small', 0),
+    ]);
+    expect(completionOrder, hasLength(41));
+    // Round-robin fairness: the small recipient finishes in the first
+    // few completions, not after all 40 of the large recipient's chunks.
+    expect(completionOrder.indexOf('small:0'), lessThan(4));
   });
 }

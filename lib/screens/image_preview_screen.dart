@@ -119,7 +119,7 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
               (defaultTargetPlatform == TargetPlatform.android ||
                   defaultTargetPlatform == TargetPlatform.iOS))
             IconButton(
-              tooltip: 'استخراج النص العربي',
+              tooltip: ArabicOcrCapability.labelAr,
               onPressed: _recognizing ? null : _extractArabicText,
               icon: _recognizing
                   ? const SizedBox(
