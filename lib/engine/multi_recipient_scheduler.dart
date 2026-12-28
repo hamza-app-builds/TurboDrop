@@ -122,6 +122,7 @@ class MultiRecipientChunkCoordinator {
   final MultiRecipientFairScheduler scheduler;
   final Set<String> _expectedPeerIds;
   final Set<String> _failedPeers = <String>{};
+  final Set<String> _completedPeers = <String>{};
   final Map<String, Future<void> Function()> _actions = {};
   final Map<String, Completer<void>> _completions = {};
   bool _started = false;
@@ -156,6 +157,14 @@ class MultiRecipientChunkCoordinator {
     _schedulePump();
   }
 
+  /// A recipient may already own every chunk (resume) and enqueue no work.
+  /// Marking it complete releases the initial admission barrier for other peers.
+  void markPeerComplete(String peerId) {
+    if (!_expectedPeerIds.contains(peerId)) return;
+    _completedPeers.add(peerId);
+    _schedulePump();
+  }
+
   void cancelPeer(String peerId) {
     scheduler.cancelPeer(peerId);
     _failedPeers.add(peerId);
@@ -178,7 +187,8 @@ class MultiRecipientChunkCoordinator {
     Future<void>.delayed(const Duration(milliseconds: 25), () {
       _pumpScheduled = false;
       final admitted = _expectedPeerIds.every(
-        (id) => scheduler.activePeers.contains(id) || _failedPeers.contains(id),
+        (id) => scheduler.activePeers.contains(id) ||
+            _failedPeers.contains(id) || _completedPeers.contains(id),
       );
       if (!_started && !admitted) return;
       _started = true;
