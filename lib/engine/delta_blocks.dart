@@ -182,8 +182,13 @@ class DeltaBlocks {
     try {
       for (var index = 0; index < archive.blockCount; index++) {
         final block = await handle.read(archive.blockLength(index));
-        if (block.length != archive.blockLength(index)) {
-          throw FileSystemException('source file changed while hashing', file.path);
+        if (block.length != archive.blockLength(index) ||
+            await integrity.leafHashHex(index, block) !=
+                archive.blockHashesHex[index]) {
+          throw FileSystemException(
+            'source file changed between manifest passes',
+            file.path,
+          );
         }
         hashes.add(await contentHashHex(block));
       }

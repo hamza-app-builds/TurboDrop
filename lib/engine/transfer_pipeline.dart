@@ -22,7 +22,7 @@ import 'zero_data_guard.dart';
 /// (the current engine interface carries each sealed block, see
 /// [TurboEngineChunkSender]).
 ///
-/// Enforced order in [TransferPipeline.sendBytes]:
+/// Enforced order in [TransferPipeline.sendFile] and [sendBytes]:
 ///   1. The session object can only exist after both pairing signatures
 ///      verified (MutualPairingSession has no public constructor), the
 ///      journal must be bound to this peer's identity fingerprint, and
