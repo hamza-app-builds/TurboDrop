@@ -19,6 +19,22 @@ class TurboDropPairingCrypto {
   static final AesGcm _aead = AesGcm.with256bits();
   static final Random _secureRandom = Random.secure();
 
+  /// HMAC-SHA256 proof for a pairing or key-exchange transcript.
+  /// The shared secret is never sent over the transport.
+  static Future<String> createTranscriptProof({
+    required SecretKey secretKey,
+    required String transcript,
+  }) async {
+    if (transcript.isEmpty || transcript.length > 4096) {
+      throw ArgumentError('Invalid authenticated transcript.');
+    }
+    final mac = await Hmac.sha256().calculateMac(
+      utf8.encode(transcript),
+      secretKey: secretKey,
+    );
+    return base64Url.encode(mac.bytes);
+  }
+
   static Future<TurboDropEphemeralKey> createEphemeralKey() async {
     final pair = await _x25519.newKeyPair();
     final publicKey = await pair.extractPublicKey();

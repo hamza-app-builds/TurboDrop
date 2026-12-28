@@ -3,6 +3,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:turbodrop/engine/pairing_crypto.dart';
 
 void main() {
+  test('PSK transcript proofs bind both peers to the same handshake', () async {
+    final secret = SecretKey(List<int>.generate(32, (i) => i + 11));
+    final transcript = 'TurboDrop/v1/handshake/client/upload_1/pub/nonce';
+    final proof = await TurboDropPairingCrypto.createTranscriptProof(
+      secretKey: secret,
+      transcript: transcript,
+    );
+    final repeated = await TurboDropPairingCrypto.createTranscriptProof(
+      secretKey: secret,
+      transcript: transcript,
+    );
+    final altered = await TurboDropPairingCrypto.createTranscriptProof(
+      secretKey: secret,
+      transcript: '$transcript/altered',
+    );
+    expect(proof, repeated);
+    expect(proof, isNot(altered));
+    expect(base64Url.decode(proof), hasLength(32));
+  });
+
   test('X25519 peers derive the same 256-bit session key', () async {
     final alice = await TurboDropPairingCrypto.createEphemeralKey();
     final bob = await TurboDropPairingCrypto.createEphemeralKey();
