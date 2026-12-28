@@ -30,6 +30,9 @@ The TD-005 audit found active native call paths for the remaining high-impact ma
 - TD-008: `OPTIONS` short-circuits with an empty 204 before protected handlers; discovery routes are unauthenticated and expose limited device metadata; download tickets expire after 60 seconds but one-time consumption/replay protection is not yet established. CORS restrictions alone do not establish CSRF safety.
 - No E2E/TLS replacement was implemented in this audit. Keep these defects open until a compatible end-to-end transport migration and adversarial tests are completed.
 
+## APK signer integrity implementation (2026-12-28)
+Android CI now derives the expected SHA-256 certificate fingerprint from the decoded official release keystore and alias, compares it against the signer reported for each generated APK, fails on missing/multiple/mismatched signer certificates, and uploads the signer fingerprint plus APK SHA-256 checksums. This proves consistency with the keystore configured in CI, not historical continuity with an independently approved prior release; that comparison remains a release gate. The new step still requires a passing run on the resulting commit.
+
 ## Evidence rules
 1. A green CI badge proves only the jobs that actually ran.
 2. A successful compile is not feature acceptance.
