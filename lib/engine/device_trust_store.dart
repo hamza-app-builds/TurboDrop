@@ -75,18 +75,6 @@ class DeviceTrustStore {
   Future<List<TrustedPeer>>? _loaded;
   Future<void> _writeQueue = Future<void>.value();
 
-  static String deviceIdFor(List<int> publicKey) {
-    if (publicKey.length != 32) {
-      throw ArgumentError.value(publicKey.length, 'publicKey.length');
-    }
-    return Sha256().hash(publicKey).then((digest) {
-      final fingerprint = digest.bytes
-          .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-          .join();
-      return 'td1:$fingerprint';
-    }) as String;
-  }
-
   Future<List<TrustedPeer>> listPeers({bool includeRevoked = false}) async {
     final peers = await (_loaded ??= _readRecords());
     return List<TrustedPeer>.unmodifiable(
