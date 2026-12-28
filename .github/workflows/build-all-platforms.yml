@@ -67,8 +67,6 @@ jobs:
         with:
           gradle-version: "9.5.0"
 
-      - name: Run Android app bundle manifest policy unit tests
-        run: cd android && gradle testLiteDebugUnitTest
       - name: Decode Permanent Official Release Keystore
         env:
           KEYSTORE_B64: ${{ secrets.TURBODROP_KEYSTORE_B64 }}
@@ -77,6 +75,9 @@ jobs:
             printf '%s' "$KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/android/app/turbodrop-release.jks"
             echo "TURBODROP_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/app/turbodrop-release.jks" >> "$GITHUB_ENV"
           fi
+      - name: Run Android app bundle manifest policy unit tests
+        run: cd android && gradle testLiteDebugUnitTest
+
       - name: Build TurboDrop Lite APKs (Universal + arm64)
         env:
           TURBODROP_KEYSTORE_PASS: ${{ secrets.TURBODROP_KEYSTORE_PASS }}
