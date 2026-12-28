@@ -18,7 +18,12 @@ abstract interface class SecureIdentityStorage {
 /// hardware signing key and must not be described as such.
 class FlutterSecureIdentityStorage implements SecureIdentityStorage {
   FlutterSecureIdentityStorage({FlutterSecureStorage? storage})
-      : _storage = storage ?? const FlutterSecureStorage();
+      : _storage = storage ??
+            const FlutterSecureStorage(
+              iOptions: IOSOptions(
+                accessibility: KeychainAccessibility.first_unlock_this_device,
+              ),
+            );
 
   final FlutterSecureStorage _storage;
 
