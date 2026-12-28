@@ -355,8 +355,8 @@ class VaultSession {
     required this.vaultId,
     required this.generation,
     required this.method,
-    required Uint8List dataKey,
-  }) : _dataKey = dataKey;
+    required this._dataKey,
+  });
 
   final VaultProfileKind kind;
   final String slotId;
@@ -439,10 +439,9 @@ class HardwareVaultProtocol {
   HardwareVaultProtocol.forTest({
     DateTime Function()? clock,
     Random? random,
-    int pinKdfIterations = 1000,
+    int this._pinKdfIterations = 1000,
   }) : _clock = clock ?? DateTime.now,
        _random = random ?? Random.secure(),
-       _pinKdfIterations = pinKdfIterations,
        _allowWeakKdf = true;
 
   static const int productionPinKdfIterations = 100000;
