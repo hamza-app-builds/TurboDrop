@@ -4,13 +4,52 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'vault_engine.dart';
 import 'vault_engine_stub.dart';
+import 'vault_master_key_store.dart';
 
-VaultEngineDelegate createVaultEngineDelegate() => _IoVaultEngine();
+VaultEngineDelegate createVaultEngineDelegate({VaultMasterKeyStore? keyStore}) =>
+    _IoVaultEngine(keyStore: keyStore);
+
+class _FlutterSecureVaultMasterKeyStore implements VaultMasterKeyStore {
+  static const _storageKey = 'turbodrop.vault.master-key.v1';
+  static const _storage = FlutterSecureStorage(
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.first_unlock_this_device,
+    ),
+  );
+
+  @override
+  Future<Uint8List?> readKey() async {
+    final encoded = await _storage.read(key: _storageKey);
+    if (encoded == null) return null;
+    final key = base64Decode(encoded);
+    if (key.length != 32) {
+      throw const FormatException('Stored vault master key has invalid length.');
+    }
+    return Uint8List.fromList(key);
+  }
+
+  @override
+  Future<void> writeKey(Uint8List key) async {
+    if (key.length != 32) {
+      throw ArgumentError.value(key.length, 'key.length', 'Expected 32 bytes');
+    }
+    await _storage.write(key: _storageKey, value: base64Encode(key));
+  }
+
+  @override
+  Future<void> deleteKey() => _storage.delete(key: _storageKey);
+}
 
 class _IoVaultEngine implements VaultEngineDelegate {
+  _IoVaultEngine({VaultMasterKeyStore? keyStore})
+      : _keyStore = keyStore ?? _FlutterSecureVaultMasterKeyStore();
+
+  final VaultMasterKeyStore _keyStore;
+  Uint8List? _vaultMasterKey;
   final Random _rng = Random.secure();
   Directory? _rootDir;
   HttpServer? _streamServer;
@@ -31,6 +70,25 @@ class _IoVaultEngine implements VaultEngineDelegate {
     }
     _rootDir = dir;
 
+    // Fail closed if secure storage is unavailable. Never fall back to a PIN-only
+    // key for TDV3 data or silently replace a missing device master key.
+    final storedMasterKey = await _keyStore.readKey();
+    if (storedMasterKey == null) {
+      if (await _containsV3VaultData(dir)) {
+        throw StateError(
+          'Vault master key is missing while TDV3 data exists; restore the key or use recovery.',
+        );
+      }
+      final generated = TurboVaultCipher.randomBytes(32);
+      await _keyStore.writeKey(generated);
+      _vaultMasterKey = generated;
+    } else {
+      if (storedMasterKey.length != 32) {
+        throw const FormatException('Vault master key must be 32 bytes.');
+      }
+      _vaultMasterKey = Uint8List.fromList(storedMasterKey);
+    }
+
     // Guarantee `.nomedia` exists so Android MediaStore NEVER indexes Vault files!
     final noMedia = File('${dir.path}${Platform.pathSeparator}.nomedia');
     if (!await noMedia.exists()) {
@@ -48,6 +106,24 @@ class _IoVaultEngine implements VaultEngineDelegate {
     }
 
     await _ensureStreamServer();
+  }
+
+  Future<bool> _containsV3VaultData(Directory dir) async {
+    await for (final entity in dir.list(followLinks: false)) {
+      if (entity is! File) continue;
+      if (!entity.path.endsWith('.tdv') &&
+          !entity.path.endsWith('.tdv2')) {
+        continue;
+      }
+      final raf = await entity.open();
+      try {
+        final header = await raf.read(4);
+        if (TurboVaultCipher.isV3Header(header)) return true;
+      } finally {
+        await raf.close();
+      }
+    }
+    return false;
   }
 
   File get _authFile =>
