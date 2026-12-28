@@ -853,7 +853,26 @@ class AppController extends ChangeNotifier {
       if (_disposed) return;
 
       var routedVault = false;
-      final shouldVault = _receiveDirectToVault || incoming.vaultToVault;
+      final isAppBundle = incoming.fileName.toLowerCase().endsWith('.tdapp');
+      var appBundleVerified = false;
+      var appBundleVerificationUnavailable = false;
+      String? appBundleVerificationNote;
+      if (isAppBundle && !incoming.savedPath.startsWith('memory://')) {
+        final verification = await NativePlatformBridge.verifyReceivedAppBundle(
+          incoming.savedPath,
+        );
+        appBundleVerified = verification.valid;
+        appBundleVerificationUnavailable =
+            !verification.valid &&
+            (verification.error ?? '').contains('Android only');
+        appBundleVerificationNote = verification.valid
+            ? 'Verified Android package ${verification.packageName}; ${verification.apkCount} APK(s), ${verification.obbCount} OBB file(s); signer SHA-256 ${verification.signerSha256}.'
+            : appBundleVerificationUnavailable
+            ? 'App bundle received but signature verification is unavailable on this platform. Do not install until verified on Android.'
+            : 'App bundle signature verification failed: ${verification.error ?? 'unknown verification error'}. Do not install this bundle.';
+      }
+      final shouldVault = (_receiveDirectToVault || incoming.vaultToVault) &&
+          (!isAppBundle || appBundleVerified);
       if (shouldVault && !incoming.savedPath.startsWith('memory://')) {
         final imported = await _vaultEngine.importRealFile(
           sourcePath: incoming.savedPath,
@@ -873,7 +892,7 @@ class AppController extends ChangeNotifier {
             pin: activePin,
           );
         }
-      } else if (!incoming.savedPath.startsWith('memory://')) {
+      } else if (!incoming.savedPath.startsWith('memory://') && !isAppBundle) {
         await NativePlatformBridge.scanMediaFile(incoming.savedPath);
       }
 
@@ -902,13 +921,22 @@ class AppController extends ChangeNotifier {
             : incoming.savedPath,
         localFilePath: routedVault ? null : incoming.savedPath,
         checksumShort: incoming.checksumHex,
-        category: routedVault ? 'Direct-to-Vault 🔒' : 'Received File',
+        category: routedVault
+            ? 'Direct-to-Vault 🔒'
+            : isAppBundle
+            ? appBundleVerified
+                ? 'App Bundle • Signature Verified'
+                : 'App Bundle • Not Verified'
+            : 'Received File',
         isVaulted: routedVault,
         isStreamable: true,
-        aiSafetyScore: 99,
-        aiNote: routedVault
-            ? '🔒 تم الاستقبال والتشفير مباشرة في الخزنة الآمنة!'
-            : '✅ اضغط للتشغيل أو الفتح • ${incoming.savedPath}',
+        aiSafetyScore: isAppBundle && !appBundleVerified
+            ? (appBundleVerificationUnavailable ? 70 : 0)
+            : 99,
+        aiNote: appBundleVerificationNote ??
+            (routedVault
+                ? '🔒 تم الاستقبال والتشفير مباشرة في الخزنة الآمنة!'
+                : '✅ اضغط للتشغيل أو الفتح • ${incoming.savedPath}'),
       );
       if (existingIdx != -1) {
         _transfers[existingIdx] = completedItem;
