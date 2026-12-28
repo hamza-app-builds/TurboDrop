@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:turbodrop/core/themes.dart';
+import 'package:turbodrop/state/app_controller.dart';
 
 void main() {
   test('the five approved identities each provide light and dark palettes', () {
@@ -32,4 +33,20 @@ void main() {
     final focus = TurboThemes.byId(TurboThemeId.focus).toThemeData();
     expect(focus.textTheme.bodyLarge!.fontSize, greaterThan(standard.textTheme.bodyLarge!.fontSize!));
   });
+  test('controller switches all five identities and light/dark mode live', () {
+    final controller = AppController(autoStartServer: false);
+    addTearDown(controller.dispose);
+
+    for (final id in TurboThemeId.values) {
+      controller.setTheme(id);
+      expect(controller.themeId, id);
+      expect(controller.themeSpec.id, id);
+      expect(controller.themeSpec.brightness, Brightness.dark);
+      controller.setThemeBrightness(false);
+      expect(controller.themeSpec.brightness, Brightness.light);
+      controller.setThemeBrightness(true);
+      expect(controller.themeSpec.brightness, Brightness.dark);
+    }
+  });
+
 }
