@@ -282,7 +282,7 @@ class DeltaAssembly {
   /// does not match the manifest. Re-delivering an accepted block is a
   /// harmless no-op returning true.
   Future<bool> acceptBlock(int index, List<int> bytes) async {
-    if (_closed || !plan.missingBlocks.contains(index)) return false;
+    if (!plan.missingBlocks.contains(index)) return false;
     if (bytes.length != manifest.blockLength(index)) return false;
     if (await _delta.contentHashHex(bytes) !=
         manifest.contentHashesHex[index]) {
@@ -354,10 +354,9 @@ class FileDeltaAssembly {
     required this.manifest,
     required this.plan,
     required this.outputFile,
-    required RandomAccessFile handle,
-    required Set<int> accepted,
-  }) : _handle = handle,
-       _accepted = accepted;
+    required this._handle,
+    required this._accepted,
+  });
 
   final DeltaManifest manifest;
   final DeltaPlan plan;
@@ -415,13 +414,12 @@ class FileDeltaAssembly {
       if (await outputFile.exists()) await outputFile.delete();
       rethrow;
     }
-    await handle.close();
     return FileDeltaAssembly._(
       manifest: manifest,
       plan: plan,
       outputFile: outputFile,
-      handle: handle,
-      accepted: accepted,
+      _handle: handle,
+      _accepted: accepted,
     );
   }
 
@@ -443,7 +441,7 @@ class FileDeltaAssembly {
   }
 
   Future<bool> _acceptBlockUnlocked(int index, List<int> bytes) async {
-    if (!plan.missingBlocks.contains(index)) return false;
+    if (_closed || !plan.missingBlocks.contains(index)) return false;
     if (_accepted.contains(index)) {
       return bytes.length == manifest.blockLength(index) &&
           await _delta.contentHashHex(bytes) == manifest.contentHashesHex[index] &&
