@@ -259,7 +259,6 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
       // Discovery is the first connection path. QR is already visible as the
       // second path; a local hotspot is deliberately an explicit last resort.
       await c.scanRadar();
-      _receiverConnectionPlan.finishNearbyDiscovery();
     } else {
       await c.stageSelectedFilesForWebDrop(widget.filesToSend);
       await c.scanRadar();
