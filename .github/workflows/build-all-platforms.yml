@@ -41,6 +41,8 @@ jobs:
           if-no-files-found: error
       - name: Static analysis
         run: flutter analyze
+      - name: Run five-theme acceptance tests
+        run: flutter test test/turbo_themes_test.dart
       - name: Run automated regression tests
         run: flutter test
 
