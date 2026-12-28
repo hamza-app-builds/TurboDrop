@@ -123,6 +123,38 @@ void main() {
       expect(res.statusCode, HttpStatus.unauthorized);
       await res.drain<void>();
 
+      // Concurrent redemption must allow exactly one GET to consume the grant.
+      req = await client.postUrl(Uri.parse('$base/api/turbodrop/download-ticket'));
+      req.headers.set('X-Turbo-Token', status.sessionToken);
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode({'name': 'shared_photo.jpg'}));
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.created);
+      final concurrentGrant = jsonDecode(await utf8.decoder.bind(res).join())
+          as Map<String, dynamic>;
+      final concurrentTicketUrl = Uri.parse('$base${concurrentGrant['url']}');
+
+      Future<HttpClientResponse> redeemTicket() async {
+        final concurrentRequest = await client.getUrl(concurrentTicketUrl);
+        return concurrentRequest.close();
+      }
+
+      final concurrentResponses = await Future.wait([
+        redeemTicket(),
+        redeemTicket(),
+      ]);
+      expect(
+        concurrentResponses.where((response) => response.statusCode == HttpStatus.ok),
+        hasLength(1),
+      );
+      expect(
+        concurrentResponses.where((response) => response.statusCode == HttpStatus.unauthorized),
+        hasLength(1),
+      );
+      for (final response in concurrentResponses) {
+        await response.drain<void>();
+      }
+
       // 7. Authenticated /ios?token=... serves Apple-style Arabic iPhone Bridge!
       req = await client.getUrl(
         Uri.parse('$base/ios?token=${status.sessionToken}'),
