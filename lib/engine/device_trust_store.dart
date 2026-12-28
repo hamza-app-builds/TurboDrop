@@ -45,7 +45,7 @@ class TrustedPeer {
     if (publicKey.length != 32 ||
         trustedAt == null ||
         (revokedText != null && revokedText.isNotEmpty && revokedAt == null) ||
-        deviceId != DeviceTrustStore.deviceIdFor(publicKey)) {
+        deviceId.isEmpty) {
       throw const FormatException('Invalid trusted-peer record.');
     }
     return TrustedPeer(
@@ -66,8 +66,7 @@ class TrustedPeer {
 /// callers must verify the signed handshake transcript with
 /// [verifyPeerSignature] before accepting a peer or deriving transfer keys.
 class DeviceTrustStore {
-  DeviceTrustStore({required SecureIdentityStorage storage})
-      : _storage = storage;
+  DeviceTrustStore({required this._storage});
 
   static const String storageKey = 'turbodrop.peer-trust.v1';
 
@@ -166,7 +165,7 @@ class DeviceTrustStore {
     if (decoded is! List) {
       throw const FormatException('Peer trust store is not a list.');
     }
-    return decoded
+    final peers = decoded
         .map((item) {
           if (item is! Map<String, dynamic>) {
             throw const FormatException('Invalid peer trust entry.');
@@ -174,6 +173,12 @@ class DeviceTrustStore {
           return TrustedPeer.fromJson(item);
         })
         .toList(growable: true);
+    for (final peer in peers) {
+      if (peer.deviceId != await _deviceIdFor(peer.publicKey)) {
+        throw const FormatException('Trusted-peer fingerprint mismatch.');
+      }
+    }
+    return peers;
   }
 
   Future<void> _persist(List<TrustedPeer> peers) =>
