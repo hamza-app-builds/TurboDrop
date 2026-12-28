@@ -76,7 +76,7 @@ class SmartCompressionEngine {
       bytes: Uint8List.fromList(output),
       originalBytes: original.length,
       outputBytes: output.length,
-      savedBytes: math.max(0, original.length - output.length),
+      savedBytes: math.max(0, original.length - output.length).toInt(),
       ratio: original.isEmpty ? 1 : output.length / original.length,
       compressed: compressed,
       level: level,
@@ -84,7 +84,7 @@ class SmartCompressionEngine {
       estimatedTransferMs: transferMs,
       estimatedTransferTimeSavedMs: originalTransferMs == null || transferMs == null
           ? null
-          : math.max(0, originalTransferMs - transferMs),
+          : math.max(0, originalTransferMs - transferMs).toDouble(),
       reason: reason,
     );
   }
