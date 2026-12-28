@@ -428,6 +428,7 @@ void main() {
           ],
           declaredSplits: const {'ar'},
           wantInstall: true,
+          userConfirmedWarnings: true,
         ),
       );
       expect(outcome.status, ReceiveOpenStatus.installReady);
