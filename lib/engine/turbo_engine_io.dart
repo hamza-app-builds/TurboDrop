@@ -123,9 +123,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
         ? (req.method == 'HEAD' ? 'x-turbo-head-proof' : 'x-turbo-get-proof')
         : 'x-turbo-pairing-proof';
     if (req.uri.path == '/api/turbodrop/download' &&
-        context != (req.uri.queryParameters['name'] ?? '')) {
-      return false;
-    }
+        context != (req.uri.queryParameters['name'] ?? '')) return false;
     return _constantTimeEquals(expected, req.headers.value(proofHeader) ?? '');
   }
 
@@ -618,9 +616,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     required List<SessionManifestFile> files,
   }) async {
     if (!LocalNetworkPolicy.isLocalTransferAddress(peer.ip) ||
-        peer.sessionToken.isEmpty) {
-      return false;
-    }
+        peer.sessionToken.isEmpty) return false;
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 6);
     try {
@@ -1170,6 +1166,42 @@ class _IoTurboEngine implements TurboEnginePlatform {
         final digest = await Sha256().hash(identity);
         final transferId =
             'pull_${digest.bytes.take(16).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
+        final downloadChunkSize = min(speedProfile.chunkSizeKb * 1024, _maxChunkBytes);
+        final localEphemeral = await TurboDropPairingCrypto.createEphemeralKey();
+        final clientNonce = List<int>.generate(32, (_) => _secureRng.nextInt(256));
+        final clientPublicKeyB64 = base64Url.encode(localEphemeral.publicKey);
+        final clientNonceB64 = base64Url.encode(clientNonce);
+        final clientTranscript = 'TurboDrop/v1/handshake/client/$transferId/$clientPublicKeyB64/$clientNonceB64';
+        final clientProof = await _createPairingProof(peer.sessionToken, clientTranscript);
+        final handshakeReq = await client.postUrl(Uri.parse(
+          'http://${peer.ip}:${peer.port}/api/turbodrop/secure-session',
+        ));
+        handshakeReq.headers.contentType = ContentType.json;
+        handshakeReq.write(jsonEncode({
+          'uploadId': transferId,
+          'publicKey': clientPublicKeyB64,
+          'clientNonce': clientNonceB64,
+          'proof': clientProof,
+        }));
+        final handshakeRes = await handshakeReq.close().timeout(const Duration(seconds: 12));
+        final handshakeBody = await utf8.decoder.bind(handshakeRes).join();
+        if (handshakeRes.statusCode != HttpStatus.ok) {
+          throw HttpException('Secure download negotiation failed: HTTP ${handshakeRes.statusCode}');
+        }
+        final handshakeJson = jsonDecode(handshakeBody) as Map<String, dynamic>;
+        if (handshakeJson['version'] != 1) throw const FormatException('Unsupported secure download protocol.');
+        final serverPublicKeyB64 = (handshakeJson['publicKey'] ?? '').toString();
+        final saltB64 = (handshakeJson['salt'] ?? '').toString();
+        final serverTranscript = 'TurboDrop/v1/handshake/server/$transferId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64';
+        final expectedServerProof = await _createPairingProof(peer.sessionToken, serverTranscript);
+        if (!_constantTimeEquals(expectedServerProof, (handshakeJson['serverProof'] ?? '').toString())) {
+          throw const FormatException('Secure download peer proof failed.');
+        }
+        final downloadSessionKey = await localEphemeral.derivePeerSessionKey(
+          remotePublicKey: base64Url.decode(serverPublicKeyB64),
+          salt: base64Url.decode(saltB64),
+          sessionContext: transferId,
+        );
         final downloadUri = Uri.parse(
           'http://${peer.ip}:${peer.port}/api/turbodrop/download'
           '?name=${Uri.encodeQueryComponent(safeName)}',
@@ -1195,6 +1227,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
                       )
                     : 0),
             isOutgoing: false,
+            isEncrypted: true,
             completed: isCompleted,
             paused: isPaused,
             failed: isFailed,
@@ -1223,10 +1256,41 @@ class _IoTurboEngine implements TurboEnginePlatform {
                 peer.sessionToken,
                 'TurboDrop/v1/pairing/GET/${downloadUri.path}/$safeName',
               ),
+              'X-Turbo-Secure-Version': '1',
+              'X-Turbo-Download-Id': transferId,
+              'X-Turbo-Download-Chunk-Size': '$downloadChunkSize',
+            },
+            decryptChunk: (chunkIndex, wireBytes) async {
+              if (wireBytes.length < 28) {
+                throw const FormatException('Encrypted download chunk is truncated.');
+              }
+              return TurboDropPairingCrypto.decryptChunk(
+                sessionKey: downloadSessionKey,
+                encrypted: EncryptedTransferChunk(
+                  nonce: wireBytes.sublist(0, 12),
+                  mac: wireBytes.sublist(12, 28),
+                  cipherText: wireBytes.sublist(28),
+                ),
+                transferId: transferId,
+                chunkIndex: chunkIndex,
+              );
             },
             onProgress: emitSnapshot,
           );
         } finally {
+          try {
+            final closeUri = Uri.parse(
+              'http://${peer.ip}:${peer.port}/api/turbodrop/secure-session-close',
+            );
+            final closeReq = await client.postUrl(closeUri);
+            closeReq.headers.set('X-Turbo-Secure-Version', '1');
+            closeReq.headers.set('X-Turbo-Upload-Id', transferId);
+            closeReq.headers.set('X-Turbo-Session-Proof', await _createSecureRequestProof(
+              downloadSessionKey, 'POST', closeUri.path, transferId, 'close',
+            ));
+            final closeRes = await closeReq.close().timeout(const Duration(seconds: 8));
+            await closeRes.drain<void>();
+          } catch (_) {}
           _activeDownloadManagers.remove(transferId);
           _pausedTransfers.remove(transferId);
         }
@@ -1419,7 +1483,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     );
     req.response.headers.set(
       'Access-Control-Allow-Headers',
-      'Content-Type, Range, If-Range, X-Turbo-Token, X-Turbo-Pairing-Proof, X-Turbo-Pairing-Context, X-Turbo-Head-Proof, X-Turbo-Get-Proof, X-Turbo-Session-Proof, X-Turbo-Secure-Version, X-Turbo-Commit-Context, X-Turbo-File-Name, X-Turbo-Sender-Name, X-Turbo-Upload-Id, X-Turbo-Chunk-Index, X-Turbo-Total-Chunks, X-Turbo-Total-Bytes, X-Turbo-Parallel-Streams, X-Chunk-CRC32',
+      'Content-Type, Range, If-Range, X-Turbo-Token, X-Turbo-Pairing-Proof, X-Turbo-Pairing-Context, X-Turbo-Head-Proof, X-Turbo-Get-Proof, X-Turbo-Session-Proof, X-Turbo-Secure-Version, X-Turbo-Commit-Context, X-Turbo-Download-Id, X-Turbo-Download-Chunk-Size, X-Turbo-File-Name, X-Turbo-Sender-Name, X-Turbo-Upload-Id, X-Turbo-Chunk-Index, X-Turbo-Total-Chunks, X-Turbo-Total-Bytes, X-Turbo-Parallel-Streams, X-Chunk-CRC32',
     );
     req.response.headers.set(
       'Access-Control-Expose-Headers',
@@ -1499,7 +1563,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
     final isSecureUploadRoute = req.headers.value('x-turbo-secure-version') == '1' &&
         ((path == '/api/turbodrop/upload-status' && req.method == 'GET') ||
          (path == '/api/turbodrop/upload-chunk' && req.method == 'POST') ||
-         (path == '/api/turbodrop/commit-upload' && req.method == 'POST'));
+         (path == '/api/turbodrop/commit-upload' && req.method == 'POST') ||
+         (path == '/api/turbodrop/secure-session-close' && req.method == 'POST'));
     if (isPairingProofRoute) {
       final hasPairingProof = req.headers.value('x-turbo-pairing-proof') != null;
       if (hasPairingProof) {
@@ -1529,7 +1594,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
                   req.headers.value('x-turbo-parallel-streams') ?? '',
                   req.headers.value('x-chunk-crc32') ?? '',
                 ].join('|')
-              : (req.headers.value('x-turbo-commit-context') ?? '');
+              : path == '/api/turbodrop/commit-upload'
+                  ? (req.headers.value('x-turbo-commit-context') ?? '')
+                  : 'close';
       if (!await _verifySecureUploadProof(req, uploadId, detail)) {
         await _sendUnauthorized(req);
         return;
@@ -1544,6 +1611,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     final isWriteBurstRoute = req.method == 'POST' &&
         (path == '/api/turbodrop/session-start' ||
          path == '/api/turbodrop/secure-session' ||
+         path == '/api/turbodrop/secure-session-close' ||
          path == '/api/turbodrop/upload-chunk' ||
          path == '/api/turbodrop/commit-upload');
     if (isWriteBurstRoute) {
@@ -1617,9 +1685,15 @@ class _IoTurboEngine implements TurboEnginePlatform {
         );
         final now = DateTime.now();
         _incomingSecureSessions.removeWhere((_, value) => !now.isBefore(value.expiresAt));
+        if (!_incomingSecureSessions.containsKey(uploadId) &&
+            _incomingSecureSessions.length >= 32) {
+          req.response.statusCode = HttpStatus.tooManyRequests;
+          await req.response.close();
+          return;
+        }
         _incomingSecureSessions[uploadId] = (
           key: sessionKey,
-          expiresAt: DateTime.now().add(const Duration(minutes: 10)),
+          expiresAt: DateTime.now().add(const Duration(hours: 2)),
           nonceChunks: <String, int>{},
         );
         final serverPublicKeyB64 = base64Url.encode(serverEphemeral.publicKey);
@@ -1638,6 +1712,15 @@ class _IoTurboEngine implements TurboEnginePlatform {
         req.response.headers.contentType = ContentType.json;
         req.response.write(jsonEncode({'ok': false, 'error': 'Invalid secure-session request'}));
       }
+      await req.response.close();
+      return;
+    }
+
+    if (path == '/api/turbodrop/secure-session-close' && req.method == 'POST') {
+      final uploadId = req.headers.value('x-turbo-upload-id') ?? '';
+      _incomingSecureSessions.remove(uploadId);
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode({'ok': true}));
       await req.response.close();
       return;
     }
@@ -1809,7 +1892,21 @@ class _IoTurboEngine implements TurboEnginePlatform {
         'attachment; filename="$safeName"',
       );
 
+      final secureDownload = req.headers.value('x-turbo-secure-version') == '1';
+      final secureDownloadId = req.headers.value('x-turbo-download-id') ?? '';
+      final secureDownloadSession = secureDownload
+          ? _incomingSecureSessions[secureDownloadId]
+          : null;
+      if (secureDownload &&
+          (secureDownloadSession == null ||
+           !DateTime.now().isBefore(secureDownloadSession.expiresAt))) {
+        _incomingSecureSessions.remove(secureDownloadId);
+        req.response.statusCode = HttpStatus.preconditionFailed;
+        await req.response.close();
+        return;
+      }
       if (req.method == 'HEAD') {
+        if (secureDownload) req.response.headers.set('X-Turbo-Secure-Version', '1');
         req.response.headers.contentLength = totalLen;
         req.response.statusCode = HttpStatus.ok;
         await req.response.close();
@@ -1841,6 +1938,16 @@ class _IoTurboEngine implements TurboEnginePlatform {
         }
 
         final len = end - start + 1;
+        final downloadChunkSize = int.tryParse(
+          req.headers.value('x-turbo-download-chunk-size') ?? '',
+        ) ?? 0;
+        if (secureDownload &&
+            (downloadChunkSize < 1 || downloadChunkSize > _maxChunkBytes ||
+             start % downloadChunkSize != 0 || len > downloadChunkSize)) {
+          req.response.statusCode = HttpStatus.badRequest;
+          await req.response.close();
+          return;
+        }
         final raf = await file.open();
         try {
           await raf.setPosition(start);
@@ -1850,14 +1957,37 @@ class _IoTurboEngine implements TurboEnginePlatform {
             'Content-Range',
             'bytes $start-$end/$totalLen',
           );
-          req.response.headers.contentLength = chunkBytes.length;
           req.response.headers.set('X-Chunk-CRC32', Crc32.hex(chunkBytes));
-          req.response.add(chunkBytes);
+          if (secureDownload) {
+            final encrypted = await TurboDropPairingCrypto.encryptChunk(
+              sessionKey: secureDownloadSession!.key,
+              plaintext: chunkBytes,
+              transferId: secureDownloadId,
+              chunkIndex: start ~/ downloadChunkSize,
+            );
+            final wireBytes = Uint8List.fromList([
+              ...encrypted.nonce,
+              ...encrypted.mac,
+              ...encrypted.cipherText,
+            ]);
+            req.response.headers.set('X-Turbo-Secure-Version', '1');
+            req.response.headers.contentLength = wireBytes.length;
+            req.response.add(wireBytes);
+          } else {
+            req.response.headers.contentLength = chunkBytes.length;
+            req.response.add(chunkBytes);
+          }
           await req.response.close();
           return;
         } finally {
           await raf.close();
         }
+      }
+
+      if (secureDownload) {
+        req.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        await req.response.close();
+        return;
       }
 
       // Full download (e.g. iPhone Safari 1-tap download) — pure disk-to-socket stream!

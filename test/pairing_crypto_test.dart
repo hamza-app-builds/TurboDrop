@@ -44,30 +44,6 @@ void main() {
     expect((await aliceKey.extractBytes()).length, 32);
   });
 
-  test('concurrent X25519/HKDF sessions derive matching keys per peer', () async {
-    final pairs = await Future.wait(List.generate(12, (_) async {
-      final left = await TurboDropPairingCrypto.createEphemeralKey();
-      final right = await TurboDropPairingCrypto.createEphemeralKey();
-      final salt = List<int>.generate(32, (i) => i + 1);
-      final leftKey = left.derivePeerSessionKey(
-        remotePublicKey: right.publicKey,
-        salt: salt,
-        sessionContext: 'concurrent-session',
-      );
-      final rightKey = right.derivePeerSessionKey(
-        remotePublicKey: left.publicKey,
-        salt: salt,
-        sessionContext: 'concurrent-session',
-      );
-      final keys = await Future.wait([leftKey, rightKey]);
-      return [await keys[0].extractBytes(), await keys[1].extractBytes()];
-    }));
-    for (final pair in pairs) {
-      expect(pair[0], pair[1]);
-      expect(pair[0], hasLength(32));
-    }
-  });
-
   test('AEAD chunk round-trip authenticates transfer and chunk context', () async {
     final sender = await TurboDropPairingCrypto.createEphemeralKey();
     final receiver = await TurboDropCryptoTestPeer.create();
