@@ -31,5 +31,16 @@ void main() {
     ).readAsStringSync();
     expect(nsc, contains('cleartextTrafficPermitted="false"'));
     expect(nsc, isNot(contains('cleartextTrafficPermitted="true"')));
+
+    // FileProvider must never expose the device filesystem root. External
+    // user-selected files remain supported through the explicit external
+    // storage mapping; app-private/cache paths stay separately scoped.
+    final providerPaths = File(
+      'android/app/src/main/res/xml/file_paths.xml',
+    ).readAsStringSync();
+    expect(providerPaths, contains('<cache-path'));
+    expect(providerPaths, contains('<files-path'));
+    expect(providerPaths, contains('<external-files-path'));
+    expect(providerPaths, isNot(contains('<root-path')));
   });
 }
