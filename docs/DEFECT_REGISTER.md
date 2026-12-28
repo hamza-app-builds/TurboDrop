@@ -288,7 +288,8 @@ These IDs are additive. Preserve TD-001 through TD-030 unchanged; do not infer o
 - Required behavior: offline Arabic/English natural-language queries (e.g. “صور الساحل”, “فرح محمد”, “عيد ميلاد مازن”), search, sorting and grouping across indexed media, with user corrections improving local results.
 - Required fix: licensed on-device OCR/metadata/face models as applicable; encrypted index; explainable match reasons/confidence; correction feedback with undo, deletion and privacy controls. Do not infer identities from names alone.
 - Acceptance: fixed multilingual fixture corpus, precision/recall and latency measurements, offline proof, correction-before/after ranking test, index encryption and deletion tests. If a model is unavailable/licensing is unclear, expose only deterministic supported search and label it honestly.
-- Status: [ ] OPEN — specification recorded; no production model or acceptance evidence.
+- Implementation slice: `lib/engine/local_media_search.dart` adds deterministic offline metadata search, Arabic normalization, relevance/date sorting, grouping and explicit user-correction boosts. Tests cover the three requested Arabic query examples and correction behavior. This is not semantic AI: OCR/face-model ingestion, encrypted persistent index, privacy/deletion controls and corpus precision/recall measurements are not implemented.
+- Status: [~] PARTIAL — metadata search primitive and tests added; local AI/model integration, encrypted persistence and device acceptance remain open.
 
 ### TD-037 — Full local file manager with storage map and reversible operations
 - Severity: HIGH
