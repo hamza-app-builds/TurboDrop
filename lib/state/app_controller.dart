@@ -1685,6 +1685,9 @@ class AppController extends ChangeNotifier {
       preSendCoordinator.failPeer(peer.id, 'لم يؤكد المستقبل قائمة الملفات');
       liveFeed.endOutgoing(peer.id);
       await _engine.setSharedSendQueue(const []);
+      // The manifest was not accepted: this is a terminal session failure.
+      // Release the process-level Wi-Fi binding even when no file was sent.
+      await NativePlatformBridge.disconnectFromHotspot();
       const messageAr = 'تعذّر تأكيد قائمة الملفات على الجهاز المستقبل. لم يبدأ النقل؛ أعد الاقتران وحاول مرة أخرى.';
       const messageEn = 'The receiving device did not acknowledge the file manifest. Transfer was not started; pair again and retry.';
       if (_activeSession != null) {
@@ -1700,33 +1703,40 @@ class AppController extends ChangeNotifier {
     }
 
     var succeeded = 0;
-    for (final f in sendable) {
-      final res = await _engine.sendRealFileToPeer(
-        peer: peer,
-        filePath: f.path,
-        fileName: f.name,
-        senderName: _deviceName,
-        speedProfile: _speedProfile,
-        maxParallelStreams: transferPolicyFor(peer).applicationLanes,
-        vaultToVault: vaultToVault,
-        onProgress: (prog) {
-          _applyLiveProgress(prog, localFilePath: f.path);
-          final aggregate = liveFeed.outgoingAggregate(peer.id, prog);
-          if (aggregate != null) {
-            try {
-              preSendCoordinator.recordProgress(peer.id,
-                  sentBytes: aggregate);
-            } catch (_) {}
-          }
-          preSendCoordinator.recordMetricsSample(
-            speedMBps: prog.speedMBps,
-            activeLanes: prog.activeStreams,
-          );
-        },
-      );
-      if (res.success) {
-        succeeded++;
+    try {
+      for (final f in sendable) {
+        final res = await _engine.sendRealFileToPeer(
+          peer: peer,
+          filePath: f.path,
+          fileName: f.name,
+          senderName: _deviceName,
+          speedProfile: _speedProfile,
+          maxParallelStreams: transferPolicyFor(peer).applicationLanes,
+          vaultToVault: vaultToVault,
+          onProgress: (prog) {
+            _applyLiveProgress(prog, localFilePath: f.path);
+            final aggregate = liveFeed.outgoingAggregate(peer.id, prog);
+            if (aggregate != null) {
+              try {
+                preSendCoordinator.recordProgress(peer.id,
+                    sentBytes: aggregate);
+              } catch (_) {}
+            }
+            preSendCoordinator.recordMetricsSample(
+              speedMBps: prog.speedMBps,
+              activeLanes: prog.activeStreams,
+            );
+          },
+        );
+        if (res.success) {
+          succeeded++;
+        }
       }
+    } finally {
+      // Success, per-file failure, or an exception all terminate this
+      // outgoing session through the same idempotent native cleanup path.
+      liveFeed.endOutgoing(peer.id);
+      await NativePlatformBridge.disconnectFromHotspot();
     }
     if (succeeded == sendable.length) {
       final total = liveFeed.outgoingTotal(peer.id);
@@ -1739,7 +1749,6 @@ class AppController extends ChangeNotifier {
       preSendCoordinator.failPeer(
           peer.id, 'فشل إرسال ${sendable.length - succeeded} ملف');
     }
-    liveFeed.endOutgoing(peer.id);
 
     if (_activeSession != null) {
       _activeSession!.stageMessage = succeeded == sendable.length
