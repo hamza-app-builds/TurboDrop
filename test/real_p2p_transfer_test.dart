@@ -666,4 +666,80 @@ void main() {
     expect(files, hasLength(2));
   });
 
+
+  test('secure upload rejects AEAD tampering and cross-index nonce replay', () async {
+    final root = await Directory.systemTemp.createTemp('td_secure_chunk');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final receiver = TurboEngine();
+    addTearDown(receiver.dispose);
+    final status = await receiver.startLocalServer(
+      deviceName: 'Secure Receiver',
+      destinationFolder: root.path,
+      speedProfile: SpeedProfile.hyperTurbo,
+      preferredPort: 0,
+    );
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final base = 'http://127.0.0.1:${status.port}';
+    const uploadId = 'secure_nonce_replay_test';
+
+    final ephemeral = await TurboDropPairingCrypto.createEphemeralKey();
+    var request = await client.postUrl(Uri.parse('$base/api/turbodrop/secure-session'));
+    request.headers.set('X-Turbo-Token', status.sessionToken);
+    request.headers.contentType = ContentType.json;
+    request.write(jsonEncode({
+      'uploadId': uploadId,
+      'publicKey': base64Url.encode(ephemeral.publicKey),
+    }));
+    var response = await request.close();
+    expect(response.statusCode, HttpStatus.ok);
+    final handshake = jsonDecode(await utf8.decoder.bind(response).join()) as Map<String, dynamic>;
+    final sessionKey = await ephemeral.derivePeerSessionKey(
+      remotePublicKey: base64Url.decode(handshake['publicKey'] as String),
+      salt: base64Url.decode(handshake['salt'] as String),
+      sessionContext: uploadId,
+    );
+    final encrypted = await TurboDropPairingCrypto.encryptChunk(
+      sessionKey: sessionKey,
+      plaintext: [0x41],
+      transferId: uploadId,
+      chunkIndex: 0,
+    );
+    final validWire = <int>[
+      ...encrypted.nonce,
+      ...encrypted.mac,
+      ...encrypted.cipherText,
+    ];
+    final tampered = List<int>.from(validWire);
+    tampered[tampered.length - 1] ^= 0x01;
+
+    Future<HttpClientResponse> postChunk(List<int> wire, int index) async {
+      final req = await client.postUrl(Uri.parse('$base/api/turbodrop/upload-chunk'));
+      req.headers.set('X-Turbo-Token', status.sessionToken);
+      req.headers.set('X-Turbo-Secure-Version', '1');
+      req.headers.set('X-Turbo-Upload-Id', uploadId);
+      req.headers.set('X-Turbo-Chunk-Index', '$index');
+      req.headers.set('X-Turbo-Total-Chunks', '2');
+      req.headers.set('X-Turbo-Total-Bytes', '2');
+      req.headers.set('X-Turbo-File-Name', 'secure.bin');
+      req.headers.contentLength = wire.length;
+      req.add(wire);
+      return req.close();
+    }
+
+    response = await postChunk(tampered, 0);
+    expect(response.statusCode, HttpStatus.badRequest);
+    await response.drain<void>();
+
+    response = await postChunk(validWire, 0);
+    expect(response.statusCode, HttpStatus.ok);
+    await response.drain<void>();
+
+    response = await postChunk(validWire, 1);
+    expect(response.statusCode, HttpStatus.conflict);
+    await response.drain<void>();
+  });
+
 }
