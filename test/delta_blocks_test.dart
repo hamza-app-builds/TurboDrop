@@ -155,6 +155,65 @@ void main() {
     );
   });
 
+  test('file-backed receiver verifies and assembles without retaining blocks', () async {
+    final sourceBytes = file('aaaabbbbXXXXdddd');
+    final sourceDir = await Directory.systemTemp.createTemp('td-file-assembly-');
+    final source = File('${sourceDir.path}/source.bin');
+    final output = File('${sourceDir.path}/received.bin');
+    await source.writeAsBytes(sourceBytes, flush: true);
+    addTearDown(() => sourceDir.delete(recursive: true));
+
+    final manifest = await delta.buildManifestFromFile(
+      file: source,
+      fileName: 'received.bin',
+      blockSize: blockSize,
+    );
+    final oldBytes = file('aaaabbbbccccdddd');
+    final inventory = await delta.inventoryOf([oldBytes], blockSize: blockSize);
+    final plan = delta.plan(manifest, inventory);
+    final assembly = await FileDeltaAssembly.create(
+      manifest: manifest,
+      plan: plan,
+      outputFile: output,
+      readReusedBlock: (index) async =>
+          oldBytes.sublist(index * blockSize, (index + 1) * blockSize),
+    );
+
+    expect(assembly.stillMissing, [2]);
+    expect(await assembly.finalizeVerified(), isNull);
+    expect(await assembly.acceptBlock(2, file('YYYY')), isFalse);
+    expect(await assembly.acceptBlock(2, file('XXXX')), isTrue);
+    expect(await assembly.acceptBlock(2, file('XXXX')), isTrue);
+    expect(assembly.stillMissing, isEmpty);
+    expect(await assembly.finalizeVerified(), output);
+    expect(await output.readAsBytes(), sourceBytes);
+  });
+
+  test('file-backed receiver rejects corrupt reused blocks and removes temp', () async {
+    final bytes = file('aaaabbbb');
+    final manifest = await delta.buildManifest(
+      fileName: 'received.bin',
+      bytes: bytes,
+      blockSize: blockSize,
+    );
+    final inventory = await delta.inventoryOf([bytes], blockSize: blockSize);
+    final plan = delta.plan(manifest, inventory);
+    final dir = await Directory.systemTemp.createTemp('td-file-assembly-bad-');
+    final output = File('${dir.path}/received.bin');
+    addTearDown(() => dir.delete(recursive: true));
+
+    await expectLater(
+      FileDeltaAssembly.create(
+        manifest: manifest,
+        plan: plan,
+        outputFile: output,
+        readReusedBlock: (_) async => file('xxxx'),
+      ),
+      throwsStateError,
+    );
+    expect(await output.exists(), isFalse);
+  });
+
   test('wire round trips and strict validation', () async {
     final manifest = await delta.buildManifest(
       fileName: 'a.bin',

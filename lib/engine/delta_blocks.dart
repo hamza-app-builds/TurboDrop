@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -342,4 +343,150 @@ List<int> decodeMissingRequest(String wire, {required int blockCount}) {
     result.add(i);
   }
   return result;
+}
+
+/// File-backed receiver assembly for large transfers. Only one accepted
+/// block is held in memory at a time; verified blocks are written at their
+/// final offsets in an app-owned temporary file. The output is not trusted
+/// until [finalizeVerified] recomputes every leaf and the Merkle root.
+class FileDeltaAssembly {
+  FileDeltaAssembly._({
+    required this.manifest,
+    required this.plan,
+    required this.outputFile,
+    required Set<int> accepted,
+  }) : _accepted = accepted;
+
+  final DeltaManifest manifest;
+  final DeltaPlan plan;
+  final File outputFile;
+  final Set<int> _accepted;
+  final DeltaBlocks _delta = const DeltaBlocks();
+  Future<void> _writeTail = Future<void>.value();
+
+  static Future<FileDeltaAssembly> create({
+    required DeltaManifest manifest,
+    required DeltaPlan plan,
+    required File outputFile,
+    required Future<List<int>?> Function(int blockIndex) readReusedBlock,
+  }) async {
+    if (plan.totalBytes != manifest.totalBytes ||
+        plan.bytesToSend + plan.bytesSaved != plan.totalBytes) {
+      throw ArgumentError('delta plan does not match manifest size');
+    }
+    final missing = plan.missingBlocks.toSet();
+    final reused = plan.reusedBlocks.toSet();
+    if (missing.length != plan.missingBlocks.length ||
+        reused.length != plan.reusedBlocks.length ||
+        missing.intersection(reused).isNotEmpty ||
+        missing.union(reused).length != manifest.blockCount ||
+        [...missing, ...reused].any(
+          (index) => index < 0 || index >= manifest.blockCount,
+        )) {
+      throw ArgumentError('delta plan has invalid or overlapping block indexes');
+    }
+
+    await outputFile.parent.create(recursive: true);
+    final handle = await outputFile.open(mode: FileMode.write);
+    final accepted = <int>{};
+    try {
+      await handle.truncate(manifest.totalBytes);
+      for (final index in plan.reusedBlocks) {
+        final block = await readReusedBlock(index);
+        if (block == null ||
+            block.length != manifest.blockLength(index) ||
+            await const ArchiveIntegrity().leafHashHex(index, block) !=
+                manifest.archive.blockHashesHex[index] ||
+            await const DeltaBlocks().contentHashHex(block) !=
+                manifest.contentHashesHex[index]) {
+          throw StateError('reused block $index failed integrity verification');
+        }
+        await handle.setPosition(index * manifest.blockSize);
+        await handle.writeFrom(block);
+        accepted.add(index);
+      }
+      await handle.flush();
+    } catch (_) {
+      await handle.close();
+      if (await outputFile.exists()) await outputFile.delete();
+      rethrow;
+    }
+    await handle.close();
+    return FileDeltaAssembly._(
+      manifest: manifest,
+      plan: plan,
+      outputFile: outputFile,
+      accepted: accepted,
+    );
+  }
+
+  List<int> get stillMissing => [
+        for (final index in plan.missingBlocks)
+          if (!_accepted.contains(index)) index,
+      ];
+
+  Future<bool> acceptBlock(int index, List<int> bytes) {
+    final completer = Completer<bool>();
+    _writeTail = _writeTail.then((_) async {
+      try {
+        completer.complete(await _acceptBlockUnlocked(index, bytes));
+      } catch (error, stack) {
+        completer.completeError(error, stack);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<bool> _acceptBlockUnlocked(int index, List<int> bytes) async {
+    if (!plan.missingBlocks.contains(index)) return false;
+    if (_accepted.contains(index)) {
+      return bytes.length == manifest.blockLength(index) &&
+          await _delta.contentHashHex(bytes) == manifest.contentHashesHex[index] &&
+          await const ArchiveIntegrity().leafHashHex(index, bytes) ==
+              manifest.archive.blockHashesHex[index];
+    }
+    if (bytes.length != manifest.blockLength(index) ||
+        await _delta.contentHashHex(bytes) != manifest.contentHashesHex[index] ||
+        await const ArchiveIntegrity().leafHashHex(index, bytes) !=
+            manifest.archive.blockHashesHex[index]) {
+      return false;
+    }
+    final handle = await outputFile.open(mode: FileMode.append);
+    try {
+      await handle.setPosition(index * manifest.blockSize);
+      await handle.writeFrom(bytes);
+      await handle.flush();
+      _accepted.add(index);
+      return true;
+    } finally {
+      await handle.close();
+    }
+  }
+
+  /// Returns the verified file only after all blocks have arrived and the
+  /// streamed manifest exactly matches the sender's position-bound hashes.
+  Future<File?> finalizeVerified() async {
+    await _writeTail;
+    if (stillMissing.isNotEmpty || !await outputFile.exists()) return null;
+    if (await outputFile.length() != manifest.totalBytes) return null;
+    final actual = await const DeltaBlocks().buildManifestFromFile(
+      file: outputFile,
+      fileName: manifest.fileName,
+      blockSize: manifest.blockSize,
+    );
+    if (actual.totalBytes != manifest.totalBytes ||
+        actual.blockSize != manifest.blockSize ||
+        actual.archive.merkleRootHex != manifest.archive.merkleRootHex ||
+        actual.archive.blockHashesHex.length !=
+            manifest.archive.blockHashesHex.length) {
+      return null;
+    }
+    for (var i = 0; i < actual.archive.blockCount; i++) {
+      if (actual.archive.blockHashesHex[i] !=
+          manifest.archive.blockHashesHex[i]) {
+        return null;
+      }
+    }
+    return outputFile;
+  }
 }
