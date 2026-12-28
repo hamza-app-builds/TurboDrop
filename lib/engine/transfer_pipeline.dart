@@ -603,7 +603,7 @@ class PipelineReceiver {
     required this.journal,
     required this.fileId,
     required this.assembly,
-    required DateTime Function() this._clock,
+    required this._clock,
   });
 
   final MutualPairingSession session;
