@@ -485,7 +485,11 @@ void main() {
       var active = 0;
       var peakActive = 0;
       final secureSessions = <String, SecretKey>{};
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final server = await HttpServer.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+        backlog: 128,
+      );
       addTearDown(() => server.close(force: true));
       server.listen((req) async {
         if (req.uri.path == '/api/turbodrop/secure-session') {
@@ -534,7 +538,9 @@ void main() {
               chunkIndex: chunkIndex,
             );
             expect(plaintext, isNotEmpty);
-            await Future<void>.delayed(const Duration(milliseconds: 100));
+            // Hold each accepted request long enough to observe the full
+            // concurrent batch rather than measuring loopback scheduling jitter.
+            await Future<void>.delayed(const Duration(milliseconds: 500));
             req.response.statusCode = HttpStatus.ok;
             req.response.write('{"ok":true}');
             await req.response.close();
