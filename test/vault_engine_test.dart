@@ -259,7 +259,7 @@ void main() {
     addTearDown(() async {
       if (await tempDir.exists()) await tempDir.delete(recursive: true);
     });
-    final vaultDir = Directory(tempDir.path + '/vault');
+    final vaultDir = Directory('${tempDir.path}/vault');
     await vaultDir.create(recursive: true);
     const pin = '2468';
     final payload = Uint8List.fromList(
@@ -285,8 +285,8 @@ void main() {
       ),
       pin: pin,
     );
-    final blobFile = File(vaultDir.path + '/legacy_entry.tdv');
-    final indexFile = File(vaultDir.path + '/vault_main_index.tdv2');
+    final blobFile = File('${vaultDir.path}/legacy_entry.tdv');
+    final indexFile = File('${vaultDir.path}/vault_main_index.tdv2');
     await blobFile.writeAsBytes(legacyBlob, flush: true);
     await indexFile.writeAsBytes(legacyIndex, flush: true);
 
@@ -339,7 +339,7 @@ void main() {
     addTearDown(() async {
       if (await tempDir.exists()) await tempDir.delete(recursive: true);
     });
-    final vaultDir = Directory(tempDir.path + '/vault');
+    final vaultDir = Directory('${tempDir.path}/vault');
     await vaultDir.create(recursive: true);
     const pin = '8642';
     final payload = Uint8List.fromList(List<int>.generate(1024, (i) => i & 0xFF));
@@ -360,7 +360,7 @@ void main() {
     final truncatedBlob = Uint8List.fromList(
       completeBlob.sublist(0, TurboVaultCipher.headerLength),
     );
-    final blobFile = File(vaultDir.path + '/truncated_entry.tdv');
+    final blobFile = File('${vaultDir.path}/truncated_entry.tdv');
     await blobFile.writeAsBytes(truncatedBlob, flush: true);
     final indexBytes = await TurboVaultCipher.encryptBytes(
       plainBytes: Uint8List.fromList(
@@ -368,7 +368,7 @@ void main() {
       ),
       pin: pin,
     );
-    await File(vaultDir.path + '/vault_main_index.tdv2')
+    await File('${vaultDir.path}/vault_main_index.tdv2')
         .writeAsBytes(indexBytes, flush: true);
 
     final engine = VaultEngine(keyStore: InMemoryVaultMasterKeyStore());
