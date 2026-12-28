@@ -136,10 +136,12 @@ void main() {
         decoyMode: false,
       );
 
-      // 1. Encrypted file on disk must use TDV2 AES-256-GCM container (header + MAC tags).
+      // 1. New encrypted files use TDV3 AES-256-GCM plus the device master key.
       final blobFile = File('$vaultDir/${entry.id}.tdv');
       final diskBytes = await blobFile.readAsBytes();
-      expect(utf8.decode(diskBytes.sublist(0, 4)), 'TDV2');
+      expect(utf8.decode(diskBytes.sublist(0, 4)), 'TDV3');
+      final deviceKey = await keyStore.readKey();
+      expect(deviceKey, hasLength(32));
       expect(diskBytes.length, greaterThan(sampleMedia.length));
       expect(diskBytes, isNot(equals(sampleMedia)));
 
@@ -154,6 +156,7 @@ void main() {
         () => TurboVaultCipher.decryptBytes(
           containerBytes: diskBytes,
           pin: '1111',
+          deviceKey: deviceKey,
         ),
         throwsA(isA<SecretBoxAuthenticationError>()),
       );
@@ -165,11 +168,33 @@ void main() {
         () => TurboVaultCipher.decryptBytes(
           containerBytes: tampered,
           pin: '2026',
+          deviceKey: deviceKey,
         ),
         throwsA(isA<SecretBoxAuthenticationError>()),
       );
 
-      // 5. In-memory decrypt with correct PIN matches original byte-for-byte.
+      // A different device key must fail even when the PIN is correct.
+      await expectLater(
+        () => TurboVaultCipher.decryptBytes(
+          containerBytes: diskBytes,
+          pin: '2026',
+          deviceKey: Uint8List(32),
+        ),
+        throwsA(isA<SecretBoxAuthenticationError>()),
+      );
+
+      // TDV2 remains readable for backwards compatibility, but new writes use TDV3.
+      final legacyV2 = await TurboVaultCipher.encryptBytes(
+        plainBytes: Uint8List.fromList([1, 2, 3]),
+        pin: '2026',
+      );
+      expect(utf8.decode(legacyV2.sublist(0, 4)), 'TDV2');
+      expect(
+        await TurboVaultCipher.decryptBytes(containerBytes: legacyV2, pin: '2026'),
+        equals([1, 2, 3]),
+      );
+
+      // 5. In-memory decrypt with correct PIN and device key matches original byte-for-byte.
       final decrypted = await engine.decryptBytesInMemory(
         entry: entry,
         pin: '2026',
@@ -216,11 +241,24 @@ void main() {
         await engine.loadEntries(decoyMode: false, pin: '2026'),
         isEmpty,
       );
+
+      // Removing the platform key must never silently create a replacement
+      // while a TDV3 index/blob still exists.
+      await keyStore.deleteKey();
+      final missingKeyEngine = VaultEngine(keyStore: keyStore);
+      addTearDown(missingKeyEngine.dispose);
+      await expectLater(
+        () => missingKeyEngine.initialize(rootDir: vaultDir, pin: '2026'),
+        throwsA(isA<StateError>()),
+      );
     },
   );
 
   test('biometric prompt alone cannot unlock a PIN-derived vault key', () async {
-    final controller = AppController(autoStartServer: false);
+    final controller = AppController(
+      autoStartServer: false,
+      vaultKeyStore: InMemoryVaultMasterKeyStore(),
+    );
     addTearDown(controller.dispose);
 
     expect(await controller.unlockVaultWithBiometric(), isFalse);
