@@ -865,7 +865,7 @@ class AppController extends ChangeNotifier {
           incoming.savedPath,
         );
         appBundleVerified = AppBundleTransferPolicy.hasConsistentBundleIdentity(
-          nativeVerificationPassed: verification.valid,
+          nativeIntegrityCheckPassed: verification.valid,
           packageName: verification.packageName,
           signerSha256: verification.signerSha256,
           apkCount: verification.apkCount,
