@@ -85,3 +85,8 @@ The P2P integration test now verifies that both incoming session-manifest creati
 
 ## Feature-claim corrections (2026-12-28)
 The settings screen no longer claims LAN transfers are end-to-end encrypted: it states that AES-256-GCM applies to Vault data at rest and that LAN transfer E2E encryption is not yet implemented. HEIC/MOV conversion and perceptual video-shrink switches are disabled until real pipelines and tests exist. The AI engine documentation now describes deterministic heuristics rather than implying a general AI model. TD-001 and TD-018 remain open.
+
+
+## Mandatory functional integration and model-evidence contract (2026-12-28)
+
+See docs/FEATURE_ACCEPTANCE_CONTRACT.md and docs/LOCAL_MODEL_INVENTORY.md. Every user-visible feature must be connected from its actual UI entry point through production engine/native/network/persistence paths and tested end-to-end. Isolated protocol primitives, placeholders, mocks, dependency declarations, and static checks remain PARTIAL. A model may be called bundled/active only when its bytes, provenance, license, checksum, runtime inference path, labelled accuracy benchmark, and physical-device latency are evidenced. The inventory currently verifies only the Arabic Tesseract asset bytes; it does not yet certify OCR accuracy or performance. ML Kit, MobileFaceNet, EfficientNet-Lite, mini CLIP, Whisper, and Arabic embeddings are explicitly not claimed as bundled/active.

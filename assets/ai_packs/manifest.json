@@ -21,12 +21,19 @@
       "execution": "tesseract_lstm",
       "modelBacked": true,
       "modelFile": "assets/tessdata/ara.traineddata",
-      "languages": ["ara"],
-      "platforms": ["android", "ios"],
+      "languages": [
+        "ara"
+      ],
+      "platforms": [
+        "android",
+        "ios"
+      ],
       "maxImageBytes": 20971520,
       "bundledInLite": true,
       "bundledInUltra": true,
-      "modules": ["ocr_ar"]
+      "modules": [
+        "ocr_ar"
+      ]
     }
   ],
   "notBundled": [
@@ -39,6 +46,12 @@
     "offline_translation",
     "perceptual_video_compression",
     "heic_transcoding",
-    "arabic_semantic_search"
+    "arabic_semantic_search",
+    "ml_kit_models_unverified",
+    "mobilefacenet",
+    "efficientnet_lite",
+    "mini_clip",
+    "whisper",
+    "arabic_embedding_model"
   ]
 }
