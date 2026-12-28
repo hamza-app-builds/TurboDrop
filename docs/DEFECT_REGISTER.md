@@ -212,7 +212,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Evidence: CI runs apksigner verification and prints certificates, but workflow does not compare signer SHA-256 against a pinned expected fingerprint or previous official release.
 - Required fix: pin expected certificate fingerprint in protected configuration; compare every APK; verify key alias/rotation policy and reproducible artifact hashes.
 - Acceptance: CI fails on wrong/debug/unexpected signer; compare APK cert fingerprint with last approved release.
-- Status: [ ] OPEN
+- Status: [~] PARTIAL — CI signer-to-keystore comparison and APK checksums implemented; clean CI proof and comparison with a previously approved release certificate remain outstanding.
 
 ### TD-028 — APK artifacts exist, but no public/direct release was published
 - Severity: MEDIUM
@@ -227,7 +227,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Mitigation: restored descriptive names for analysis, tests, Linux/Web build and packaging steps. The remaining platform steps and artifact checksum/diagnostic coverage still need review.
 - Required fix: restore meaningful step names throughout, add explicit artifact checksums and diagnostic output while preserving branch/PR triggers and no automatic public release.
 - Acceptance: workflow review and a clean full CI run.
-- Status: [~] PARTIAL — several ambiguous steps renamed; checksum/diagnostic coverage and clean full CI run remain open.
+- Status: [~] PARTIAL — meaningful step names and Android signer/checksum artifacts are now present; broader per-platform diagnostics and a clean full CI run remain open.
 
 ### TD-030 — No single enforced quality gate / permanent defect ledger existed
 - Severity: HIGH (process)
