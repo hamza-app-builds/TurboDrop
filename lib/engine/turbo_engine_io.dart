@@ -8,6 +8,7 @@ import 'package:cryptography/cryptography.dart';
 
 import '../core/models.dart';
 import 'resilient_download_manager.dart';
+import 'request_rate_limiter.dart';
 import 'turbo_engine.dart';
 import 'turbo_engine_stub.dart';
 import '../platform/native_bridge.dart';
@@ -26,6 +27,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
   Timer? _beaconTimer;
 
   final Random _secureRng = Random.secure();
+  final SlidingWindowRateLimiter _requestRateLimiter =
+      SlidingWindowRateLimiter(maxRequests: 1200, window: Duration(seconds: 10));
   final Set<String> _pausedTransfers = {};
   final Map<String, ResilientDownloadManager> _activeDownloadManagers = {};
 
@@ -1303,6 +1306,27 @@ class _IoTurboEngine implements TurboEnginePlatform {
     if (!_isAuthorized(req)) {
       await _sendUnauthorized(req);
       return;
+    }
+
+    // Bound authenticated write bursts per remote peer without throttling
+    // ordinary discovery, reads, or the 20-lane download path.
+    final isWriteBurstRoute = req.method == 'POST' &&
+        (path == '/api/turbodrop/session-start' ||
+         path == '/api/turbodrop/upload-chunk' ||
+         path == '/api/turbodrop/commit-upload');
+    if (isWriteBurstRoute) {
+      final remoteKey = req.connectionInfo?.remoteAddress.address ?? 'unknown';
+      if (!_requestRateLimiter.allow(remoteKey)) {
+        req.response.statusCode = HttpStatus.tooManyRequests;
+        req.response.headers.set(HttpHeaders.retryAfterHeader, '10');
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({
+          'ok': false,
+          'error': 'Too many transfer write requests; retry shortly.',
+        }));
+        await req.response.close();
+        return;
+      }
     }
 
     if (path == '/api/turbodrop/download-ticket' && req.method == 'POST') {
