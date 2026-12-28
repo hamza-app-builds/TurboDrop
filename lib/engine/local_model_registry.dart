@@ -183,7 +183,7 @@ const List<LocalModelSpec> localModelCatalog = [
     expectedBytes: 1432056,
     expectedSha256:
         'e3206d3dc87fd50c24a0fb9f01838615911d25168f4e64415244b67d2bb3e729',
-    platforms: {'android', 'ios'},
+    platforms: {'android', 'ios', 'linux'},
     prerequisites: [],
   ),
   LocalModelSpec(
