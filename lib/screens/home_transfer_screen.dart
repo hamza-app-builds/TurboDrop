@@ -767,26 +767,14 @@ class HomeTransferScreen extends StatelessWidget {
                       ),
                     ),
                     TextButton.icon(
-                      onPressed: () => controller.toggleTrustedPeer(peer.id),
-                      icon: Icon(
-                        peer.isTrusted
-                            ? Icons.verified_user_rounded
-                            : Icons.add_moderator_outlined,
-                        size: 16,
-                        color: peer.isTrusted
-                            ? theme.success
-                            : theme.textSecondary,
-                      ),
+                      // A visual trust toggle is not cryptographic identity.
+                      // Keep it unavailable until persistent verification and
+                      // revocation are implemented end-to-end.
+                      onPressed: null,
+                      icon: const Icon(Icons.lock_outline_rounded, size: 16),
                       label: Text(
-                        peer.isTrusted
-                            ? s.t('دائرة ثقة', 'Trusted')
-                            : s.t('إضافة للثقة', 'Trust'),
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: peer.isTrusted
-                              ? theme.success
-                              : theme.textSecondary,
-                        ),
+                        s.t('الثقة الآمنة غير متاحة بعد', 'Secure trust unavailable'),
+                        style: const TextStyle(fontSize: 11),
                       ),
                     ),
                   ],
