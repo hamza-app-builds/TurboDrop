@@ -1495,7 +1495,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
     final isSecureUploadRoute = req.headers.value('x-turbo-secure-version') == '1' &&
         ((path == '/api/turbodrop/upload-status' && req.method == 'GET') ||
          (path == '/api/turbodrop/upload-chunk' && req.method == 'POST') ||
-         (path == '/api/turbodrop/commit-upload' && req.method == 'POST'));
+         (path == '/api/turbodrop/commit-upload' && req.method == 'POST') ||
+         (path == '/api/turbodrop/secure-session-close' && req.method == 'POST'));
     if (isPairingProofRoute) {
       final hasPairingProof = req.headers.value('x-turbo-pairing-proof') != null;
       if (hasPairingProof) {
@@ -1525,7 +1526,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
                   req.headers.value('x-turbo-parallel-streams') ?? '',
                   req.headers.value('x-chunk-crc32') ?? '',
                 ].join('|')
-              : (req.headers.value('x-turbo-commit-context') ?? '');
+              : path == '/api/turbodrop/commit-upload'
+                  ? (req.headers.value('x-turbo-commit-context') ?? '')
+                  : 'close';
       if (!await _verifySecureUploadProof(req, uploadId, detail)) {
         await _sendUnauthorized(req);
         return;
@@ -1540,6 +1543,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     final isWriteBurstRoute = req.method == 'POST' &&
         (path == '/api/turbodrop/session-start' ||
          path == '/api/turbodrop/secure-session' ||
+         path == '/api/turbodrop/secure-session-close' ||
          path == '/api/turbodrop/upload-chunk' ||
          path == '/api/turbodrop/commit-upload');
     if (isWriteBurstRoute) {
@@ -1613,9 +1617,15 @@ class _IoTurboEngine implements TurboEnginePlatform {
         );
         final now = DateTime.now();
         _incomingSecureSessions.removeWhere((_, value) => !now.isBefore(value.expiresAt));
+        if (!_incomingSecureSessions.containsKey(uploadId) &&
+            _incomingSecureSessions.length >= 32) {
+          req.response.statusCode = HttpStatus.tooManyRequests;
+          await req.response.close();
+          return;
+        }
         _incomingSecureSessions[uploadId] = (
           key: sessionKey,
-          expiresAt: DateTime.now().add(const Duration(minutes: 10)),
+          expiresAt: DateTime.now().add(const Duration(hours: 2)),
           nonceChunks: <String, int>{},
         );
         final serverPublicKeyB64 = base64Url.encode(serverEphemeral.publicKey);
@@ -1634,6 +1644,15 @@ class _IoTurboEngine implements TurboEnginePlatform {
         req.response.headers.contentType = ContentType.json;
         req.response.write(jsonEncode({'ok': false, 'error': 'Invalid secure-session request'}));
       }
+      await req.response.close();
+      return;
+    }
+
+    if (path == '/api/turbodrop/secure-session-close' && req.method == 'POST') {
+      final uploadId = req.headers.value('x-turbo-upload-id') ?? '';
+      _incomingSecureSessions.remove(uploadId);
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode({'ok': true}));
       await req.response.close();
       return;
     }
@@ -1805,7 +1824,21 @@ class _IoTurboEngine implements TurboEnginePlatform {
         'attachment; filename="$safeName"',
       );
 
+      final secureDownload = req.headers.value('x-turbo-secure-version') == '1';
+      final secureDownloadId = req.headers.value('x-turbo-download-id') ?? '';
+      final secureDownloadSession = secureDownload
+          ? _incomingSecureSessions[secureDownloadId]
+          : null;
+      if (secureDownload &&
+          (secureDownloadSession == null ||
+           !DateTime.now().isBefore(secureDownloadSession.expiresAt))) {
+        _incomingSecureSessions.remove(secureDownloadId);
+        req.response.statusCode = HttpStatus.preconditionFailed;
+        await req.response.close();
+        return;
+      }
       if (req.method == 'HEAD') {
+        if (secureDownload) req.response.headers.set('X-Turbo-Secure-Version', '1');
         req.response.headers.contentLength = totalLen;
         req.response.statusCode = HttpStatus.ok;
         await req.response.close();
@@ -1837,6 +1870,16 @@ class _IoTurboEngine implements TurboEnginePlatform {
         }
 
         final len = end - start + 1;
+        final downloadChunkSize = int.tryParse(
+          req.headers.value('x-turbo-download-chunk-size') ?? '',
+        ) ?? 0;
+        if (secureDownload &&
+            (downloadChunkSize < 1 || downloadChunkSize > _maxChunkBytes ||
+             start % downloadChunkSize != 0 || len > downloadChunkSize)) {
+          req.response.statusCode = HttpStatus.badRequest;
+          await req.response.close();
+          return;
+        }
         final raf = await file.open();
         try {
           await raf.setPosition(start);
@@ -1846,9 +1889,26 @@ class _IoTurboEngine implements TurboEnginePlatform {
             'Content-Range',
             'bytes $start-$end/$totalLen',
           );
-          req.response.headers.contentLength = chunkBytes.length;
           req.response.headers.set('X-Chunk-CRC32', Crc32.hex(chunkBytes));
-          req.response.add(chunkBytes);
+          if (secureDownload) {
+            final encrypted = await TurboDropPairingCrypto.encryptChunk(
+              sessionKey: secureDownloadSession!.key,
+              plaintext: chunkBytes,
+              transferId: secureDownloadId,
+              chunkIndex: start ~/ downloadChunkSize,
+            );
+            final wireBytes = Uint8List.fromList([
+              ...encrypted.nonce,
+              ...encrypted.mac,
+              ...encrypted.cipherText,
+            ]);
+            req.response.headers.set('X-Turbo-Secure-Version', '1');
+            req.response.headers.contentLength = wireBytes.length;
+            req.response.add(wireBytes);
+          } else {
+            req.response.headers.contentLength = chunkBytes.length;
+            req.response.add(chunkBytes);
+          }
           await req.response.close();
           return;
         } finally {
