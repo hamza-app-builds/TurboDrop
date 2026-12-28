@@ -59,7 +59,7 @@ class JournalFile {
 
   int blockLength(int index) {
     if (index < 0 || index >= blockCount) {
-      throw RangeError.index(index, this, 'index');
+      throw RangeError.range(index, 0, blockCount - 1, 'index');
     }
     final start = index * blockSize;
     final remaining = totalBytes - start;
@@ -178,9 +178,9 @@ class TransferSessionJournal {
     }
     final file = _file(fileId);
     if (index < 0 || index >= file.blockCount) {
-      throw RangeError.index(index, file, 'index');
+      throw RangeError.range(index, 0, file.blockCount - 1, 'index');
     }
-    final added = _verified[fileId]!.add(index);
+    final added = _verified.putIfAbsent(fileId, () => <int>{}).add(index);
     if (added) {
       _generation++;
       _updatedAt = now ?? DateTime.now();
