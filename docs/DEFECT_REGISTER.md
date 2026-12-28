@@ -181,7 +181,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Evidence: controller initializes `_trustedAutoAccept = true`; full enforcement at every receive/approval entry point has not been proven.
 - Required fix: default to approval-required unless a cryptographically trusted peer is explicitly configured; bind acceptance to verified identity and revocable policy.
 - Acceptance: untrusted peer, spoofed name/IP, expired trust, revoked trust and restart tests.
-- Status: [ ] OPEN
+- Status: [~] PARTIAL — default is fail-closed and the setter refuses to enable auto-accept before trusted-peer identity enforcement; receive-path audit and device tests remain open.
 
 ## Platform, release and quality process
 
