@@ -938,6 +938,9 @@ void main() {
     coordinator.markPeerComplete(peerA.id);
     coordinator.markPeerComplete(peerB.id);
 
+    // Keep the exact per-recipient transport error visible in CI diagnostics.
+    // ignore: avoid_print
+    print('MULTI_RECIPIENT_RESULTS: ${results.map((result) => 'success=${result.success}, error=${result.errorMessage}').join(' || ')}');
     expect(
       results.every((result) => result.success),
       isTrue,
