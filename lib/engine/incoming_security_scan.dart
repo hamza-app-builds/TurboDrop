@@ -153,8 +153,12 @@ class IncomingSecurityScanner {
       findings.add(const ScanFinding('apk_not_zip', ScanSeverity.critical,
           'ملف APK تالف أو مزيف: بنيته ليست حزمة صالحة.'));
     }
-    if (_archiveExts.contains(ext) ||
-        const {'zip', 'rar', '7z', 'tar', 'gzip'}.contains(kind)) {
+    // APK is a ZIP container, but its dedicated manifest/dex/signer checks
+    // above are authoritative; an absent generic archive listing must not
+    // downgrade a verified APK to a generic unlisted-archive warning.
+    if (ext != 'apk' &&
+        (_archiveExts.contains(ext) ||
+            const {'zip', 'rar', '7z', 'tar', 'gzip'}.contains(kind))) {
       if (!_archiveExts.contains(ext) && ext != 'apk') {
         findings.add(ScanFinding('disguised_archive', ScanSeverity.warning,
             'المحتوى أرشيف ($kind) رغم امتداد .$ext.'));
