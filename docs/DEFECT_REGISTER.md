@@ -56,14 +56,14 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 
 ### TD-007 — Vault failed-attempt lockout persistence is unproven
 - Severity: HIGH
-- Evidence: controller has in-memory failed-attempt and lockout fields; persistence and tamper resistance across process death/reboot were not demonstrated.
+- Evidence (code audit, 2026-12-28): `AppController` stores `_failedVaultAttempts` and `_vaultLockoutUntil` only as in-memory fields. `unlockVaultWithPin` increments after failed verification and applies exponential delay from 30 seconds up to 900 seconds after five failures, but successful PIN entry resets both fields. There is no persistence or device-bound tamper-resistant counter, so process death/restart resets the protection. `pubspec.yaml` has no secure-storage dependency; plain SharedPreferences would not be an acceptable substitute for a security counter.
 - Required fix: enforce throttling in the vault engine/native secure boundary, persist tamper-resistant lockout state, rate-limit across app restarts, test decoy/main PIN paths.
 - Acceptance: repeated-attempt tests across process kill, reboot, clock changes and app-data restore.
 - Status: [ ] OPEN
 
 ### TD-008 — Session/QR credentials and local HTTP endpoints need a full threat review
 - Severity: HIGH
-- Evidence (route audit, 2026-12-28): QR bridge uses local HTTP and `/ios?token=...`; `/api/turbodrop/info` and `/api/localsend/v2/info` are intentionally unauthenticated discovery endpoints; `OPTIONS` returns before authorization; the remaining routes pass through `_isAuthorized` (session token header, with query-token exception only for `/ios`, plus 60-second in-memory download tickets). Vault stream is loopback-only with a token path. This is an initial inventory, not a completed route-by-route threat review; origin policy, CSRF, rate limiting, replay and log redaction remain unverified.
+- Evidence (route/CORS audit, 2026-12-28): QR bridge uses local HTTP and `/ios?token=...`; `/api/turbodrop/info` and `/api/localsend/v2/info` are intentionally unauthenticated discovery endpoints; `OPTIONS` returns 204 before authorization. CORS emits `Access-Control-Allow-Origin` only for the exact current LAN origin and loopback origins on the listener port; foreign origins receive no allow-origin header. Remaining routes pass through `_isAuthorized` (session token header, with query-token exception only for `/ios`, plus 60-second in-memory download tickets). Vault stream is loopback-only with a token path. This is an initial inventory, not a completed route-by-route threat review; CSRF beyond browser CORS, rate limiting, replay and log redaction remain unverified.
 - Required fix: inventory every listener/route, enforce interface binding, authorization, origin/CSRF protections where browser-facing, expiry, rate limits and log redaction.
 - Acceptance: automated route matrix and LAN adversarial tests.
 - Status: [ ] OPEN
