@@ -1140,6 +1140,7 @@ class AppController extends ChangeNotifier {
                 break;
               }
             }
+            coordinator.markPeerComplete(peer.id);
             return peerSucceeded;
           } catch (error) {
             coordinator.markPeerFailed(peer.id);
