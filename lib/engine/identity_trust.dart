@@ -141,7 +141,7 @@ class PairingBootstrap {
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('Corrupt pairing QR.');
     }
-    final decodedMap = decoded as Map<String, dynamic>;
+    final decodedMap = decoded;
     List<int> bytes(String key) {
       final v = decodedMap[key];
       if (v is! String) throw const FormatException('Corrupt pairing QR.');
