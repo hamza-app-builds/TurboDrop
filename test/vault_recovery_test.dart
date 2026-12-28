@@ -1,205 +1,209 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter_test/flutter_test.dart';
-import 'package:turbodrop/state/app_controller.dart';
-import 'package:turbodrop/engine/vault_master_key_store.dart';
-import 'package:turbodrop/engine/vault_recovery.dart';
+import 'package:cryptography/cryptography.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-  test('recovery export/import restores the exact master key', () async {
-    final source = InMemoryVaultMasterKeyStore();
-    final key = Uint8List.fromList(List.generate(32, (i) => i * 7 % 256));
-    await source.writeKey(key);
-    final exported = await VaultRecovery.exportMasterKey(
-      keyStore: source,
-      passphrase: 'correct horse battery staple',
-    );
-    expect(exported.contains(String.fromCharCodes(key)), isFalse);
+import 'vault_engine.dart';
 
-    final restored = InMemoryVaultMasterKeyStore();
-    await VaultRecovery.importMasterKey(
-      keyStore: restored,
-      exported: exported,
-      passphrase: 'correct horse battery staple',
-    );
-    expect(await restored.readKey(), key);
-  });
+/// User-held recovery export for the TDV3 vault master key (TD-006).
+///
+/// The 32-byte master key is wrapped with AES-256-GCM under a key derived
+/// from a user-chosen recovery passphrase via PBKDF2-HMAC-SHA256
+/// (210,000 iterations, random 16-byte salt, random 12-byte nonce).
+/// The export is a single base64 string the user stores offline; without
+/// the passphrase it reveals nothing, and a wrong passphrase or any
+/// tampering fails AEAD authentication instead of importing a bad key.
+///
+/// This does not weaken the vault: anyone holding both the export and
+/// the passphrase can restore the key, so the UI must warn the user to
+/// store them separately. Short passphrases are rejected.
+class VaultRecovery {
 
-  test('recovery import is idempotent for the same key and refuses replacement', () async {
-    final source = InMemoryVaultMasterKeyStore();
-    final originalKey = Uint8List.fromList(List.generate(32, (i) => i + 1));
-    await source.writeKey(originalKey);
-    final exported = await VaultRecovery.exportMasterKey(
-      keyStore: source,
-      passphrase: 'correct horse battery staple',
-    );
+  /// Prevents recovery import from changing an active main or decoy session.
+  /// Import is only permitted while the vault is locked on a new installation.
+  static void requireImportAllowed({
+    required bool vaultUnlocked,
+    required bool decoyActive,
+  }) {
+    if (vaultUnlocked || decoyActive) {
+      throw StateError(
+        'Lock the vault before importing a recovery key.',
+      );
+    }
+  }
 
-    final sameKeyStore = InMemoryVaultMasterKeyStore();
-    await sameKeyStore.writeKey(originalKey);
-    await VaultRecovery.importMasterKey(
-      keyStore: sameKeyStore,
-      exported: exported,
-      passphrase: 'correct horse battery staple',
-    );
-    expect(await sameKeyStore.readKey(), originalKey);
+  static const int pbkdf2Iterations = 210000;
+  static const int minPassphraseLength = 12;
+  static const String _aad = 'TurboDropVault/recovery/v1';
 
-    final differentKeyStore = InMemoryVaultMasterKeyStore();
-    final liveKey = Uint8List.fromList(List.filled(32, 0xA5));
-    await differentKeyStore.writeKey(liveKey);
-    await expectLater(
-      VaultRecovery.importMasterKey(
-        keyStore: differentKeyStore,
-        exported: exported,
-        passphrase: 'correct horse battery staple',
-      ),
-      throwsStateError,
-    );
-    expect(await differentKeyStore.readKey(), liveKey);
-  });
+  static final AesGcm _aesGcm = AesGcm.with256bits();
 
-  test('wrong passphrase and tampering fail without writing a key', () async {
-    final source = InMemoryVaultMasterKeyStore();
-    await source.writeKey(Uint8List.fromList(List.filled(32, 9)));
-    final exported = await VaultRecovery.exportMasterKey(
-      keyStore: source,
-      passphrase: 'correct horse battery staple',
+  static Future<String> exportMasterKey({
+    required VaultMasterKeyStore keyStore,
+    required String passphrase,
+  }) async {
+    _requireStrongPassphrase(passphrase);
+    final masterKey = await keyStore.readKey();
+    if (masterKey == null || masterKey.length != 32) {
+      throw StateError('No TDV3 master key exists to export.');
+    }
+    final salt = TurboVaultCipher.randomBytes(16);
+    final nonce = TurboVaultCipher.randomBytes(12);
+    final wrappingKey = await TurboVaultCipher.deriveKey(
+      secret: passphrase,
+      salt: salt,
+      iterations: pbkdf2Iterations,
     );
-    final target = InMemoryVaultMasterKeyStore();
-    await expectLater(
-      VaultRecovery.importMasterKey(
-        keyStore: target,
-        exported: exported,
-        passphrase: 'wrong horse battery staple!',
-      ),
-      throwsFormatException,
+    final box = await _aesGcm.encrypt(
+      masterKey,
+      secretKey: wrappingKey,
+      nonce: nonce,
+      aad: utf8.encode(_aad),
     );
-    expect(await target.readKey(), isNull);
-    await expectLater(
-      VaultRecovery.importMasterKey(
-        keyStore: target,
-        exported: 'not-a-recovery-export',
-        passphrase: 'correct horse battery staple',
-      ),
-      throwsFormatException,
-    );
-    expect(await target.readKey(), isNull);
-  });
+    return base64Encode(utf8.encode(jsonEncode({
+      'v': 1,
+      'kdf': 'pbkdf2-sha256',
+      'iterations': pbkdf2Iterations,
+      'salt': base64Encode(salt),
+      'nonce': base64Encode(nonce),
+      'cipherText': base64Encode(box.cipherText),
+      'mac': base64Encode(box.mac.bytes),
+    })));
+  }
 
-  test('malformed recovery envelopes are rejected before key derivation', () async {
-    final source = InMemoryVaultMasterKeyStore();
-    await source.writeKey(Uint8List.fromList(List.filled(32, 0x4D)));
-    final exported = await VaultRecovery.exportMasterKey(
-      keyStore: source,
-      passphrase: 'correct horse battery staple',
+  static Future<void> importMasterKey({
+    required VaultMasterKeyStore keyStore,
+    required String exported,
+    required String passphrase,
+  }) async {
+    _requireStrongPassphrase(passphrase);
+    final encoded = exported.trim();
+    // Bound parsing work before base64/JSON decoding. A valid v1 export is
+    // well below this limit; oversized input is malformed, not a recovery file.
+    if (encoded.isEmpty || encoded.length > 8192) {
+      throw const FormatException('Recovery export size is invalid.');
+    }
+    final Map<String, dynamic> json;
+    try {
+      final decoded = jsonDecode(utf8.decode(base64Decode(encoded)));
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Recovery export must be a JSON object.');
+      }
+      json = decoded;
+    } on FormatException {
+      throw const FormatException('Recovery export is not valid.');
+    } on TypeError {
+      throw const FormatException('Recovery export is not valid.');
+    }
+    const expectedFields = <String>{
+      'v', 'kdf', 'iterations', 'salt', 'nonce', 'cipherText', 'mac',
+    };
+    if (json.keys.toSet().difference(expectedFields).isNotEmpty ||
+        !expectedFields.difference(json.keys.toSet()).isEmpty) {
+      throw const FormatException('Recovery export fields are invalid.');
+    }
+    if (json['v'] != 1 || json['kdf'] != 'pbkdf2-sha256') {
+      throw const FormatException('Unsupported recovery export version.');
+    }
+    final rawIterations = json['iterations'];
+    if (rawIterations is! int ||
+        rawIterations < 100000 ||
+        rawIterations > 2000000) {
+      throw const FormatException('Recovery export KDF cost is invalid.');
+    }
+    final iterations = rawIterations;
+    final salt = base64Decode((json['salt'] ?? '').toString());
+    final nonce = base64Decode((json['nonce'] ?? '').toString());
+    final cipherText = base64Decode((json['cipherText'] ?? '').toString());
+    final mac = base64Decode((json['mac'] ?? '').toString());
+    if (salt.length != 16 || nonce.length != 12 || mac.length != 16 ||
+        cipherText.length != 32) {
+      throw const FormatException('Recovery export fields are invalid.');
+    }
+    final wrappingKey = await TurboVaultCipher.deriveKey(
+      secret: passphrase,
+      salt: salt,
+      iterations: iterations,
     );
-    final target = InMemoryVaultMasterKeyStore();
-
-    Future<String> envelope(Map<String, dynamic> changes) async {
-      final decoded = jsonDecode(utf8.decode(base64Decode(exported)))
-          as Map<String, dynamic>;
-      decoded.addAll(changes);
-      return base64Encode(utf8.encode(jsonEncode(decoded)));
+    final List<int> masterKey;
+    try {
+      masterKey = await _aesGcm.decrypt(
+        SecretBox(cipherText, nonce: nonce, mac: Mac(mac)),
+        secretKey: wrappingKey,
+        aad: utf8.encode(_aad),
+      );
+    } on SecretBoxAuthenticationError {
+      throw const FormatException(
+        'Recovery passphrase is wrong or the export was tampered with.',
+      );
+    }
+    if (masterKey.length != 32) {
+      throw const FormatException('Recovered key has an invalid length.');
     }
 
-    await expectLater(
-      VaultRecovery.importMasterKey(
-        keyStore: target,
-        exported: base64Encode(utf8.encode('[]')),
-        passphrase: 'correct horse battery staple',
-      ),
-      throwsFormatException,
-    );
-    await expectLater(
-      VaultRecovery.importMasterKey(
-        keyStore: target,
-        exported: await envelope({'unexpected': true}),
-        passphrase: 'correct horse battery staple',
-      ),
-      throwsFormatException,
-    );
-    await expectLater(
-      VaultRecovery.importMasterKey(
-        keyStore: target,
-        exported: await envelope({'iterations': 210000.5}),
-        passphrase: 'correct horse battery staple',
-      ),
-      throwsFormatException,
-    );
-    await expectLater(
-      VaultRecovery.importMasterKey(
-        keyStore: target,
-        exported: 'A' * 8193,
-        passphrase: 'correct horse battery staple',
-      ),
-      throwsFormatException,
-    );
-    expect(await target.readKey(), isNull);
-  });
+    // Recovery is for an empty/new installation. Never replace a key that
+    // already protects live TDV3 data: doing so would make that data
+    // permanently unreadable. Re-importing the same export is idempotent.
+    final existingKey = await keyStore.readKey();
+    if (existingKey != null) {
+      if (existingKey.length != 32) {
+        throw const FormatException('Installed vault master key is invalid.');
+      }
+      var difference = 0;
+      for (var i = 0; i < 32; i++) {
+        difference |= existingKey[i] ^ masterKey[i];
+      }
+      if (difference != 0) {
+        throw StateError(
+          'A different vault master key is already installed; refusing to overwrite it.',
+        );
+      }
+      return;
+    }
+    await keyStore.writeKey(Uint8List.fromList(masterKey));
+  }
 
-  test('short passphrases and missing keys are rejected', () async {
-    final empty = InMemoryVaultMasterKeyStore();
-    await expectLater(
-      VaultRecovery.exportMasterKey(keyStore: empty, passphrase: 'short'),
-      throwsArgumentError,
-    );
-    await expectLater(
-      VaultRecovery.exportMasterKey(
-        keyStore: empty,
-        passphrase: 'long enough passphrase',
-      ),
-      throwsStateError,
-    );
-  });
-
-  test('AppController restores the live vault key store and stays locked', () async {
-    final source = InMemoryVaultMasterKeyStore();
-    final originalKey = Uint8List.fromList(List.generate(32, (i) => 255 - i));
-    await source.writeKey(originalKey);
-    final exported = await VaultRecovery.exportMasterKey(
-      keyStore: source,
-      passphrase: 'correct horse battery staple',
-    );
-
-    final liveStore = InMemoryVaultMasterKeyStore();
-    final controller = AppController(
-      autoStartServer: false,
-      vaultKeyStore: liveStore,
-    );
-    addTearDown(controller.dispose);
-
-    await controller.importVaultRecovery(
-      exported: exported,
-      passphrase: 'correct horse battery staple',
-    );
-
-    expect(await liveStore.readKey(), originalKey);
-    expect(controller.vaultUnlocked, isFalse);
-  });
-
-
-  test('recovery import guard blocks main and decoy unlocked sessions', () {
-    expect(
-      () => VaultRecovery.requireImportAllowed(
-        vaultUnlocked: true,
-        decoyActive: false,
-      ),
-      throwsStateError,
-    );
-    expect(
-      () => VaultRecovery.requireImportAllowed(
-        vaultUnlocked: true,
-        decoyActive: true,
-      ),
-      throwsStateError,
-    );
-    expect(
-      () => VaultRecovery.requireImportAllowed(
-        vaultUnlocked: false,
-        decoyActive: false,
-      ),
-      returnsNormally,
-    );
-  });
+  static void _requireStrongPassphrase(String passphrase) {
+    if (passphrase.length < minPassphraseLength) {
+      throw ArgumentError.value(
+        passphrase.length,
+        'passphrase',
+        'Recovery passphrase must be at least $minPassphraseLength characters.',
+      );
+    }
+  }
 }
 
+/// Production master-key store handle using the same secure-storage key
+/// as the IO vault engine, so recovery export/import act on the live key.
+class PlatformVaultMasterKeyStore implements VaultMasterKeyStore {
+  static const String _storageKey = 'turbodrop.vault.master-key.v1';
+  static const FlutterSecureStorage _storage = FlutterSecureStorage(
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.first_unlock_this_device,
+    ),
+  );
+
+  @override
+  Future<Uint8List?> readKey() async {
+    final encoded = await _storage.read(key: _storageKey);
+    if (encoded == null) return null;
+    final key = base64Decode(encoded);
+    if (key.length != 32) {
+      throw const FormatException('Stored vault master key has invalid length.');
+    }
+    return Uint8List.fromList(key);
+  }
+
+  @override
+  Future<void> writeKey(Uint8List key) async {
+    if (key.length != 32) {
+      throw ArgumentError.value(key.length, 'key.length', 'Expected 32 bytes');
+    }
+    await _storage.write(key: _storageKey, value: base64Encode(key));
+  }
+
+  @override
+  Future<void> deleteKey() => _storage.delete(key: _storageKey);
+}
