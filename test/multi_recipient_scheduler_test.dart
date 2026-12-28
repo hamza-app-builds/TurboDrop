@@ -107,6 +107,27 @@ void main() {
     expect(coordinator.pendingCount, 0);
   });
 
+  test('already-complete recipient releases admission for resumed peers', () async {
+    final coordinator = MultiRecipientChunkCoordinator(
+      expectedPeerIds: {'peer-A', 'peer-B'},
+      maxConcurrentChunks: 1,
+    );
+    coordinator.markPeerComplete('peer-A');
+    var executed = false;
+    await coordinator.schedule(
+      const RecipientChunkTask(
+        peerId: 'peer-B',
+        sessionId: 'session-B',
+        payloadId: 'payload-B',
+        chunkIndex: 0,
+      ),
+      () async {
+        executed = true;
+      },
+    );
+    expect(executed, isTrue);
+  });
+
   test('failed recipient releases the admission gate for healthy peers', () async {
     final coordinator = MultiRecipientChunkCoordinator(
       expectedPeerIds: {'peer-A', 'peer-B'},
