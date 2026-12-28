@@ -60,7 +60,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
   final Map<String, DateTime> _incomingUploadTouchedAt = {};
   final Map<String, Future<void>> _incomingUploadLocks = {};
   final Map<String, ({String fileName, DateTime expiresAt})> _downloadTickets = {};
-  final Map<String, ({SecretKey key, DateTime expiresAt})> _incomingSecureSessions = {};
+  final Map<String, ({SecretKey key, DateTime expiresAt, Map<String, int> nonceChunks})> _incomingSecureSessions = {};
 
   Future<T> _withIncomingUploadLock<T>(
     String uploadId,
@@ -1796,6 +1796,15 @@ class _IoTurboEngine implements TurboEnginePlatform {
           await req.response.close();
           return;
         }
+        final nonceKey = wireBytes.take(12).map((value) => value.toRadixString(16).padLeft(2, '0')).join();
+        final nonceOwner = secureSession.nonceChunks[nonceKey];
+        if (nonceOwner != null && nonceOwner != chunkIdx) {
+          req.response.statusCode = HttpStatus.conflict;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({'ok': false, 'error': 'AEAD nonce reuse across chunk indices rejected.'}));
+          await req.response.close();
+          return;
+        }
         try {
           bytes = await TurboDropPairingCrypto.decryptChunk(
             sessionKey: secureSession.key,
@@ -1807,6 +1816,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
             transferId: uploadId,
             chunkIndex: chunkIdx,
           );
+          secureSession.nonceChunks[nonceKey] = chunkIdx;
         } catch (_) {
           req.response.statusCode = HttpStatus.badRequest;
           req.response.headers.contentType = ContentType.json;
@@ -2400,6 +2410,7 @@ setInterval(loadFiles, 5000);
         _incomingSecureSessions[uploadId] = (
           key: sessionKey,
           expiresAt: DateTime.now().add(const Duration(minutes: 10)),
+          nonceChunks: <String, int>{},
         );
         req.response.headers.contentType = ContentType.json;
         req.response.write(jsonEncode({
