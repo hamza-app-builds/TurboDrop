@@ -238,6 +238,11 @@ void main() {
       expect(iosHtml.contains('Math.min(20'), isTrue);
       expect(iosHtml.contains('/api/turbodrop/upload-status'), isTrue);
       expect(iosHtml.contains('Promise.allSettled'), isTrue);
+      // 429 throttling must honor the server's Retry-After instead of
+      // retrying earlier than the advertised 10-second window.
+      expect(iosHtml.contains("r.headers.get('Retry-After')"), isTrue);
+      expect(iosHtml.contains('retryAfterMs'), isTrue);
+      expect(iosHtml.contains('Math.min(60000'), isTrue);
       expect(iosHtml.contains('expectedCrc32'), isTrue);
       expect(iosHtml.contains(status.sessionToken), isFalse);
       expect(iosHtml.contains('const TOKEN'), isFalse);
