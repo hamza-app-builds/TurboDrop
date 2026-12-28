@@ -91,6 +91,42 @@ void main() {
     expect(await File(p.join(root.path, 'escape.txt')).exists(), isFalse);
   });
 
+  test('rejects absolute, drive-qualified, and backslash traversal archive paths', () async {
+    final root = await Directory.systemTemp.createTemp('turbodrop_hostile_paths_');
+    addTearDown(() => root.delete(recursive: true));
+
+    final hostilePaths = <String>[
+      '/absolute/escape.txt',
+      r'C:\\Windows\\escape.txt',
+      r'..\\..\\escape.txt',
+    ];
+
+    for (var index = 0; index < hostilePaths.length; index++) {
+      final archivePath = p.join(root.path, 'hostile_$index.zip');
+      final writer = await createArchiveFile(
+        archivePath,
+        format: const ZipWriteFormat(),
+        options: const ArchiveWriteOptions(allowUnsafePaths: true),
+      );
+      await writer.addBytes(
+        ArchiveEntrySpec(path: hostilePaths[index]),
+        Uint8List.fromList('blocked'.codeUnits),
+      );
+      await writer.close();
+
+      await expectLater(
+        ArchiveManagerService.extractArchive(
+          archivePath: archivePath,
+          destinationDirectory: p.join(root.path, 'out_$index'),
+        ),
+        throwsA(isA<FormatException>()),
+      );
+    }
+
+    expect(await File(p.join(root.path, 'absolute', 'escape.txt')).exists(), isFalse);
+    expect(await File(p.join(root.path, 'escape.txt')).exists(), isFalse);
+  });
+
   test('rejects extraction through an existing symlink directory', () async {
     final root = await Directory.systemTemp.createTemp('turbodrop_archive_');
     addTearDown(() => root.delete(recursive: true));
