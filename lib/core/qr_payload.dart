@@ -109,7 +109,8 @@ class TurboQrPayload {
       }
       if (!_isValidIpv4(ip)) return null;
       final mode = _decodeSpeed(uri.queryParameters['mode'] ?? '');
-      final tok = (uri.queryParameters['tok'] ?? '').trim();
+      // TD-003: legacy `tok` session tokens in QR codes are no longer
+      // accepted; only the 60-second one-use ticket pairs a device.
       final ticket = (uri.queryParameters['ticket'] ?? '').trim();
       final ssid = (uri.queryParameters['ssid'] ?? '').trim();
       final pass = (uri.queryParameters['pass'] ?? '').trim();
@@ -120,7 +121,6 @@ class TurboQrPayload {
         deviceName: name.isEmpty ? 'TurboDrop Peer' : name,
         role: role,
         speedProfile: mode,
-        sessionToken: tok,
         pairingTicket: ticket,
         hotspotSsid: ssid,
         hotspotPassword: pass,
@@ -128,7 +128,7 @@ class TurboQrPayload {
       );
     }
 
-    // Support the new one-use ticket URL and legacy token URLs during migration.
+    // One-use ticket URLs only; legacy `token=` URLs carry no credential.
     if ((uri.scheme == 'http' || uri.scheme == 'https') &&
         uri.host.isNotEmpty) {
       return TurboQrPayload(
@@ -137,7 +137,6 @@ class TurboQrPayload {
         deviceName: 'TurboDrop Peer',
         role: 'receive',
         speedProfile: SpeedProfile.hyperTurbo,
-        sessionToken: (uri.queryParameters['token'] ?? '').trim(),
         pairingTicket: (uri.queryParameters['ticket'] ?? '').trim(),
       );
     }

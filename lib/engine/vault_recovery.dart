@@ -1,0 +1,151 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:cryptography/cryptography.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'vault_engine.dart';
+import 'vault_master_key_store.dart';
+
+/// User-held recovery export for the TDV3 vault master key (TD-006).
+///
+/// The 32-byte master key is wrapped with AES-256-GCM under a key derived
+/// from a user-chosen recovery passphrase via PBKDF2-HMAC-SHA256
+/// (210,000 iterations, random 16-byte salt, random 12-byte nonce).
+/// The export is a single base64 string the user stores offline; without
+/// the passphrase it reveals nothing, and a wrong passphrase or any
+/// tampering fails AEAD authentication instead of importing a bad key.
+///
+/// This does not weaken the vault: anyone holding both the export and
+/// the passphrase can restore the key, so the UI must warn the user to
+/// store them separately. Short passphrases are rejected.
+class VaultRecovery {
+  static const int pbkdf2Iterations = 210000;
+  static const int minPassphraseLength = 12;
+  static const String _aad = 'TurboDropVault/recovery/v1';
+
+  static final AesGcm _aesGcm = AesGcm.with256bits();
+
+  static Future<String> exportMasterKey({
+    required VaultMasterKeyStore keyStore,
+    required String passphrase,
+  }) async {
+    _requireStrongPassphrase(passphrase);
+    final masterKey = await keyStore.readKey();
+    if (masterKey == null || masterKey.length != 32) {
+      throw StateError('No TDV3 master key exists to export.');
+    }
+    final salt = TurboVaultCipher.randomBytes(16);
+    final nonce = TurboVaultCipher.randomBytes(12);
+    final wrappingKey = await TurboVaultCipher.deriveKey(
+      secret: passphrase,
+      salt: salt,
+      iterations: pbkdf2Iterations,
+    );
+    final box = await _aesGcm.encrypt(
+      masterKey,
+      secretKey: wrappingKey,
+      nonce: nonce,
+      aad: utf8.encode(_aad),
+    );
+    return base64Encode(utf8.encode(jsonEncode({
+      'v': 1,
+      'kdf': 'pbkdf2-sha256',
+      'iterations': pbkdf2Iterations,
+      'salt': base64Encode(salt),
+      'nonce': base64Encode(nonce),
+      'cipherText': base64Encode(box.cipherText),
+      'mac': base64Encode(box.mac.bytes),
+    })));
+  }
+
+  static Future<void> importMasterKey({
+    required VaultMasterKeyStore keyStore,
+    required String exported,
+    required String passphrase,
+  }) async {
+    _requireStrongPassphrase(passphrase);
+    final Map<String, dynamic> json;
+    try {
+      json = jsonDecode(utf8.decode(base64Decode(exported.trim())))
+          as Map<String, dynamic>;
+    } on FormatException {
+      throw const FormatException('Recovery export is not valid.');
+    }
+    if (json['v'] != 1 || json['kdf'] != 'pbkdf2-sha256') {
+      throw const FormatException('Unsupported recovery export version.');
+    }
+    final iterations = (json['iterations'] as num?)?.toInt() ?? 0;
+    if (iterations < 100000 || iterations > 2000000) {
+      throw const FormatException('Recovery export KDF cost is invalid.');
+    }
+    final salt = base64Decode((json['salt'] ?? '').toString());
+    final nonce = base64Decode((json['nonce'] ?? '').toString());
+    final cipherText = base64Decode((json['cipherText'] ?? '').toString());
+    final mac = base64Decode((json['mac'] ?? '').toString());
+    if (salt.length != 16 || nonce.length != 12 || mac.length != 16) {
+      throw const FormatException('Recovery export fields are invalid.');
+    }
+    final wrappingKey = await TurboVaultCipher.deriveKey(
+      secret: passphrase,
+      salt: salt,
+      iterations: iterations,
+    );
+    final List<int> masterKey;
+    try {
+      masterKey = await _aesGcm.decrypt(
+        SecretBox(cipherText, nonce: nonce, mac: Mac(mac)),
+        secretKey: wrappingKey,
+        aad: utf8.encode(_aad),
+      );
+    } on SecretBoxAuthenticationError {
+      throw const FormatException(
+        'Recovery passphrase is wrong or the export was tampered with.',
+      );
+    }
+    if (masterKey.length != 32) {
+      throw const FormatException('Recovered key has an invalid length.');
+    }
+    await keyStore.writeKey(Uint8List.fromList(masterKey));
+  }
+
+  static void _requireStrongPassphrase(String passphrase) {
+    if (passphrase.length < minPassphraseLength) {
+      throw ArgumentError.value(
+        passphrase.length,
+        'passphrase',
+        'Recovery passphrase must be at least $minPassphraseLength characters.',
+      );
+    }
+  }
+}
+
+/// Production master-key store handle using the same secure-storage key
+/// as the IO vault engine, so recovery export/import act on the live key.
+class PlatformVaultMasterKeyStore implements VaultMasterKeyStore {
+  static const String _storageKey = 'turbodrop.vault.master-key.v1';
+  static const FlutterSecureStorage _storage = FlutterSecureStorage(
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.first_unlock_this_device,
+    ),
+  );
+
+  @override
+  Future<Uint8List?> readKey() async {
+    final encoded = await _storage.read(key: _storageKey);
+    if (encoded == null) return null;
+    final key = base64Decode(encoded);
+    return key.length == 32 ? Uint8List.fromList(key) : null;
+  }
+
+  @override
+  Future<void> writeKey(Uint8List key) async {
+    if (key.length != 32) {
+      throw ArgumentError.value(key.length, 'key.length', 'Expected 32 bytes');
+    }
+    await _storage.write(key: _storageKey, value: base64Encode(key));
+  }
+
+  @override
+  Future<void> deleteKey() => _storage.delete(key: _storageKey);
+}

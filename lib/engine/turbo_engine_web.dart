@@ -29,6 +29,10 @@ class _WebTurboEngine implements TurboEnginePlatform {
   String get sessionToken => 'web-session';
 
   @override
+  @override
+  void setWebLaneLimit(int lanes) {}
+
+  @override
   void setTransferPaused(String transferId, bool paused) {
     if (paused) {
       _paused.add(transferId);

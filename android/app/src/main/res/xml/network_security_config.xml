@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TD-002: deny cleartext for the Android platform network stack
+     (WebView / Java URLConnection) app-wide. The Dart LAN transfer
+     engine uses raw dart:io sockets, which Android's cleartext policy
+     does not govern; its payload confidentiality is tracked under
+     TD-001 and is NOT claimed fixed by this config. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

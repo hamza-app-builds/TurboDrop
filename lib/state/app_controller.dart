@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,12 +12,22 @@ import '../core/models.dart';
 import '../core/qr_payload.dart';
 import '../core/themes.dart';
 import '../engine/ai_engine.dart';
+import '../engine/library_media_coordinator.dart';
+import '../engine/live_coordinator_feed.dart';
+import '../engine/pre_send_coordinator.dart';
+import '../engine/receive_open_coordinator.dart';
+import '../engine/smart_schedule.dart';
+import '../engine/transfer_pipeline.dart';
+import '../engine/vault_transfer_mode.dart';
+import '../engine/zero_data_guard.dart';
 import '../engine/download_service.dart';
 import '../engine/multi_recipient_scheduler.dart';
 import '../engine/network_qos_probe.dart';
 import '../engine/turbo_engine.dart';
 import '../engine/transfer_policy.dart';
 import '../engine/vault_engine.dart';
+import '../engine/vault_lockout_store.dart';
+import '../engine/vault_recovery.dart';
 import '../platform/native_bridge.dart';
 
 class QrPairingOutcome {
@@ -102,12 +114,100 @@ class ActiveTransferSession {
   }
 }
 
+/// Real storage for [ReceiveOpenCoordinator]: normal files land in the
+/// user's destination folder without overwriting; vault blobs land in a
+/// `.vault-blobs` folder guarded by `.nomedia` so galleries/media
+/// scanners skip them. File names are reduced to a safe basename.
+class AppReceiveStorage implements ReceiveStoragePort {
+  AppReceiveStorage(this.destinationFolderOf);
+
+  final String Function() destinationFolderOf;
+
+  static String safeBasename(String name) {
+    final base = name.replaceAll('\\', '/').split('/').last.trim();
+    return (base.isEmpty || base == '.' || base == '..')
+        ? 'received-file'
+        : base;
+  }
+
+  Future<File> _uniqueFile(Directory dir, String name) async {
+    await dir.create(recursive: true);
+    var candidate = File('${dir.path}/$name');
+    var counter = 1;
+    while (await candidate.exists()) {
+      final dot = name.lastIndexOf('.');
+      final stem = dot > 0 ? name.substring(0, dot) : name;
+      final ext = dot > 0 ? name.substring(dot) : '';
+      candidate = File('${dir.path}/$stem ($counter)$ext');
+      counter++;
+    }
+    return candidate;
+  }
+
+  @override
+  Future<void> storeNormal(String fileName, List<int> bytes) async {
+    final dir = Directory(destinationFolderOf());
+    await dir.create(recursive: true);
+    // Live receive: the engine already wrote this exact file into the
+    // destination. Adopt it instead of writing a second copy.
+    final existing = File('${dir.path}/${safeBasename(fileName)}');
+    if (await existing.exists() &&
+        await existing.length() == bytes.length) {
+      final current = await existing.readAsBytes();
+      var identical = true;
+      for (var i = 0; i < bytes.length; i++) {
+        if (current[i] != bytes[i]) {
+          identical = false;
+          break;
+        }
+      }
+      if (identical) return;
+    }
+    final file = await _uniqueFile(dir, safeBasename(fileName));
+    await file.writeAsBytes(bytes, flush: true);
+  }
+
+  Directory get _vaultDir =>
+      Directory('${destinationFolderOf()}/.vault-blobs');
+
+  @override
+  Future<void> ensureVaultNomedia() async {
+    await _vaultDir.create(recursive: true);
+    final marker = File('${_vaultDir.path}/.nomedia');
+    if (!await marker.exists()) await marker.writeAsBytes(const []);
+  }
+
+  @override
+  Future<void> storeVaultBlob(String blobId, Uint8List encrypted) async {
+    await ensureVaultNomedia();
+    final file = File('${_vaultDir.path}/${safeBasename(blobId)}.blob');
+    await file.writeAsBytes(encrypted, flush: true);
+  }
+}
+
 class AppController extends ChangeNotifier {
   AppController({
     bool autoStartServer = true,
     VaultMasterKeyStore? vaultKeyStore,
-  }) {
+    VaultLockoutStore? vaultLockoutStore,
+    VaultMasterKeyStore? vaultRecoveryKeyStore,
+    PreSendCoordinator? preSendCoordinator,
+    LibraryMediaCoordinator? libraryCoordinator,
+    ReceiveOpenCoordinator? receiveOpenCoordinator,
+    VaultTransferModeController? vaultTransferMode,
+  })  : preSendCoordinator = preSendCoordinator ?? PreSendCoordinator(),
+        libraryCoordinator = libraryCoordinator ?? LibraryMediaCoordinator(),
+        vaultTransferMode =
+            vaultTransferMode ?? VaultTransferModeController() {
     _vaultEngine = VaultEngine(keyStore: vaultKeyStore);
+    _vaultLockoutStore = vaultLockoutStore ?? VaultLockoutStore.platform();
+    _vaultRecoveryKeyStore =
+        vaultRecoveryKeyStore ?? vaultKeyStore ?? PlatformVaultMasterKeyStore();
+    this.receiveOpenCoordinator = receiveOpenCoordinator ??
+        ReceiveOpenCoordinator(
+          storage: AppReceiveStorage(() => _destinationFolder),
+          vaultMode: this.vaultTransferMode,
+        );
     _edition = TurboDropEdition.fromEnv();
     _aiPacks = buildInitialAiPacks(_edition);
     _initDefaults();
@@ -122,6 +222,194 @@ class AppController extends ChangeNotifier {
   final TurboEngine _engine = TurboEngine();
   final DownloadService _downloadService = DownloadService();
   late final VaultEngine _vaultEngine;
+  late final VaultLockoutStore _vaultLockoutStore;
+  late final VaultMasterKeyStore _vaultRecoveryKeyStore;
+
+  /// The four integration coordinators, owned here so every screen
+  /// drives the same live instances instead of rebuilding logic.
+  final PreSendCoordinator preSendCoordinator;
+  final LibraryMediaCoordinator libraryCoordinator;
+  final VaultTransferModeController vaultTransferMode;
+  late final ReceiveOpenCoordinator receiveOpenCoordinator;
+
+  /// Pipeline bound to the current peer/session, when pairing produced
+  /// one. Null until [attachTransferPipeline] is called.
+  TransferPipeline? _transferPipeline;
+  TransferPipeline? get transferPipeline => _transferPipeline;
+
+  ReceiveOpenOutcome? _lastReceiveOutcome;
+  ReceiveOpenOutcome? get lastReceiveOutcome => _lastReceiveOutcome;
+
+  PreSendState get preSendState => preSendCoordinator.state;
+  List<LibraryItem> get libraryItems => libraryCoordinator.items;
+
+  // --- Coordinator wiring (screens call these; each notifies) --------
+
+  PreSendPlan preparePreSend({
+    required List<PreSendFile> selection,
+    required List<PreSendTarget> targets,
+  }) {
+    final plan =
+        preSendCoordinator.prepare(selection: selection, targets: targets);
+    _safeNotify();
+    return plan;
+  }
+
+  PreSendStartResult confirmPreSend(String fingerprint) {
+    final result =
+        preSendCoordinator.start(confirmedFingerprint: fingerprint);
+    _safeNotify();
+    return result;
+  }
+
+  PreSendStartResult tickPreSend(DeviceSnapshot device,
+      {bool resumeWhenAllowed = false}) {
+    final result = preSendCoordinator.tick(device,
+        resumeWhenAllowed: resumeWhenAllowed);
+    _safeNotify();
+    return result;
+  }
+
+  void pausePreSendPeer(String peerId) {
+    preSendCoordinator.pausePeer(peerId);
+    _safeNotify();
+  }
+
+  bool resumePreSendPeer(String peerId) {
+    final ok = preSendCoordinator.resumePeer(peerId);
+    _safeNotify();
+    return ok;
+  }
+
+  void cancelPreSendPeer(String peerId) {
+    preSendCoordinator.cancelPeer(peerId);
+    _safeNotify();
+  }
+
+  LibraryIngestResult ingestLibraryItem(LibraryItem item) {
+    final result = libraryCoordinator.ingest(item);
+    _safeNotify();
+    return result;
+  }
+
+  List<LibrarySearchHit> searchLibrary(String query, {int limit = 50}) =>
+      libraryCoordinator.search(query, limit: limit);
+
+  LibraryCleanupPlan libraryCleanupPlan({DateTime? now}) =>
+      libraryCoordinator.cleanupPlan(now: now ?? DateTime.now());
+
+  String get libraryCapabilityReportAr =>
+      libraryCoordinator.capabilityReportAr();
+
+  Future<ReceiveOpenOutcome> receiveCoordinated(
+      ReceiveOpenRequest request) async {
+    final outcome = await receiveOpenCoordinator.receive(request);
+    _lastReceiveOutcome = outcome;
+    _safeNotify();
+    return outcome;
+  }
+
+  void onAppBackgroundedCoordinated() {
+    receiveOpenCoordinator.onAppBackgrounded();
+    _safeNotify();
+  }
+
+  void attachTransferPipeline(TransferPipeline pipeline) {
+    _transferPipeline = pipeline;
+    _safeNotify();
+  }
+
+  void notifyPipelinePathChange(NetworkPathSnapshot? path) {
+    _transferPipeline?.notifyPathChange(path);
+    _safeNotify();
+  }
+
+  /// Live feed: pairing/send/receive/device-file paths report into
+  /// the coordinators through this tracker (see live_coordinator_feed).
+  final LiveFeedTracker liveFeed = LiveFeedTracker();
+  int _indexedDeviceFiles = 0;
+  int get indexedDeviceFiles => _indexedDeviceFiles;
+  DateTime? _lastIndexedAt;
+  DateTime? get lastIndexedAt => _lastIndexedAt;
+
+  /// Indexes real device files (media categories + installed apps)
+  /// into the library coordinator so smart search, occasion search
+  /// and cleanup work on the actual device, not fixtures. Re-running
+  /// replaces entries by path. Returns how many files were indexed.
+  Future<int> indexDeviceFiles({int limitPerCategory = 200}) async {
+    final batches = await Future.wait([
+      NativePlatformBridge.listMediaItems('photos', limit: limitPerCategory),
+      NativePlatformBridge.listMediaItems('videos', limit: limitPerCategory),
+      NativePlatformBridge.listMediaItems('audio', limit: limitPerCategory),
+      NativePlatformBridge.listMediaItems('docs', limit: limitPerCategory),
+      NativePlatformBridge.listInstalledApps(),
+    ]);
+    var count = 0;
+    final seen = <String>{};
+    for (final batch in batches) {
+      for (final entry in batch) {
+        if (entry.isDirectory || entry.path.isEmpty) continue;
+        if (!seen.add(entry.path)) continue;
+        libraryCoordinator.ingest(libraryItemFromDevice(entry));
+        count++;
+      }
+    }
+    _indexedDeviceFiles = count;
+    _lastIndexedAt = DateTime.now();
+    _safeNotify();
+    return count;
+  }
+
+  /// Feeds a completed live receive through the receive coordinator
+  /// (scan/guard/vault routing) and, when stored normally, indexes it
+  /// into the library. The engine already wrote the file, so normal
+  /// storage adopts that path instead of writing a second copy; a
+  /// blocked outcome quarantines the plaintext by deleting it.
+  /// Returns null when the file is too large to coordinate in memory
+  /// (it is still indexed by metadata).
+  Future<ReceiveOpenOutcome?> feedCompletedReceive(
+      IncomingWebFile incoming) async {
+    if (incoming.savedPath.startsWith('memory://')) return null;
+    if (!liveFeed.shouldCoordinateReceive(incoming.sizeBytes)) {
+      if (!incoming.vaultToVault && !_receiveDirectToVault) {
+        libraryCoordinator.ingest(libraryItemFromReceived(incoming));
+        _safeNotify();
+      }
+      return null;
+    }
+    List<int> bytes;
+    try {
+      bytes = await File(incoming.savedPath).readAsBytes();
+    } catch (_) {
+      return null;
+    }
+    final outcome = await receiveCoordinated(receiveRequestFromIncoming(
+      incoming,
+      bytes: bytes,
+      freeSpaceBytes: _storageOverview.freeBytes > 0
+          ? _storageOverview.freeBytes
+          : null,
+    ));
+    final blocked = outcome.status == ReceiveOpenStatus.blockedByScan ||
+        outcome.status == ReceiveOpenStatus.extractionBlocked ||
+        outcome.status == ReceiveOpenStatus.packageBlocked ||
+        outcome.status == ReceiveOpenStatus.denied;
+    if (blocked) {
+      try {
+        await File(incoming.savedPath).delete();
+      } catch (_) {}
+      _bannerMessage = outcome.notificationTextAr;
+    } else if (outcome.stored &&
+        outcome.status == ReceiveOpenStatus.storedNormal) {
+      libraryCoordinator.ingest(libraryItemFromReceived(
+        incoming,
+        header: bytes.take(64).toList(),
+      ));
+    }
+    _safeNotify();
+    return outcome;
+  }
+
   final List<ResilientDownloadTask> _resilientDownloads = [];
   final Random _rng = Random();
   bool _disposed = false;
@@ -486,6 +774,9 @@ class AppController extends ChangeNotifier {
 
     await refreshDeviceStorage();
     if (_disposed) return;
+    // Feed the library coordinator with real device files so smart
+    // search / occasion / cleanup run on the actual device.
+    unawaited(indexDeviceFiles());
 
     _engine.onPeerDiscovered.listen((peer) {
       if (_disposed) return;
@@ -495,6 +786,7 @@ class AppController extends ChangeNotifier {
     // Receiver immediately receives full file batch manifest -> opens SHAREit-style Live Transfer Screen!
     _engine.onIncomingSession.listen((incomingSession) {
       if (_disposed) return;
+      liveFeed.beginIncoming(incomingSession);
       final items = incomingSession.files
           .map(
             (f) => TransferItem(
@@ -533,6 +825,12 @@ class AppController extends ChangeNotifier {
     _engine.onIncomingProgress.listen((prog) {
       if (_disposed) return;
       _applyLiveProgress(prog);
+      preSendCoordinator.recordMetricsSample(
+        speedMBps: prog.speedMBps,
+        transferredBytes: prog.transferredBytes,
+        totalBytes: prog.totalBytes,
+        activeLanes: prog.activeStreams,
+      );
     });
 
     // Real completed incoming file commit (save to folder OR encrypt to Vault!)
@@ -603,6 +901,16 @@ class AppController extends ChangeNotifier {
         _upsertTransferRecord(completedItem);
       }
       _syncItemIntoActiveSession(completedItem, createIfMissing: true);
+      final feedSession = liveFeed.incomingSessionFor(incoming.fileName);
+      if (feedSession != null) {
+        liveFeed.completeIncoming(feedSession, incoming);
+        if (liveFeed.incomingComplete(feedSession)) {
+          liveFeed.endIncoming(feedSession);
+        }
+      }
+      if (!routedVault) {
+        unawaited(feedCompletedReceive(incoming));
+      }
       _safeNotify();
     });
 
@@ -1259,6 +1567,44 @@ class AppController extends ChangeNotifier {
       _safeNotify();
     }
 
+    // Live pairing feed: the real selection and paired peer go
+    // through the pre-send coordinator (preview, assistant order,
+    // dispatch binding) before any byte moves. A blocked plan stops
+    // the send instead of bypassing the coordinator.
+    final feedSessionId =
+        'live_${peer.id}_${DateTime.now().millisecondsSinceEpoch}';
+    final feedPlan = preSendCoordinator.prepare(
+      selection: sendable.map(preSendFileFromDevice).toList(),
+      targets: [
+        preSendTargetFromPeer(peer,
+            sessionId: feedSessionId, vaultMode: vaultToVault),
+      ],
+    );
+    if (!feedPlan.canSend) {
+      _bannerMessage = feedPlan.blockersAr.isNotEmpty
+          ? feedPlan.blockersAr.first
+          : 'تعذّر بدء الإرسال من معاينة ما قبل الإرسال.';
+      if (_activeSession != null) {
+        _activeSession!
+          ..isConnecting = false
+          ..hasError = true
+          ..errorMessage = _bannerMessage
+          ..stageMessage = _bannerMessage!;
+      }
+      _safeNotify();
+      return 0;
+    }
+    final feedStart =
+        preSendCoordinator.start(confirmedFingerprint: feedPlan.fingerprint);
+    if (!feedStart.started) {
+      _bannerMessage = feedStart.reasonsAr.isNotEmpty
+          ? feedStart.reasonsAr.first
+          : 'الإرسال مؤجل حسب سياسة الجدولة.';
+      _safeNotify();
+      return 0;
+    }
+    liveFeed.beginOutgoing(peer.id, sendable);
+
     await _engine.setSharedSendQueue(sendable.map((f) => f.path).toList());
 
     // Push full file list manifest to Receiver so Receiver opens TransferSessionScreen immediately!
@@ -1280,6 +1626,8 @@ class AppController extends ChangeNotifier {
           .toList(),
     );
     if (!manifestAccepted) {
+      preSendCoordinator.failPeer(peer.id, 'لم يؤكد المستقبل قائمة الملفات');
+      liveFeed.endOutgoing(peer.id);
       await _engine.setSharedSendQueue(const []);
       const messageAr = 'تعذّر تأكيد قائمة الملفات على الجهاز المستقبل. لم يبدأ النقل؛ أعد الاقتران وحاول مرة أخرى.';
       const messageEn = 'The receiving device did not acknowledge the file manifest. Transfer was not started; pair again and retry.';
@@ -1305,12 +1653,37 @@ class AppController extends ChangeNotifier {
         speedProfile: _speedProfile,
         maxParallelStreams: transferPolicyFor(peer).applicationLanes,
         vaultToVault: vaultToVault,
-        onProgress: (prog) => _applyLiveProgress(prog, localFilePath: f.path),
+        onProgress: (prog) {
+          _applyLiveProgress(prog, localFilePath: f.path);
+          final aggregate = liveFeed.outgoingAggregate(peer.id, prog);
+          if (aggregate != null) {
+            try {
+              preSendCoordinator.recordProgress(peer.id,
+                  sentBytes: aggregate);
+            } catch (_) {}
+          }
+          preSendCoordinator.recordMetricsSample(
+            speedMBps: prog.speedMBps,
+            activeLanes: prog.activeStreams,
+          );
+        },
       );
       if (res.success) {
         succeeded++;
       }
     }
+    if (succeeded == sendable.length) {
+      final total = liveFeed.outgoingTotal(peer.id);
+      if (total != null) {
+        try {
+          preSendCoordinator.recordProgress(peer.id, sentBytes: total);
+        } catch (_) {}
+      }
+    } else {
+      preSendCoordinator.failPeer(
+          peer.id, 'فشل إرسال ${sendable.length - succeeded} ملف');
+    }
+    liveFeed.endOutgoing(peer.id);
 
     if (_activeSession != null) {
       _activeSession!.stageMessage = succeeded == sendable.length
@@ -1752,9 +2125,9 @@ class AppController extends ChangeNotifier {
 
     final hasOneUseTicket = RegExp(r'^[A-Za-z0-9_-]{32,128}$')
         .hasMatch(payload.pairingTicket);
-    final hasLegacyToken = RegExp(r'^[a-fA-F0-9]{32,}$')
-        .hasMatch(payload.sessionToken);
-    if (!hasOneUseTicket && !hasLegacyToken) {
+    // TD-003: legacy QR session tokens are rejected; a current one-use
+    // ticket is the only accepted QR credential.
+    if (!hasOneUseTicket) {
       final message = s.t(
         '❌ تذكرة الاقتران غير صالحة أو انتهت صلاحيتها. اعرض رمز QR الحالي على الجهاز الآخر.',
         '❌ Pairing ticket is invalid or expired. Show the current QR code on the other device.',
@@ -1835,7 +2208,7 @@ class AppController extends ChangeNotifier {
 
     // Redeem the 60-second QR ticket only after joining the target hotspot.
     // The returned token is held in memory and is never embedded in a QR URL.
-    var sessionToken = payload.sessionToken;
+    var sessionToken = '';
     if (hasOneUseTicket) {
       sessionToken = '';
       for (final ip in candidateIps) {
@@ -2029,6 +2402,7 @@ class AppController extends ChangeNotifier {
 
   void setSpeedProfile(SpeedProfile profile) {
     _speedProfile = profile;
+    _engine.setWebLaneLimit(profile.maxStreams);
     if (profile == SpeedProfile.hyperTurbo) {
       NativePlatformBridge.prioritizeWifi5Ghz();
     }
@@ -2290,6 +2664,11 @@ class AppController extends ChangeNotifier {
   Future<bool> unlockVaultWithPin(String enteredPin) async {
     if (!_vaultPinConfigured) return false;
     final now = DateTime.now();
+    // TD-007: lockout state is persisted in platform secure storage, so
+    // restarting the app no longer resets failed-attempt throttling.
+    final persisted = await _vaultLockoutStore.load(now: now);
+    _failedVaultAttempts = persisted.failedAttempts;
+    _vaultLockoutUntil = persisted.lockoutUntil;
     final lockout = _vaultLockoutUntil;
     if (lockout != null && now.isBefore(lockout)) return false;
     final role = await _vaultEngine.verifyPin(enteredPin);
@@ -2297,6 +2676,7 @@ class AppController extends ChangeNotifier {
     if (role == 'main') {
       _failedVaultAttempts = 0;
       _vaultLockoutUntil = null;
+      await _vaultLockoutStore.recordSuccess();
       _vaultPin = enteredPin;
       _vaultUnlocked = true;
       _vaultDecoyActive = false;
@@ -2313,6 +2693,7 @@ class AppController extends ChangeNotifier {
     if (role == 'decoy') {
       _failedVaultAttempts = 0;
       _vaultLockoutUntil = null;
+      await _vaultLockoutStore.recordSuccess();
       _decoyPin = enteredPin;
       _vaultUnlocked = true;
       _vaultDecoyActive = true;
@@ -2324,13 +2705,9 @@ class AppController extends ChangeNotifier {
       return true;
     }
 
-    _failedVaultAttempts++;
-    if (_failedVaultAttempts >= 5) {
-      final lockoutSeconds = (30 * (1 << (_failedVaultAttempts - 5).clamp(0, 5)))
-          .clamp(30, 900)
-          .toInt();
-      _vaultLockoutUntil = now.add(Duration(seconds: lockoutSeconds));
-    }
+    final afterFailure = await _vaultLockoutStore.recordFailure(now: now);
+    _failedVaultAttempts = afterFailure.failedAttempts;
+    _vaultLockoutUntil = afterFailure.lockoutUntil;
     final masked = '•' * enteredPin.length.clamp(1, 8);
     _intruderLogs.insert(
       0,
@@ -2343,6 +2720,33 @@ class AppController extends ChangeNotifier {
     );
     _safeNotify();
     return false;
+  }
+
+  /// TD-006 recovery: export the TDV3 master key wrapped by a user
+  /// passphrase. Only from the unlocked main vault, never decoy mode.
+  Future<String> exportVaultRecovery(String passphrase) async {
+    if (!_vaultUnlocked || _vaultDecoyActive) {
+      throw StateError('Unlock the main vault before exporting recovery.');
+    }
+    return VaultRecovery.exportMasterKey(
+      keyStore: _vaultRecoveryKeyStore,
+      passphrase: passphrase,
+    );
+  }
+
+  /// Restore a previously exported master key (e.g. after reinstall).
+  /// The vault stays locked; the PIN is still required afterwards.
+  Future<void> importVaultRecovery({
+    required String exported,
+    required String passphrase,
+  }) async {
+    await VaultRecovery.importMasterKey(
+      keyStore: _vaultRecoveryKeyStore,
+      exported: exported,
+      passphrase: passphrase,
+    );
+    _vaultUnlocked = false;
+    _safeNotify();
   }
 
   Future<bool> unlockVaultWithBiometric() async {

@@ -66,4 +66,21 @@ void main() {
     expect(TurboQrPayload.tryParse('300.168.1.20'), isNull);
   });
 
+
+  test('legacy tok/token QR credentials are no longer accepted (TD-003)', () {
+    final legacy = TurboQrPayload.tryParse(
+      'turbodrop://pair?ip=192.168.1.20&port=53318&name=Old&role=receive'
+      '&tok=0123456789abcdef0123456789abcdef',
+    );
+    expect(legacy, isNotNull);
+    expect(legacy!.sessionToken, isEmpty);
+    expect(legacy.pairingTicket, isEmpty);
+
+    final legacyUrl = TurboQrPayload.tryParse(
+      'http://192.168.1.20:53318/ios?token=0123456789abcdef0123456789abcdef',
+    );
+    expect(legacyUrl, isNotNull);
+    expect(legacyUrl!.sessionToken, isEmpty);
+    expect(legacyUrl.pairingTicket, isEmpty);
+  });
 }

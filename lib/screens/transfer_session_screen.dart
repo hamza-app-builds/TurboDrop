@@ -1,9 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../core/l10n.dart';
 import '../core/models.dart';
 import '../platform/native_bridge.dart';
 import '../state/app_controller.dart';
 import '../widgets/file_actions_sheet.dart';
+import '../widgets/live_metrics_panel.dart';
 import 'file_browser_screen.dart';
 
 /// Dedicated SHAREit-style Live Transfer Screen (shown automatically on BOTH
@@ -157,6 +159,31 @@ class TransferSessionScreen extends StatelessWidget {
           ),
           body: Column(
             children: [
+              // Coordinator state: pre-send phase + per-device dispatch,
+              // driven by the same PreSendCoordinator the controller owns.
+              if (controller.preSendState.plan != null)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: theme.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: theme.primary),
+                  ),
+                  child: Text(
+                    '${s.t('حالة الإرسال المنسق', 'Coordinated send')}: '
+                    '${controller.preSendState.phase.name} • '
+                    '${controller.preSendState.dispatchStatuses.length} '
+                    '${s.t('جهاز', 'device(s)')}',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: theme.textPrimary,
+                    ),
+                  ),
+                ),
               // 1. MASTER TOP OVERALL PROGRESS HEADER (SHAREit-style!)
               Container(
                 width: double.infinity,
@@ -338,6 +365,24 @@ class TransferSessionScreen extends StatelessWidget {
                       ),
                     ],
                   ],
+                ),
+              ),
+
+              // Point 29: live measurement dashboard (measured values only).
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: SessionLiveMetricsPanel(
+                  transferredBytes: session.transferredBytes,
+                  totalBytes: session.totalBytes,
+                  speedMBps: session.activeSpeedMBps,
+                  activeLanes: session.items
+                      .where(
+                        (item) =>
+                            item.status == TransferStatus.transferring,
+                      )
+                      .fold<int>(0, (sum, item) => sum + item.activeStreams),
+                  theme: theme,
+                  isArabic: controller.lang == AppLang.ar,
                 ),
               ),
 

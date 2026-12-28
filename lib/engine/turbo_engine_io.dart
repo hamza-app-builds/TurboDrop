@@ -34,6 +34,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
   final PairingTicketAuthority _pairingTicketAuthority = PairingTicketAuthority();
   final SlidingWindowRateLimiter _requestRateLimiter =
       SlidingWindowRateLimiter(maxRequests: 1200, window: Duration(seconds: 10));
+  // TD-008: unauthenticated surfaces get their own tight per-peer limits
+  // so discovery/redeem cannot be used for LAN flooding or ticket guessing.
+  final SlidingWindowRateLimiter _discoveryRateLimiter =
+      SlidingWindowRateLimiter(maxRequests: 60, window: Duration(seconds: 10));
+  final SlidingWindowRateLimiter _redeemRateLimiter =
+      SlidingWindowRateLimiter(maxRequests: 10, window: Duration(minutes: 1));
   final Set<String> _pausedTransfers = {};
   final Map<String, ResilientDownloadManager> _activeDownloadManagers = {};
 
@@ -207,6 +213,13 @@ class _IoTurboEngine implements TurboEnginePlatform {
   @override
   String get sessionToken => _sessionToken;
 
+  int _webLaneLimit = 20;
+
+  @override
+  void setWebLaneLimit(int lanes) {
+    _webLaneLimit = lanes.clamp(1, 20);
+  }
+
   @override
   void setTransferPaused(String transferId, bool paused) {
     final manager = _activeDownloadManagers[transferId];
@@ -246,6 +259,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
   }) async {
     _deviceName = deviceName;
     _destinationFolder = destinationFolder;
+    setWebLaneLimit(speedProfile.maxStreams);
     await _cleanupStaleStageDirectories();
     await _refreshLocalIps();
 
@@ -403,7 +417,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       'readyToReceive': _readyToReceive,
       'port': _port,
       'maxStreams': 20,
-      'maxParallelStreams': 20,
+      'maxParallelStreams': _webLaneLimit,
       'announce': true,
       'isReply': isReply,
     });
@@ -1626,6 +1640,21 @@ class _IoTurboEngine implements TurboEnginePlatform {
     }
 
     final path = req.uri.path;
+    final remoteKey = req.connectionInfo?.remoteAddress.address ?? 'unknown';
+    final unauthenticatedLimiter = path == '/api/turbodrop/pairing/redeem'
+        ? _redeemRateLimiter
+        : (path == '/api/turbodrop/info' || path == '/api/localsend/v2/info')
+            ? _discoveryRateLimiter
+            : null;
+    if (unauthenticatedLimiter != null &&
+        !unauthenticatedLimiter.allow(remoteKey)) {
+      req.response.statusCode = HttpStatus.tooManyRequests;
+      req.response.headers.set(HttpHeaders.retryAfterHeader, '10');
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode({'ok': false, 'error': 'rate_limited'}));
+      await req.response.close();
+      return;
+    }
 
     // A 60-second, one-use QR bootstrap exchanges for the internal session
     // secret. This is a bearer exchange over HTTP, not peer identity proof.
@@ -1674,7 +1703,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           'platform': Platform.operatingSystem,
           'readyToReceive': _readyToReceive,
           'queuedFilesCount': _sharedSendFiles.length,
-          'maxParallelStreams': 20,
+          'maxParallelStreams': _webLaneLimit,
           'iphoneBridgeReady': true,
         }),
       );
@@ -1770,7 +1799,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
          path == '/api/turbodrop/upload-chunk' ||
          path == '/api/turbodrop/commit-upload');
     if (isWriteBurstRoute) {
-      final remoteKey = req.connectionInfo?.remoteAddress.address ?? 'unknown';
       if (!_requestRateLimiter.allow(remoteKey)) {
         req.response.statusCode = HttpStatus.tooManyRequests;
         req.response.headers.set(HttpHeaders.retryAfterHeader, '10');
@@ -2773,7 +2801,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
 try{history.replaceState(null,'',location.pathname);}catch(_){}
 const CHUNK_SIZE = 1024 * 1024;
-const MAX_STREAMS = 20;
+let MAX_STREAMS = 8;
+async function loadLaneLimit(){try{const r=await fetch('/api/turbodrop/info');const d=await r.json();const n=Number(d.maxParallelStreams);if(Number.isFinite(n))MAX_STREAMS=Math.max(1,Math.min(20,Math.floor(n)));}catch(_){}}
 const CRC_TABLE = (()=>{const t=new Uint32Array(256);for(let i=0;i<256;i++){let c=i;for(let k=0;k<8;k++)c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);t[i]=c>>>0;}return t;})();
 function crc32Hex(u8){let c=0xFFFFFFFF;for(let i=0;i<u8.length;i++)c=CRC_TABLE[(c^u8[i])&0xFF]^(c>>>8);return((c^0xFFFFFFFF)>>>0).toString(16).padStart(8,'0').toUpperCase();}
 async function fileCrc32(file){
@@ -2793,6 +2822,7 @@ function updateUploadProgress(fi,files,totalBatchBytes,sentBatchBytes){
   document.getElementById('upStatus').textContent='⚡ '+MAX_STREAMS+' مسار نقل متوازي: '+(fi+1)+'/'+files.length+' • '+pct+'%';
 }
 async function sendFromIphone(fileList){
+  await loadLaneLimit();
   const files=Array.from(fileList||[]);
   if(!files.length)return;
   let sessionId='';

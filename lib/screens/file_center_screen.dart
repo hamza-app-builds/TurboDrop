@@ -61,6 +61,42 @@ class _FileCenterScreenState extends State<FileCenterScreen> {
     }
   }
 
+  Future<void> _smartLibrarySearch() async {
+    final input = TextEditingController();
+    final query = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('بحث ذكي محلي'),
+        content: TextField(
+          controller: input,
+          decoration: const InputDecoration(
+            hintText: 'صور الساحل / فرح محمد / عيد ميلاد مازن',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, input.text),
+            child: const Text('ابحث'),
+          ),
+        ],
+      ),
+    );
+    if (query == null || query.trim().isEmpty || !mounted) return;
+    final hits = widget.controller.searchLibrary(query.trim());
+    final cleanup = widget.controller.libraryCleanupPlan();
+    setState(() {
+      _status = hits.isEmpty
+          ? 'لا نتائج لـ«$query» في المكتبة المفهرسة.'
+          : 'وجدت ${hits.length} نتيجة: '
+              '${hits.take(5).map((h) => h.item.displayTitle).join('، ')}'
+              '\nخريطة التخزين: ${cleanup.storageMap.totalBytes} بايت مفهرسة.';
+    });
+  }
+
   Future<void> _createZip() async {
     if (kIsWeb) {
       _showMessage('إنشاء الأرشيفات من المتصفح قيد استكمال تكامل الحفظ.');
@@ -299,6 +335,19 @@ class _FileCenterScreenState extends State<FileCenterScreen> {
           ),
           actionLabel: s.t('اختيار أرشيف وفك ضغطه', 'Choose archive and extract'),
           onTap: _busy ? null : _extractArchive,
+        ),
+        const SizedBox(height: 10),
+        _ToolCard(
+          theme: theme,
+          icon: Icons.auto_awesome_rounded,
+          title: s.t('مكتبة ذكية محلية', 'Local smart library'),
+          description:
+              '${widget.controller.libraryItems.length} '
+              '${s.t('عنصر مفهرس', 'indexed item(s)')} • '
+              '${widget.controller.libraryCapabilityReportAr}',
+          actionLabel: s.t('بحث ذكي (مثال: صور الساحل)',
+              'Smart search (e.g. beach photos)'),
+          onTap: _busy ? null : _smartLibrarySearch,
         ),
         const SizedBox(height: 12),
         if (_busy) const LinearProgressIndicator(),

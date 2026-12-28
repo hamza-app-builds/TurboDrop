@@ -4,6 +4,11 @@ Branch: `codex/turbodrop-v3.1.3-comprehensive-hardening`
 Baseline commit: `be203855c3125bd777d4b00a573bdeeca686459a`
 Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked fix commit, a regression test, passing CI evidence, and device validation where applicable.
 
+## Latest Jaafar slices — 2026-12-28 (pending CI on merged head)
+- Merged the Jaafar 40-point integration (`0a15de3`) onto the latest vault-hardening head `3a5bc37` (TDV2-to-TDV3 migration); the remote Jaafar branch did not yet contain the integration.
+- TD-002: platform cleartext denied app-wide. TD-003: legacy QR token acceptance removed. TD-006: recovery export/import added. TD-007: persistent secure-storage lockout. TD-008: unauthenticated discovery/redeem rate limits. TD-011: browser lanes follow speed profile.
+- Register status after these slices: 10 OPEN, 26 PARTIAL, 0 CLOSED. Nothing is CLOSED until CI passes on the merged head and device evidence exists where required. Only Tesseract Arabic is a bundled local model.
+
 ## Latest verified state — 2026-12-28 (Run #531)
 
 - Target head: `38a93148848e59205d0a171de83f89a97351d59b` on `codex/turbodrop-v3.1.3-comprehensive-hardening`.
@@ -21,7 +26,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - PR #2 run #507 (`52273270202`, pull_request) completed with `success` on this exact head. Analyze & Test passed, including 132 regression tests; Web, Linux, Windows, Android Lite and Android Ultra builds passed; APK signatures matched the decoded release keystore; all platform artifacts and APK SHA-256 records were uploaded.
 - Push run #506 (`52273265313`) was also observed running on the same head; the completed PR run #507 is the acceptance evidence recorded here.
 - TD-003 implementation slice is now present: generated QR payloads contain a 60-second one-use ticket rather than `sessionToken`; native clients redeem it once, Safari receives an HttpOnly same-origin cookie, and the app rotates the displayed ticket every 45 seconds. Replay, expiry, QR payload, Safari cookie, and real P2P ticket-redemption tests passed in Run #507.
-- TD-003 remains PARTIAL, not CLOSED: ticket redemption still exchanges a bearer credential over HTTP, is not bound to a verified device identity, and is therefore vulnerable to an on-path attacker racing/intercepting the ticket. The legacy parser still accepts old `tok` QR payloads for compatibility; new QR generation does not emit them.
+- TD-003 remains PARTIAL, not CLOSED: ticket redemption still exchanges a bearer credential over HTTP, is not bound to a verified device identity, and is therefore vulnerable to an on-path attacker racing/intercepting the ticket. Legacy `tok` QR acceptance was removed 2026-12-28 (Jaafar); only one-use tickets pair.
 - PR #2 remains Draft (407 commits, mergeable) and PR #1 remains separately open/Draft (210 commits). PR #1's unique vault seek/burn integration test was copied into PR #2; PR #1 itself was not merged. No public release or branch deletion occurred.
 - Register status after the TD-003 partial update: 15 OPEN, 21 PARTIAL, 0 CLOSED across 36 existing IDs. No defect is CLOSED on this evidence because physical-device acceptance is still missing.
 
@@ -73,13 +78,14 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Audit update (2026-12-28): cleartext is not confined to the QR page: the native LAN transfer engine constructs `http://` URLs for discovery, pairing/auth, session start, upload status/chunks, commit, file listing and download. The iPhone Safari bridge also uses HTTP. Removing the manifest flag without first migrating these clients/listeners would break existing LAN and iPhone flows; leaving it enabled permits cleartext beyond the intended local peer. No TLS or authenticated encrypted transport was established in this audit. Do not claim a narrow local-only exception: the listener can fall back to `InternetAddress.anyIPv4` when the selected interface address is unavailable.
 - Required fix: remove global cleartext allowance; migrate transfer/bridge to authenticated TLS or a carefully designed authenticated encrypted transport; if a narrowly scoped local exception is unavoidable, document and isolate it with explicit network security config and security review.
 - Acceptance: manifest/network-security tests and packet-capture verification.
-- Status: [ ] OPEN
+- Implementation slice (Jaafar, 2026-12-28): `usesCleartextTraffic` is now `false` with an explicit `network_security_config.xml` denying cleartext for the Android platform stack (WebView/Java) app-wide, guarded by manifest regression tests. All `http://` URLs in Dart target LAN peer IPs over raw `dart:io` sockets, which Android's cleartext policy does not govern, so LAN transfer is unaffected. This does NOT encrypt LAN payloads; that remains TD-001. Packet-capture and physical-device proof remain outstanding.
+- Status: [~] PARTIAL — global platform cleartext allowance removed and test-guarded; LAN payload encryption (TD-001) and device/packet-capture proof remain open.
 
 ### TD-003 — QR pairing embeds the session token in a URL query
 - Severity: HIGH
 - Original evidence: the previous QR serialized `tok` and the Safari URL carried the reusable session token in its query string.
 - Implementation slice (head `828cfe3`, CI Run #507): `TurboQrPayload.encode()` emits a random 256-bit `ticket` and no `tok`; the ticket authority enforces one-use consumption and a 60-second expiry. The native client exchanges it at `/api/turbodrop/pairing/redeem`; Safari redeems it on `/ios?ticket=...`, receives an HttpOnly same-origin cookie, and the portal removes the query from browser history. New QR tickets rotate every 45 seconds. Regression tests cover ticket expiry/replay, native redemption, Safari cookie authorization, QR token absence, and a real P2P QR pull.
-- Security limits: redemption returns the internal session token over ordinary HTTP and the ticket is a bearer secret, not a verified peer identity. A local-network MITM can intercept/race the exchange; there is no TLS/pinned transport or cryptographic identity binding on this endpoint. The parser still accepts legacy `tok` QR payloads for backward compatibility, but no new QR is generated with a session token.
+- Security limits: redemption returns the internal session token over ordinary HTTP and the ticket is a bearer secret, not a verified peer identity. A local-network MITM can intercept/race the exchange; there is no TLS/pinned transport or cryptographic identity binding on this endpoint. Legacy `tok`/`token` QR acceptance was removed 2026-12-28 (Jaafar) with a regression test; only one-use tickets pair.
 - Required fix: move ticket redemption to an authenticated encrypted channel; bind the ticket to a verified peer/session; complete TLS/pinning and history/log/referrer review; remove legacy-token acceptance after a controlled migration.
 - Acceptance achieved in CI #507: one-use redemption, replay rejection, 60-second expiry, native P2P ticket flow, Safari HttpOnly cookie flow, and generated-QR absence of `tok`. Physical-device and MITM packet-capture tests remain outstanding.
 - Status: [~] PARTIAL — new QR generation and one-use redemption are implemented and CI-tested; HTTP bearer exposure and identity binding remain open.
@@ -107,17 +113,18 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Previous evidence: TDV2 files and index used PIN-derived PBKDF2/AES-GCM only.
 - Implementation slice (head `38a9314`, CI Run #531): added `VaultMasterKeyStore`; production IO uses `flutter_secure_storage` with Android Keystore-backed encryption and iOS Keychain `first_unlock_this_device`. A random 32-byte master key is created once and combined with the PIN for TDV3 AES-256-GCM file/index keys. New imports and index writes use TDV3. Existing TDV2 containers remain readable with PIN-only derivation. If the secure key is missing while TDV3 data exists, initialization fails closed rather than generating a replacement key.
 - Acceptance achieved in CI #531: wrong PIN rejection, wrong device-key rejection, missing-key fail-closed, TDV2 compatibility, TDV3 stream/range, restore and shred tests; all 132 regression tests passed.
-- Still open: existing TDV2 blobs are not automatically migrated/re-encrypted; no recovery/backup key or secure export/import flow exists; the master key is protected by platform secure storage but is loaded into process memory (not a non-exportable hardware signing key); PIN PBKDF2 iteration count remains 20,000 pending device calibration; Android Keystore/Keychain, reinstall/reset and recovery behavior have not been validated on physical devices.
+- Still open: TDV2-to-TDV3 streaming migration with rollback landed on the Jaafar branch (bc44ba6..3a5bc37, pending CI on the merged head); user-held recovery export/import of the master key (PBKDF2 210k + AES-GCM wrap, main-vault-only export) added by Jaafar 2026-12-28 with unit tests; the master key is protected by platform secure storage but is loaded into process memory (not a non-exportable hardware signing key); PIN PBKDF2 iteration count remains 20,000 pending device calibration; Android Keystore/Keychain, reinstall/reset and recovery behavior have not been validated on physical devices.
 - Required fix: add a safe streaming TDV2-to-TDV3 migration with crash recovery, define a user recovery/backup model, calibrate PIN KDF cost, and complete Android/iOS hardware and lifecycle validation. Never silently invalidate existing vault files.
 - Acceptance remaining: rooted/backup extraction threat review, migration/recovery tests, wrong-PIN/tamper tests, Android/iOS device verification and reinstall/reset tests.
-- Status: [~] PARTIAL — new writes are protected by a platform-stored master key and CI-tested; legacy migration, recovery and physical-device validation remain open.
+- Status: [~] PARTIAL — new writes are protected by a platform-stored master key and CI-tested; migration/recovery CI on the merged head and physical-device validation remain open.
 
 ### TD-007 — Vault failed-attempt lockout persistence is unproven
 - Severity: HIGH
 - Evidence (code audit, 2026-12-28): `AppController` stores `_failedVaultAttempts` and `_vaultLockoutUntil` only as in-memory fields. `unlockVaultWithPin` increments after failed verification and applies exponential delay from 30 seconds up to 900 seconds after five failures, but successful PIN entry resets both fields. There is no persistence or device-bound tamper-resistant counter, so process death/restart resets the protection. `pubspec.yaml` has no secure-storage dependency; plain SharedPreferences would not be an acceptable substitute for a security counter.
 - Required fix: enforce throttling in the vault engine/native secure boundary, persist tamper-resistant lockout state, rate-limit across app restarts, test decoy/main PIN paths.
 - Acceptance: repeated-attempt tests across process kill, reboot, clock changes and app-data restore.
-- Status: [ ] OPEN
+- Implementation slice (Jaafar, 2026-12-28): `VaultLockoutStore` persists failed attempts and lockout deadline in platform secure storage (Keystore/Keychain), wired into both main and decoy PIN unlock; clock rollback extends the lockout, corrupt state fails closed, success clears the counter. Unit tests cover restart persistence, escalation cap, rollback, success reset and corruption. Limits: rooted device or full app-data wipe can still clear it; reboot/app-data-restore and physical-device proof remain outstanding.
+- Status: [~] PARTIAL — persistent secure-storage lockout implemented and unit-tested; device/reboot/restore proof remains open.
 
 ### TD-008 — Session/QR credentials and local HTTP endpoints need a full threat review
 - Severity: HIGH
@@ -125,7 +132,8 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Additional route semantics: the pre-authorization `OPTIONS` branch returns an empty 204 and does not execute protected route handlers; this is a CORS preflight response, not proof of an authenticated action. The discovery endpoints disclose device name/platform/readiness and queue count (and a derived device fingerprint on the LocalSend-compatible endpoint); verify whether each field is necessary and whether discovery should be rate-limited. Download tickets are in-memory and expire after 60 seconds; GET removes the ticket before serving, so repeated GET redemption is prevented by the map operation, while HEAD only checks the ticket and deliberately does not consume it. The integration test now covers HEAD-then-GET, sequential replay rejection, and concurrent double-GET with exactly one successful redemption; expiry and failed/partial download behavior still need explicit tests. The listener can bind `anyIPv4` as a fallback, so interface isolation is not guaranteed under all failure paths.
 - Required fix: inventory every listener/route, enforce interface binding, authorization, origin/CSRF protections where browser-facing, expiry, rate limits and log redaction.
 - Acceptance: automated route matrix and LAN adversarial tests.
-- Status: [ ] OPEN
+- Implementation slice (Jaafar, 2026-12-28): unauthenticated discovery endpoints are rate-limited per peer (60/10s) and ticket redemption per peer (10/min), returning 429 with Retry-After; authenticated write bursts were already limited. Route-matrix/adversarial LAN proof and log-redaction audit remain outstanding.
+- Status: [~] PARTIAL — unauthenticated-surface rate limits implemented; full route matrix and adversarial proof remain open.
 
 ## Transfer correctness, resilience and network behavior
 
@@ -151,7 +159,8 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Evidence: implementation contract says browser-side concurrency is not governed by the lane/priority controls.
 - Required fix: unify or clearly separate and label browser-side concurrency; apply negotiated limits and backoff where technically possible.
 - Acceptance: browser sender/receiver tests for 4/8/12/16/20 and priority behavior.
-- Status: [ ] OPEN
+- Implementation slice (Jaafar, 2026-12-28): the Safari/Web Drop portal no longer hardcodes 20 streams; it reads the negotiated `maxParallelStreams` from `/api/turbodrop/info`, which reflects the app's speed-profile lane preference (20/16/2) and updates live when the profile changes. Browser/device tests at each lane count remain outstanding.
+- Status: [~] PARTIAL — browser concurrency unified with lane preference in code; device/browser acceptance remains open.
 
 ### TD-012 — 20 lanes are application requests, not 20 independent radio channels
 - Severity: MEDIUM

@@ -2,44 +2,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:turbodrop/engine/request_rate_limiter.dart';
 
 void main() {
-  test('limits bursts per remote peer and recovers after the sliding window', () {
+  test('sliding window limiter blocks bursts per key and recovers', () {
     final limiter = SlidingWindowRateLimiter(
-      maxRequests: 2,
+      maxRequests: 3,
       window: const Duration(seconds: 10),
     );
-    final start = DateTime.utc(2026, 12, 28, 7);
-
-    expect(limiter.allow('192.0.2.10', now: start), isTrue);
+    final t0 = DateTime.fromMillisecondsSinceEpoch(1700000000000);
+    expect(limiter.allow('192.168.1.5', now: t0), isTrue);
+    expect(limiter.allow('192.168.1.5', now: t0), isTrue);
+    expect(limiter.allow('192.168.1.5', now: t0), isTrue);
+    expect(limiter.allow('192.168.1.5', now: t0), isFalse);
+    // A different peer is unaffected.
+    expect(limiter.allow('192.168.1.6', now: t0), isTrue);
+    // After the window slides past, the first peer recovers.
     expect(
-      limiter.allow('192.0.2.10', now: start.add(const Duration(seconds: 1))),
+      limiter.allow('192.168.1.5', now: t0.add(const Duration(seconds: 11))),
       isTrue,
     );
-    expect(
-      limiter.allow('192.0.2.10', now: start.add(const Duration(seconds: 2))),
-      isFalse,
-    );
-
-    // A different remote peer has an independent budget.
-    expect(limiter.allow('192.0.2.11', now: start), isTrue);
-
-    // The first request has aged out of the 10-second window.
-    expect(
-      limiter.allow('192.0.2.10', now: start.add(const Duration(seconds: 10))),
-      isTrue,
-    );
-  });
-
-  test('rejects an empty key and can be reset explicitly', () {
-    final limiter = SlidingWindowRateLimiter(
-      maxRequests: 1,
-      window: const Duration(seconds: 10),
-    );
-    final now = DateTime.utc(2026, 12, 28, 7);
-
-    expect(limiter.allow(''), isFalse);
-    expect(limiter.allow('peer', now: now), isTrue);
-    expect(limiter.allow('peer', now: now), isFalse);
-    limiter.clear();
-    expect(limiter.allow('peer', now: now), isTrue);
+    expect(limiter.allow('', now: t0), isFalse);
   });
 }

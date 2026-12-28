@@ -12,6 +12,7 @@ abstract class TurboEnginePlatform {
   String get sessionToken;
 
   void setTransferPaused(String transferId, bool paused);
+  void setWebLaneLimit(int lanes);
   bool isTransferPaused(String transferId);
 
   Future<WebDropStatus> startLocalServer({
@@ -103,6 +104,10 @@ class _StubEngine implements TurboEnginePlatform {
 
   @override
   String get sessionToken => '';
+
+  @override
+  @override
+  void setWebLaneLimit(int lanes) {}
 
   @override
   void setTransferPaused(String transferId, bool paused) {

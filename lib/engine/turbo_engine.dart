@@ -146,6 +146,10 @@ class TurboEngine {
   void setTransferPaused(String transferId, bool paused) =>
       _delegate.setTransferPaused(transferId, paused);
 
+  /// TD-011: browser (Safari/Web Drop) concurrency follows the same lane
+  /// preference as native transfers instead of a hardcoded 20.
+  void setWebLaneLimit(int lanes) => _delegate.setWebLaneLimit(lanes);
+
   bool isTransferPaused(String transferId) =>
       _delegate.isTransferPaused(transferId);
 

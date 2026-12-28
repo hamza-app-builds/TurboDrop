@@ -1,0 +1,165 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:turbodrop/engine/delta_blocks.dart';
+
+void main() {
+  const delta = DeltaBlocks();
+  const blockSize = 4;
+
+  List<int> file(String s) => s.codeUnits;
+
+  test('identical file sends zero bytes', () async {
+    final bytes = file('aaaabbbbcccc');
+    final manifest = await delta.buildManifest(
+      fileName: 'a.bin',
+      bytes: bytes,
+      blockSize: blockSize,
+    );
+    final inventory = await delta.inventoryOf([bytes], blockSize: blockSize);
+    final plan = delta.plan(manifest, inventory);
+    expect(plan.isCompleteAlready, isTrue);
+    expect(plan.bytesToSend, 0);
+    expect(plan.bytesSaved, bytes.length);
+    expect(plan.savedRatio, 1);
+  });
+
+  test('only changed blocks are requested', () async {
+    final before = file('aaaabbbbccccdddd');
+    final after = file('aaaabbbbXXXXdddd');
+    final manifest = await delta.buildManifest(
+      fileName: 'a.bin',
+      bytes: after,
+      blockSize: blockSize,
+    );
+    final inventory = await delta.inventoryOf([before], blockSize: blockSize);
+    final plan = delta.plan(manifest, inventory);
+    expect(plan.missingBlocks, [2]);
+    expect(plan.reusedBlocks, [0, 1, 3]);
+    expect(plan.bytesToSend, 4);
+    expect(plan.bytesSaved, 12);
+  });
+
+  test('block held from another file or offset still counts', () async {
+    final manifest = await delta.buildManifest(
+      fileName: 'a.bin',
+      bytes: file('aaaabbbb'),
+      blockSize: blockSize,
+    );
+    // Receiver holds bbbb at offset 0 of a different file.
+    final inventory = await delta.inventoryOf([
+      file('bbbbzzzz'),
+    ], blockSize: blockSize);
+    final plan = delta.plan(manifest, inventory);
+    expect(plan.reusedBlocks, [1]);
+    expect(plan.missingBlocks, [0]);
+  });
+
+  test('different block size inventory matches nothing', () async {
+    final bytes = file('aaaabbbb');
+    final manifest = await delta.buildManifest(
+      fileName: 'a.bin',
+      bytes: bytes,
+      blockSize: blockSize,
+    );
+    final inventory = await delta.inventoryOf([bytes], blockSize: 8);
+    final plan = delta.plan(manifest, inventory);
+    expect(plan.missingBlocks, [0, 1]);
+    expect(plan.bytesSaved, 0);
+  });
+
+  test('empty file needs no blocks and assembles empty', () async {
+    final manifest = await delta.buildManifest(
+      fileName: 'empty.bin',
+      bytes: const [],
+      blockSize: blockSize,
+    );
+    final inventory = await delta.inventoryOf([], blockSize: blockSize);
+    final plan = delta.plan(manifest, inventory);
+    expect(plan.isCompleteAlready, isTrue);
+    final assembly = DeltaAssembly(
+      manifest: manifest,
+      plan: plan,
+      reusedBlockBytes: const {},
+    );
+    expect(await assembly.assembleVerified(), isEmpty);
+  });
+
+  test('assembly verifies, rejects corrupt and unrequested blocks', () async {
+    final before = file('aaaabbbbcccc');
+    final after = file('aaaabbbbXXXX');
+    final manifest = await delta.buildManifest(
+      fileName: 'a.bin',
+      bytes: after,
+      blockSize: blockSize,
+    );
+    final inventory = await delta.inventoryOf([before], blockSize: blockSize);
+    final plan = delta.plan(manifest, inventory);
+    final assembly = DeltaAssembly(
+      manifest: manifest,
+      plan: plan,
+      reusedBlockBytes: {0: file('aaaa'), 1: file('bbbb')},
+    );
+    expect(await assembly.assembleVerified(), isNull);
+    expect(await assembly.acceptBlock(0, file('aaaa')), isFalse);
+    expect(await assembly.acceptBlock(2, file('XXXX'.replaceAll('X', 'Y'))),
+        isFalse);
+    expect(assembly.stillMissing, [2]);
+    expect(await assembly.acceptBlock(2, file('XXX')), isFalse);
+    expect(await assembly.acceptBlock(2, file('XXXX')), isTrue);
+    expect(await assembly.acceptBlock(2, file('XXXX')), isTrue);
+    expect(await assembly.assembleVerified(), after);
+  });
+
+  test('reused block with wrong length is refused up front', () async {
+    final manifest = await delta.buildManifest(
+      fileName: 'a.bin',
+      bytes: file('aaaabbbb'),
+      blockSize: blockSize,
+    );
+    final inventory = await delta.inventoryOf([
+      file('aaaabbbb'),
+    ], blockSize: blockSize);
+    final plan = delta.plan(manifest, inventory);
+    expect(
+      () => DeltaAssembly(
+        manifest: manifest,
+        plan: plan,
+        reusedBlockBytes: {0: file('aaa'), 1: file('bbbb')},
+      ),
+      throwsArgumentError,
+    );
+  });
+
+  test('wire round trips and strict validation', () async {
+    final manifest = await delta.buildManifest(
+      fileName: 'a.bin',
+      bytes: file('aaaabbbbcccc'),
+      blockSize: blockSize,
+    );
+    final restored = DeltaManifest.fromJson(manifest.toJson());
+    expect(restored.contentHashesHex, manifest.contentHashesHex);
+    expect(restored.archive.merkleRootHex, manifest.archive.merkleRootHex);
+
+    final inventory = await delta.inventoryOf([
+      file('aaaa'),
+    ], blockSize: blockSize);
+    final decoded = decodeInventory(encodeInventory(inventory));
+    expect(decoded.holds(manifest.contentHashesHex[0]), isTrue);
+
+    final plan = delta.plan(manifest, inventory);
+    expect(
+      decodeMissingRequest(encodeMissingRequest(plan), blockCount: 3),
+      [1, 2],
+    );
+    expect(
+      () => decodeMissingRequest(
+        '{"version":1,"missingBlocks":[9]}',
+        blockCount: 3,
+      ),
+      throwsFormatException,
+    );
+    expect(
+      () => decodeInventory('{"version":1,"blockSize":4,"hashes":["zz"]}'),
+      throwsFormatException,
+    );
+  });
+}

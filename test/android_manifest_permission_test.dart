@@ -18,5 +18,18 @@ void main() {
     // flutter_secure_storage uses Keystore-wrapped encrypted preferences;
     // Android backup must not copy ciphertext without its device-bound key.
     expect(xml, contains('android:allowBackup="false"'));
+    // TD-002: platform-stack cleartext is denied app-wide; the Dart LAN
+    // engine's raw sockets are governed by TD-001, not by this flag.
+    expect(xml, contains('android:usesCleartextTraffic="false"'));
+    expect(xml, isNot(contains('android:usesCleartextTraffic="true"')));
+    expect(
+      xml,
+      contains('android:networkSecurityConfig="@xml/network_security_config"'),
+    );
+    final nsc = File(
+      'android/app/src/main/res/xml/network_security_config.xml',
+    ).readAsStringSync();
+    expect(nsc, contains('cleartextTrafficPermitted="false"'));
+    expect(nsc, isNot(contains('cleartextTrafficPermitted="true"')));
   });
 }
