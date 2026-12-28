@@ -179,9 +179,10 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 ### TD-024 — Trusted auto-accept defaults to true and must be audited
 - Severity: HIGH
 - Evidence (rechecked 2026-12-28): `lib/state/app_controller.dart` initializes `_trustedAutoAccept = false`; `setTrustedAutoAccept` unconditionally keeps it false. The prior statement that it defaults to true was stale. Full enforcement at every receive/approval entry point has not been proven.
-- Required fix: default to approval-required unless a cryptographically trusted peer is explicitly configured; bind acceptance to verified identity and revocable policy.
-- Acceptance: untrusted peer, spoofed name/IP, expired trust, revoked trust and restart tests.
-- Status: [~] PARTIAL — default is fail-closed and the setter refuses to enable auto-accept before trusted-peer identity enforcement; receive-path audit and device tests remain open.
+- Mitigation: default is fail-closed; setter refuses to enable auto-accept; settings switch is disabled and explains the security limitation.
+- Required fix: implement cryptographic peer identity, secure key persistence, expiry/revocation and bind every receive path to verified identity; otherwise keep the feature unavailable.
+- Acceptance: untrusted peer, spoofed name/IP, expired trust, revoked trust, process restart and device tests.
+- Status: [~] PARTIAL — fail-closed controller, regression tests and disabled UI are committed; receive-path audit, persistent identity/revocation and device tests remain open.
 
 ## Platform, release and quality process
 
