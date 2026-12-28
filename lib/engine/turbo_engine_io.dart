@@ -2305,6 +2305,47 @@ class _IoTurboEngine implements TurboEnginePlatform {
         await req.response.close();
         return;
       }
+      if (!_activeIncomingUploads.contains(uploadId)) {
+        // Check actual free space before accepting payload bytes. For resumed
+        // transfers, only the still-missing verified chunks count as required.
+        final stageDir = Directory(
+          '${_storageDir().path}${Platform.pathSeparator}.td_stage_$uploadId',
+        );
+        var verifiedStagedBytes = 0;
+        if (await stageDir.exists()) {
+          for (var index = 0; index < totalChunksHeader; index++) {
+            final part = File(
+              '${stageDir.path}${Platform.pathSeparator}chunk_${index.toString().padLeft(6, '0')}.part',
+            );
+            if (!await part.exists()) continue;
+            final expectedLength = totalBytes == 0
+                ? 0
+                : min(speedProfile.chunkSizeKb * 1024, totalBytes - index * speedProfile.chunkSizeKb * 1024);
+            final actualLength = await part.length();
+            if (expectedLength >= 0 && actualLength == expectedLength) {
+              verifiedStagedBytes += actualLength;
+            }
+          }
+        }
+        final availableBytes = await NativePlatformBridge.getAvailableStorageBytes(
+          _storageDir().path,
+        );
+        final remainingBytes = max(0, totalBytes - verifiedStagedBytes);
+        final reserveBytes = max(8 * 1024 * 1024, min(64 * 1024 * 1024, totalBytes ~/ 50));
+        if (availableBytes != null &&
+            availableBytes < remainingBytes + reserveBytes) {
+          req.response.statusCode = HttpStatus.insufficientStorage;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({
+            'ok': false,
+            'error': 'Insufficient destination storage',
+            'requiredBytes': remainingBytes + reserveBytes,
+            'availableBytes': availableBytes,
+          }));
+          await req.response.close();
+          return;
+        }
+      }
       _activeIncomingUploads.add(uploadId);
       _incomingUploadTouchedAt[uploadId] = now;
       final fileNameHeader = req.headers.value('x-turbo-file-name');
