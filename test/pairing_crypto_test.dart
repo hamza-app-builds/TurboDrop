@@ -101,7 +101,7 @@ void main() {
   });
 
   test('each encrypted chunk receives a fresh 96-bit nonce', () async {
-    final a = await TurboDropCryptoTestPeer.newPeer();
+    final a = await TurboDropPairingCrypto.createEphemeralKey();
     final b = await TurboDropCryptoTestPeer.create();
     final key = await b.deriveFor(a);
     final first = await TurboDropPairingCrypto.encryptChunk(
