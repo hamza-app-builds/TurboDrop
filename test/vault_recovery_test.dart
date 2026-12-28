@@ -147,6 +147,6 @@ void main() {
       ),
       returnsNormally,
     );
-  });;
-
+  });
 }
+
