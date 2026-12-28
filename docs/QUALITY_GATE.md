@@ -21,6 +21,9 @@ Baseline: `be203855c3125bd777d4b00a573bdeeca686459a`
 - [ ] iOS/iPhone behavior is physically validated or explicitly marked unsupported/limited.
 - [ ] No public release, merge, or publishing step occurs without owner approval.
 
+## Android permission audit note (2026-12-28)
+The TD-005 audit found active native call paths for the remaining high-impact manifest permissions: read-only contact export (`READ_CONTACTS`), full-device file browsing (`MANAGE_EXTERNAL_STORAGE`), installed-app enumeration for migration (`QUERY_ALL_PACKAGES`), and explicit APK installation (`REQUEST_INSTALL_PACKAGES`). Do not remove these declarations without replacing the corresponding user-facing feature with a scoped platform API. This audit is not proof of least privilege or store-policy compliance; just-in-time consent, denial/revocation behavior, merged-manifest inspection, and Android device/API-level tests are still required.
+
 ## Evidence rules
 1. A green CI badge proves only the jobs that actually ran.
 2. A successful compile is not feature acceptance.
