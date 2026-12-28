@@ -613,6 +613,7 @@ class _VaultRecoverySettingsCardState extends State<VaultRecoverySettingsCard> {
     final theme = widget.controller.themeSpec;
     final canExport =
         widget.controller.vaultUnlocked && !widget.controller.vaultDecoyActive;
+    final canImport = !widget.controller.vaultUnlocked;
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -649,6 +650,16 @@ class _VaultRecoverySettingsCardState extends State<VaultRecoverySettingsCard> {
             ),
           ],
           const SizedBox(height: 12),
+          if (!canImport) ...[
+            const SizedBox(height: 6),
+            Text(
+              s.t(
+                'اقفل الخزنة الرئيسية أو اخرج من الوضع الوهمي قبل الاستيراد.',
+                'Lock the main vault or exit decoy mode before importing.',
+              ),
+              style: TextStyle(fontSize: 11, color: theme.textSecondary),
+            ),
+          ],
           Row(
             children: [
               Expanded(
@@ -661,7 +672,7 @@ class _VaultRecoverySettingsCardState extends State<VaultRecoverySettingsCard> {
               const SizedBox(width: 8),
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: _importRecovery,
+                  onPressed: canImport ? _importRecovery : null,
                   icon: const Icon(Icons.restore),
                   label: Text(s.t('استيراد', 'Import')),
                 ),
