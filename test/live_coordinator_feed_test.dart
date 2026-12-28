@@ -152,8 +152,8 @@ void main() {
         () async {
       final dir = await Directory.systemTemp.createTemp('td-feed');
       addTearDown(() => dir.delete(recursive: true));
-      final saved = File('${dir.path}/hello.txt');
-      await saved.writeAsBytes([104, 105]);
+      final saved = File('${dir.path}/hello.pdf');
+      await saved.writeAsBytes([0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x37]);
       final controller = AppController(
         autoStartServer: false,
         receiveOpenCoordinator: ReceiveOpenCoordinator(
@@ -163,8 +163,8 @@ void main() {
       );
       addTearDown(controller.dispose);
       final outcome = await controller.feedCompletedReceive(IncomingWebFile(
-        fileName: 'hello.txt',
-        sizeBytes: 2,
+        fileName: 'hello.pdf',
+        sizeBytes: 8,
         savedPath: saved.path,
         checksumHex: 'abc',
         senderName: 'جهاز',
