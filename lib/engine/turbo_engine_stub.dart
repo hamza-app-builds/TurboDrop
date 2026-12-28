@@ -40,6 +40,12 @@ abstract class TurboEnginePlatform {
     String sessionToken = '',
   });
 
+  Future<String?> redeemPairingTicket(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+  });
+
   Future<bool> notifySessionStart({
     required PeerDevice peer,
     required String sessionId,
@@ -150,6 +156,13 @@ class _StubEngine implements TurboEnginePlatform {
     String ip, {
     int port = 53318,
     String sessionToken = '',
+  }) async => null;
+
+  @override
+  Future<String?> redeemPairingTicket(
+    String ip, {
+    int port = 53318,
+    required String ticket,
   }) async => null;
 
   @override
