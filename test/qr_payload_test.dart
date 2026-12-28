@@ -10,7 +10,7 @@ void main() {
       deviceName: 'Receiver',
       role: 'receive',
       speedProfile: SpeedProfile.turboStandard,
-      pairingTicket: 'receiver-one-use-ticket',
+      pairingTicket: 'rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr',
     );
     const sender = TurboQrPayload(
       ip: '192.168.1.21',
@@ -18,8 +18,19 @@ void main() {
       deviceName: 'Sender',
       role: 'send',
       speedProfile: SpeedProfile.hyperTurbo,
-      pairingTicket: 'sender-one-use-ticket',
+      pairingTicket: 'sssssssssssssssssssssssssssssssssssssssssss',
     );
+
+    expect(receiver.encode(), isNot(contains('tok=')));
+    expect(sender.encode(), isNot(contains('tok=')));
+    expect(receiver.encode(), contains('ticket='));
+    final iphoneUrl = TurboQrPayload.buildIphoneBridgeUrl(
+      ip: receiver.ip,
+      port: receiver.port,
+      ticket: receiver.pairingTicket,
+    );
+    expect(iphoneUrl, contains('ticket='));
+    expect(iphoneUrl, isNot(contains('token=')));
 
     final parsedReceiver = TurboQrPayload.tryParse(receiver.encode());
     final parsedSender = TurboQrPayload.tryParse(sender.encode());
