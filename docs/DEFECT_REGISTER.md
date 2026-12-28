@@ -73,9 +73,10 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 ### TD-009 — Foreground service lifecycle is incomplete for modern Android behavior
 - Severity: HIGH
 - Evidence: `TransferForegroundService.kt` starts a dataSync foreground service and returns START_STICKY, but inspected code has no explicit onTimeout/onTaskRemoved/recovery handling.
-- Required fix: implement Android-version-aware timeout handling, stop/restart policy, notification state, service/task removal handling, and resumable transfer handoff.
+- Mitigation: service now handles Android 15+ `onTimeout`, removes its foreground notification on timeout/destruction, and uses `START_NOT_STICKY` because the listener is owned by the Flutter process (an automatic service-only restart would create an orphan notification). Task dismissal intentionally leaves the user-visible foreground transfer running; OS timeout remains authoritative.
+- Required fix: persist/recover transfer state and coordinate service shutdown/restart with the Dart listener; validate all API levels and OEM policies.
 - Acceptance: API-level device tests, screen-off/background, app swipe-away, timeout, battery saver and process death.
-- Status: [ ] OPEN
+- Status: [~] PARTIAL — lifecycle timeout and orphan-restart mitigation committed; CI compile and physical-device recovery tests remain open.
 
 ### TD-010 — Adaptive QoS policy does not receive live network/thermal telemetry
 - Severity: HIGH
