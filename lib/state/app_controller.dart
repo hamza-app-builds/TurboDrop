@@ -11,6 +11,7 @@ import '../core/qr_payload.dart';
 import '../core/themes.dart';
 import '../engine/ai_engine.dart';
 import '../engine/download_service.dart';
+import '../engine/multi_recipient_scheduler.dart';
 import '../engine/turbo_engine.dart';
 import '../engine/transfer_policy.dart';
 import '../engine/vault_engine.dart';
@@ -973,6 +974,215 @@ class AppController extends ChangeNotifier {
     }
     // Not connected to a Wi-Fi router -> auto-start LocalOnlyHotspot just like SHAREit!
     return toggleLocalHotspot();
+  }
+
+  /// Sends every selected file to several paired recipients in parallel.
+  /// A shared chunk coordinator enforces one global 20-lane budget and rotates
+  /// work fairly between independent peer sessions.
+  Future<int> sendFilesToPeers({
+    required List<PeerDevice> peers,
+    required List<DeviceFileEntry> files,
+    bool vaultToVault = false,
+  }) async {
+    final sendable = files
+        .where((file) => !file.isDirectory && file.path.isNotEmpty)
+        .toList(growable: false);
+    final uniquePeers = <String, PeerDevice>{};
+    for (final peer in peers) {
+      if (peer.sessionToken.isNotEmpty) uniquePeers[peer.id] = peer;
+    }
+    final recipients = uniquePeers.values.toList(growable: false);
+    if (sendable.isEmpty || recipients.length < 2) return 0;
+
+    final batchId =
+        'multi_${DateTime.now().microsecondsSinceEpoch}_${_rng.nextInt(1 << 30).toRadixString(16)}';
+    final transferIds = <String, String>{};
+    final sessionItems = <TransferItem>[];
+    for (var peerIndex = 0; peerIndex < recipients.length; peerIndex++) {
+      final peer = recipients[peerIndex];
+      for (var fileIndex = 0; fileIndex < sendable.length; fileIndex++) {
+        final file = sendable[fileIndex];
+        final transferId = '${batchId}_p${peerIndex}_f${fileIndex}';
+        transferIds['${peer.id}:$fileIndex'] = transferId;
+        sessionItems.add(
+          TransferItem(
+            id: transferId,
+            fileName: file.name,
+            peerName: peer.name,
+            peerId: peer.id,
+            totalBytes: file.sizeBytes,
+            transferredBytes: 0,
+            speedMBps: 0,
+            activeStreams: 0,
+            status: TransferStatus.queued,
+            isOutgoing: true,
+            destinationFolder: vaultToVault ? '🔒 TurboVault' : _destinationFolder,
+            localFilePath: file.path,
+            checksumShort: 'QUEUED',
+            category: file.folder.isNotEmpty ? file.folder : 'File',
+            isVaulted: vaultToVault,
+          ),
+        );
+      }
+    }
+
+    _activeSession = ActiveTransferSession(
+      sessionId: batchId,
+      peerName: '${recipients.length} recipients',
+      isOutgoing: true,
+      peer: recipients.first,
+      items: sessionItems,
+      isConnecting: true,
+      stageMessage: s.t(
+        '⚡ جاري تجهيز إرسال ${sendable.length} ملف إلى ${recipients.length} أجهزة...',
+        '⚡ Preparing ${sendable.length} file(s) for ${recipients.length} recipients...',
+      ),
+    );
+    _sessionOpenCounter++;
+    for (final item in sessionItems) {
+      _upsertTransferRecord(item);
+    }
+    _safeNotify();
+
+    final coordinator = MultiRecipientChunkCoordinator(
+      expectedPeerIds: recipients.map((peer) => peer.id).toSet(),
+      maxConcurrentChunks: 20,
+    );
+    var succeeded = 0;
+    final total = recipients.length * sendable.length;
+
+    void setItemFailed(String transferId, String reason) {
+      final index = _transfers.indexWhere((item) => item.id == transferId);
+      if (index < 0) return;
+      final failed = _transfers[index].copyWith(
+        status: TransferStatus.failed,
+        speedMBps: 0,
+        activeStreams: 0,
+        checksumShort: 'FAILED',
+        aiNote: reason,
+      );
+      _transfers[index] = failed;
+      _syncItemIntoActiveSession(failed, createIfMissing: true);
+    }
+
+    await _engine.setSharedSendQueue(sendable.map((file) => file.path).toList());
+    try {
+      final results = await Future.wait(
+        recipients.asMap().entries.map((entry) async {
+          final peerIndex = entry.key;
+          final peer = entry.value;
+          final peerSessionId = '${batchId}_peer_$peerIndex';
+          var peerSucceeded = 0;
+          try {
+            final manifestAccepted = await _engine.notifySessionStart(
+              peer: peer,
+              sessionId: peerSessionId,
+              senderName: _deviceName,
+              files: sendable
+                  .map(
+                    (file) => SessionManifestFile(
+                      fileName: file.name,
+                      sizeBytes: file.sizeBytes,
+                      category: file.folder.isNotEmpty ? file.folder : 'File',
+                      localPath: file.path,
+                    ),
+                  )
+                  .toList(growable: false),
+            );
+            if (!manifestAccepted) {
+              coordinator.markPeerFailed(peer.id);
+              for (var fileIndex = 0; fileIndex < sendable.length; fileIndex++) {
+                setItemFailed(
+                  transferIds['${peer.id}:$fileIndex']!,
+                  'Receiver did not acknowledge this recipient manifest.',
+                );
+              }
+              return 0;
+            }
+
+            for (var fileIndex = 0; fileIndex < sendable.length; fileIndex++) {
+              final file = sendable[fileIndex];
+              final transferId = transferIds['${peer.id}:$fileIndex']!;
+              final lanes = min(8, transferPolicyFor(peer).applicationLanes).clamp(1, 8);
+              final result = await _engine.sendRealFileToPeer(
+                peer: peer,
+                filePath: file.path,
+                fileName: file.name,
+                senderName: _deviceName,
+                speedProfile: _speedProfile,
+                maxParallelStreams: lanes,
+                vaultToVault: vaultToVault,
+                transferIdOverride: transferId,
+                schedulerSessionId: peerSessionId,
+                scheduleChunk: coordinator.schedule,
+                onProgress: (progress) => _applyLiveProgress(
+                  progress,
+                  localFilePath: file.path,
+                ),
+              );
+              if (result.success) {
+                peerSucceeded++;
+                succeeded++;
+              } else {
+                setItemFailed(
+                  transferId,
+                  result.errorMessage ?? 'Transfer failed for ${peer.name}.',
+                );
+                coordinator.markPeerFailed(peer.id);
+                for (var remaining = fileIndex + 1;
+                    remaining < sendable.length;
+                    remaining++) {
+                  setItemFailed(
+                    transferIds['${peer.id}:$remaining']!,
+                    'Recipient session stopped after an earlier file failed.',
+                  );
+                }
+                break;
+              }
+            }
+            return peerSucceeded;
+          } catch (error) {
+            coordinator.markPeerFailed(peer.id);
+            for (var fileIndex = 0; fileIndex < sendable.length; fileIndex++) {
+              setItemFailed(
+                transferIds['${peer.id}:$fileIndex']!,
+                error.toString(),
+              );
+            }
+            return peerSucceeded;
+          }
+        }),
+      );
+
+      succeeded = results.fold<int>(0, (sum, value) => sum + value);
+    } finally {
+      await _engine.setSharedSendQueue(const []);
+    }
+
+    if (_activeSession != null) {
+      _activeSession!
+        ..isConnecting = false
+        ..stageMessage = succeeded == total
+            ? s.t(
+                '✅ اكتمل الإرسال إلى كل الأجهزة: $succeeded من $total عملية نقل.',
+                '✅ All recipients completed: $succeeded of $total file transfers.',
+              )
+            : s.t(
+                '⚠️ اكتمل $succeeded من $total عملية نقل. راجع حالة كل جهاز وملف.',
+                '⚠️ Completed $succeeded of $total transfers. Review each recipient and file.',
+              );
+      if (succeeded < total) {
+        _activeSession!
+          ..hasError = true
+          ..errorMessage = s.t(
+            'بعض عمليات النقل فشلت. كل جهاز وملف له حالة مستقلة ويمكن إعادة محاولته.',
+            'Some transfers failed. Each recipient/file has an independent status and can be retried.',
+          );
+      }
+    }
+    _bannerMessage = _activeSession?.stageMessage;
+    _safeNotify();
+    return succeeded;
   }
 
   /// Publishes real selected files to Web Drop queue, notifies Receiver with the
