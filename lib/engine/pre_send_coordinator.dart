@@ -268,12 +268,11 @@ class PreSendState {
 class PreSendCoordinator {
   PreSendCoordinator({
     TransferMemory? memory,
-    GuestSessionAuthority? guestAuthority,
+    GuestSessionAuthority? this._guestAuthority,
     this.schedulePolicy,
     int channelBudget = 20,
     DateTime Function()? clock,
   })  : _memory = memory ?? TransferMemory(),
-        _guestAuthority = guestAuthority,
         _dispatch = MultiDeviceDispatch(channelBudget: channelBudget),
         _clock = clock ?? DateTime.now;
 
