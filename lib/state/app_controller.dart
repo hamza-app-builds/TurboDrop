@@ -1233,7 +1233,7 @@ class AppController extends ChangeNotifier {
       speedProfile: _speedProfile,
     );
     _safeNotify();
-    unawaited(scanRadar());
+    await scanRadar();
   }
 
   Future<void> stopReceiveRadar() async {
