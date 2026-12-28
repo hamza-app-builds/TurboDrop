@@ -1253,6 +1253,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
           const SizedBox(height: 10),
 
           if (!isSend &&
+              c.capabilities.osName.startsWith('Android') &&
               _receiverConnectionPlan.allowHotspotFallback &&
               !r.hotspotActive)
             SizedBox(
@@ -1283,9 +1284,22 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               ),
             ),
           if (!isSend &&
+              c.capabilities.osName.startsWith('Android') &&
               _receiverConnectionPlan.allowHotspotFallback &&
               !r.hotspotActive)
             const SizedBox(height: 8),
+          if (!isSend && c.capabilities.osName.startsWith('iPhone'))
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                s.t(
+                  'على الآيفون: إذا تعذر الاكتشاف عبر الشبكة، فعّل نقطة الاتصال الشخصية من إعدادات iOS يدويًا ثم أعد مسح رمز QR.',
+                  'On iPhone, if local discovery fails, enable Personal Hotspot in iOS Settings manually, then scan the QR again.',
+                ),
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: theme.textSecondary),
+              ),
+            ),
 
           if (r.hotspotActive)
             Container(
