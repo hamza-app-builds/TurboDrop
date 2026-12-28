@@ -1,5 +1,6 @@
 import 'dart:async';
 import '../core/models.dart';
+import 'multi_recipient_scheduler.dart';
 import 'turbo_engine_stub.dart';
 import 'turbo_engine_stub.dart'
     if (dart.library.io) 'turbo_engine_io.dart'
@@ -201,6 +202,9 @@ class TurboEngine {
     int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
+    MultiRecipientChunkDispatcher? scheduleChunk,
+    String? schedulerSessionId,
+    String? transferIdOverride,
   }) => _delegate.sendRealFileToPeer(
     peer: peer,
     filePath: filePath,
@@ -210,6 +214,9 @@ class TurboEngine {
     maxParallelStreams: maxParallelStreams,
     vaultToVault: vaultToVault,
     onProgress: onProgress,
+    scheduleChunk: scheduleChunk,
+    schedulerSessionId: schedulerSessionId,
+    transferIdOverride: transferIdOverride,
   );
 
   Future<int> pullQueuedFilesFromPeer({

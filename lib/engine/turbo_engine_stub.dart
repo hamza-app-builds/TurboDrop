@@ -1,5 +1,6 @@
 import 'dart:async';
 import '../core/models.dart';
+import 'multi_recipient_scheduler.dart';
 import 'turbo_engine.dart';
 
 abstract class TurboEnginePlatform {
@@ -55,6 +56,9 @@ abstract class TurboEnginePlatform {
     int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
+    MultiRecipientChunkDispatcher? scheduleChunk,
+    String? schedulerSessionId,
+    String? transferIdOverride,
   });
 
   Future<int> pullQueuedFilesFromPeer({
@@ -166,6 +170,9 @@ class _StubEngine implements TurboEnginePlatform {
     int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
+    MultiRecipientChunkDispatcher? scheduleChunk,
+    String? schedulerSessionId,
+    String? transferIdOverride,
   }) async {
     return const RealSendResult(
       success: false,

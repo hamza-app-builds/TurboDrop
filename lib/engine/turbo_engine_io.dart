@@ -9,6 +9,7 @@ import 'package:cryptography/cryptography.dart';
 import '../core/models.dart';
 import 'resilient_download_manager.dart';
 import 'request_rate_limiter.dart';
+import 'multi_recipient_scheduler.dart';
 import 'pairing_crypto.dart';
 import 'local_network_policy.dart';
 import 'turbo_engine.dart';
@@ -674,6 +675,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
     int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
+    MultiRecipientChunkDispatcher? scheduleChunk,
+    String? schedulerSessionId,
+    String? transferIdOverride,
   }) async {
     if (!LocalNetworkPolicy.isLocalTransferAddress(peer.ip)) {
       return RealSendResult(
@@ -707,7 +711,14 @@ class _IoTurboEngine implements TurboEnginePlatform {
       '$senderName|${peer.name}|$fileName|$totalBytes|${stat.modified.microsecondsSinceEpoch}',
     );
     final transferDigest = await Sha256().hash(identity);
-    final uploadId = 'tx_${transferDigest.bytes.take(16).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
+    final uploadId = transferIdOverride ??
+        'tx_${transferDigest.bytes.take(16).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
+    if (!RegExp(r'^[A-Za-z0-9_-]{1,96}$').hasMatch(uploadId)) {
+      return const RealSendResult(
+        success: false,
+        errorMessage: 'Invalid transfer identifier.',
+      );
+    }
     // Full-file checksum is streamed from disk (constant memory) and is checked
     // again by the receiver before the final atomic rename.
     final expectedFileCrc = await _streamFileCrc32(file);
@@ -889,7 +900,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
               ...encryptedChunk.cipherText,
             ]);
             await sendBarrier.future;
-            var uploaded = false;
+            Future<void> executeChunk() async {
+
             Object? lastErr;
 
             for (var attempt = 1; attempt <= 15; attempt++) {
@@ -968,6 +980,21 @@ class _IoTurboEngine implements TurboEnginePlatform {
                 completed: false,
               ),
             );
+
+            }
+            if (scheduleChunk != null) {
+              await scheduleChunk(
+                RecipientChunkTask(
+                  peerId: peer.id,
+                  sessionId: schedulerSessionId ?? uploadId,
+                  payloadId: uploadId,
+                  chunkIndex: chunkIdx,
+                ),
+                executeChunk,
+              );
+            } else {
+              await executeChunk();
+            }
           }());
         }
 
