@@ -1740,13 +1740,6 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void toggleTrustedPeer(String peerId) {
-    _peers = _peers
-        .map((p) => p.id == peerId ? p.copyWith(isTrusted: !p.isTrusted) : p)
-        .toList();
-    notifyListeners();
-  }
-
   Future<void> chooseDestinationFolder(String? preset) async {
     if (preset != null) {
       _destinationFolder = preset;
