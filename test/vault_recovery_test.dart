@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:turbodrop/state/app_controller.dart';
 import 'package:turbodrop/engine/vault_master_key_store.dart';
