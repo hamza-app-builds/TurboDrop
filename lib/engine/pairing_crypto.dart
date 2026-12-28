@@ -11,11 +11,6 @@ import 'package:cryptography/cryptography.dart';
 class TurboDropPairingCrypto {
   TurboDropPairingCrypto._();
 
-  static final X25519 _x25519 = X25519();
-  static final Hkdf _hkdf = Hkdf(
-    hmac: Hmac.sha256(),
-    outputLength: 32,
-  );
   static final AesGcm _aead = AesGcm.with256bits();
   static final Random _secureRandom = Random.secure();
 
@@ -36,7 +31,7 @@ class TurboDropPairingCrypto {
   }
 
   static Future<TurboDropEphemeralKey> createEphemeralKey() async {
-    final pair = await _x25519.newKeyPair();
+    final pair = await X25519().newKeyPair();
     final publicKey = await pair.extractPublicKey();
     return TurboDropEphemeralKey._(pair, publicKey.bytes);
   }
@@ -55,11 +50,15 @@ class TurboDropPairingCrypto {
       remotePublicKey,
       type: KeyPairType.x25519,
     );
-    final shared = await _x25519.sharedSecretKey(
+    final shared = await X25519().sharedSecretKey(
       keyPair: localKeyPair,
       remotePublicKey: remote,
     );
-    return _hkdf.deriveKey(
+    // Keep algorithm instances local to each derivation. Multiple peer sessions
+    // may be negotiated concurrently in the same process (including loopback
+    // tests); no mutable provider state should be shared across those calls.
+    final hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
+    return hkdf.deriveKey(
       secretKey: shared,
       nonce: salt,
       info: utf8.encode('TurboDrop/v1/session/$sessionContext'),
