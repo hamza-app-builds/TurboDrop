@@ -487,16 +487,23 @@ void main() {
         deviceName: 'Sender Phone A',
         role: 'send',
         speedProfile: SpeedProfile.turboStandard,
-        sessionToken: senderStatus.sessionToken,
+        pairingTicket: senderStatus.pairingTicket,
       ).encode();
       final parsed = TurboQrPayload.tryParse(qrStr)!;
       expect(parsed.isSenderQr, isTrue);
-      expect(parsed.sessionToken, senderStatus.sessionToken);
+      expect(parsed.pairingTicket, senderStatus.pairingTicket);
+      expect(qrStr, isNot(contains('tok=')));
 
+      final redeemedToken = await receiver.redeemPairingTicket(
+        parsed.ip,
+        port: parsed.port,
+        ticket: parsed.pairingTicket,
+      );
+      expect(redeemedToken, senderStatus.sessionToken);
       final peer = await receiver.probePeerByIp(
         parsed.ip,
         port: parsed.port,
-        sessionToken: parsed.sessionToken,
+        sessionToken: redeemedToken!,
       );
       expect(peer, isNotNull);
 
