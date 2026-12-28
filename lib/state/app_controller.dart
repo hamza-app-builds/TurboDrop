@@ -228,6 +228,8 @@ class AppController extends ChangeNotifier {
     port: 53318,
     receivedFilesCount: 0,
   );
+  Timer? _pairingTicketRefreshTimer;
+  bool _refreshingPairingTicket = false;
 
   late List<AiPackModel> _aiPacks;
   List<PeerDevice> _peers = []; // Strictly REAL discovered peers only!
@@ -476,6 +478,7 @@ class AppController extends ChangeNotifier {
       speedProfile: _speedProfile,
     );
     if (_disposed) return;
+    _startPairingTicketRefresh();
 
     await refreshDeviceStorage();
     if (_disposed) return;
@@ -1366,8 +1369,39 @@ class AppController extends ChangeNotifier {
           ? _hardwareReadiness.hotspotPassword
           : '',
       vaultToVault: vaultToVault || (!isSendMode && _receiveDirectToVault),
-      sessionToken: _webDropStatus.sessionToken,
+      pairingTicket: _webDropStatus.pairingTicket,
     ).encode();
+  }
+
+  void _startPairingTicketRefresh() {
+    if (_pairingTicketRefreshTimer != null) return;
+    _pairingTicketRefreshTimer = Timer.periodic(
+      const Duration(seconds: 45),
+      (_) async {
+        if (_disposed ||
+            _refreshingPairingTicket ||
+            !_webDropStatus.isRunning) {
+          return;
+        }
+        _refreshingPairingTicket = true;
+        try {
+          final refreshed = await _engine.startLocalServer(
+            deviceName: _deviceName,
+            destinationFolder: _destinationFolder,
+            speedProfile: _speedProfile,
+          );
+          if (!_disposed) {
+            _webDropStatus = refreshed;
+            _safeNotify();
+          }
+        } catch (_) {
+          // The current QR expires naturally after 60 seconds; never invent
+          // a replacement ticket when the local server cannot refresh.
+        } finally {
+          _refreshingPairingTicket = false;
+        }
+      },
+    );
   }
 
   Future<HardwareReadiness> refreshHardwareReadiness() async {
@@ -1712,11 +1746,7983 @@ class AppController extends ChangeNotifier {
       return QrPairingOutcome(success: false, message: message);
     }
 
-    if (payload.sessionToken.length < 32 ||
-        !RegExp(r'^[a-fA-F0-9]{32,}$').hasMatch(payload.sessionToken)) {
+    final hasOneUseTicket = RegExp(r'^[A-Za-z0-9_-]{32,128}
+
+    if (!isSendMode) {
+      setSpeedProfile(payload.speedProfile);
+    }
+
+    // Ensure ActiveTransferSession exists & shows live connecting feedback!
+    if (_activeSession == null) {
+      beginSessionForUi(
+        isOutgoing: isSendMode,
+        peerName: payload.deviceName,
+        files: isSendMode ? filesToSend : const [],
+        isConnecting: true,
+        stageMessage: payload.hasHotspotCredentials
+            ? s.t(
+                '📡 جاري الاتصال بشبكة ${payload.hotspotSsid} (اضغط «اتصال / Connect» في نافذة أندرويد)...',
+                '📡 Connecting to ${payload.hotspotSsid} (tap Connect in Android prompt)...',
+              )
+            : s.t(
+                '🔐 جاري المصادقة مع ${payload.deviceName} (${payload.ip})...',
+                '🔐 Authenticating with ${payload.deviceName} (${payload.ip})...',
+              ),
+      );
+    } else {
+      _activeSession!
+        ..peerName = payload.deviceName
+        ..isConnecting = true
+        ..hasError = false
+        ..errorMessage = null
+        ..stageMessage = payload.hasHotspotCredentials
+            ? s.t(
+                '📡 جاري الاتصال بشبكة ${payload.hotspotSsid} (اضغط «اتصال / Connect» في نافذة أندرويد)...',
+                '📡 Connecting to ${payload.hotspotSsid} (tap Connect in Android prompt)...',
+              )
+            : s.t(
+                '🔐 جاري المصادقة مع ${payload.deviceName} (${payload.ip})...',
+                '🔐 Authenticating with ${payload.deviceName} (${payload.ip})...',
+              );
+      _safeNotify();
+    }
+
+    if (payload.hasHotspotCredentials) {
+      _activationStatus = _activeSession!.stageMessage;
+      _safeNotify();
+      final joined = await NativePlatformBridge.connectToHotspot(
+        ssid: payload.hotspotSsid,
+        password: payload.hotspotPassword,
+      );
+      if (joined) {
+        _activeSession!.stageMessage = s.t(
+          '✅ تم الاتصال بالهوتسبوت ${payload.hotspotSsid} — جاري المصادقة وبدء النقل...',
+          '✅ Joined Hotspot ${payload.hotspotSsid} — authenticating & starting transfer...',
+        );
+        _safeNotify();
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+      } else {
+        _activeSession!.stageMessage = s.t(
+          '⚠️ جاري محاولة الاتصال المباشر عبر ${payload.ip}...',
+          '⚠️ Trying direct connection to ${payload.ip}...',
+        );
+        _safeNotify();
+      }
+    }
+
+    // Build ordered candidate IPs (payload IP first, then common Android SoftAP gateways if Hotspot used!)
+    final candidateIps = <String>[
+      payload.ip,
+      if (payload.hasHotspotCredentials && payload.ip != '192.168.43.1')
+        '192.168.43.1',
+      if (payload.hasHotspotCredentials && payload.ip != '192.168.49.1')
+        '192.168.49.1',
+    ];
+
+    // Redeem the 60-second QR ticket only after joining the target hotspot.
+    // The returned token is held in memory and is never embedded in a QR URL.
+    var sessionToken = payload.sessionToken;
+    if (hasOneUseTicket) {
+      sessionToken = '';
+      for (final ip in candidateIps) {
+        sessionToken = await _engine.redeemPairingTicket(
+              ip,
+              port: payload.port,
+              ticket: payload.pairingTicket,
+            ) ??
+            '';
+        if (RegExp(r'^[a-fA-F0-9]{32,}
+        if (peer != null) break;
+      }
+      if (peer == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+      }
+    }
+
+    if (peer == null) {
+      final errMsg = s.t(
+        '⚠️ تعذّر الوصول إلى ${payload.deviceName} (${payload.ip}).\nتأكد من:\n1) الموافقة على نافذة الاتصال بالواي فاي/الهوتسبوت.\n2) أو توصيل الجهازين بنفس شبكة الواي فاي.',
+        '⚠️ Could not reach ${payload.deviceName} (${payload.ip}).\nMake sure you accepted the Hotspot Wi-Fi prompt or both phones share the same Wi-Fi.',
+      );
+      _activeSession!
+        ..isConnecting = false
+        ..hasError = true
+        ..errorMessage = errMsg
+        ..stageMessage = s.t('❌ فشل الاتصال بالجهاز', '❌ Connection failed');
+      _safeNotify();
+      return QrPairingOutcome(success: false, message: errMsg);
+    }
+
+    await _refreshPeerQos(peer);
+
+    if (isSendMode && filesToSend.isNotEmpty) {
+      final sent = await sendFilesToPeer(
+        peer: peer,
+        files: filesToSend,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: sent == filesToSend.length,
+        peer: peer,
+        transferredCount: sent,
+        message: sent == filesToSend.length
+            ? s.t(
+                '✅ تمت المصادقة وإرسال $sent ملف حقيقي إلى ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & sent $sent real file(s) to ${peer.name}!',
+              )
+            : s.t(
+                '⚠️ تم الاقتران بـ ${peer.name} وإرسال $sent من ${filesToSend.length} ملف.',
+                '⚠️ Paired with ${peer.name}; sent $sent/${filesToSend.length} file(s).',
+              ),
+      );
+    }
+
+    if (!isSendMode && payload.isSenderQr) {
+      final pulled = await pullQueuedFilesFromPeer(
+        peer,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: true,
+        peer: peer,
+        transferredCount: pulled,
+        message: pulled > 0
+            ? s.t(
+                '✅ تمت المصادقة واستقبال $pulled ملف حقيقي من ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & received $pulled real file(s) from ${peer.name}!',
+              )
+            : s.t(
+                '✅ تمت المصادقة والاقتران بـ ${peer.name} بنجاح! جاهز للاستقبال.',
+                '✅ Authenticated & paired with ${peer.name}! Ready to receive.',
+              ),
+      );
+    }
+
+    _activeSession!
+      ..peer = peer
+      ..peerName = peer.name
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '✅ تمت المصادقة مع ${peer.name} — جاهز للنقل!',
+        '✅ Paired with ${peer.name} — ready!',
+      );
+    _safeNotify();
+
+    return QrPairingOutcome(
+      success: true,
+      peer: peer,
+      message: s.t(
+        '✅ تمت المصادقة والاقتران بـ ${peer.name} (${peer.ip}) بنجاح!',
+        '✅ Authenticated & paired with ${peer.name} (${peer.ip})!',
+      ),
+    );
+  }
+
+  // Language & Theme
+  void toggleLanguage() {
+    _lang = _lang == AppLang.ar ? AppLang.en : AppLang.ar;
+    notifyListeners();
+  }
+
+  void setLanguage(AppLang value) {
+    _lang = value;
+    notifyListeners();
+  }
+
+  static const String _themeIdPreferenceKey = 'turbodrop.theme_id.v2';
+  static const String _themeModePreferenceKey = 'turbodrop.theme_dark.v2';
+
+  void setTheme(TurboThemeId id) {
+    _themePreferenceRevision++;
+    _themeId = id;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  void setThemeBrightness(bool dark) {
+    _themePreferenceRevision++;
+    _themeDark = dark;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  Future<void> _persistThemePreferences() {
+    // Snapshot both values and serialize writes so rapid UI changes cannot
+    // interleave an old theme ID with a newer brightness value.
+    final themeId = _themeId.name;
+    final themeDark = _themeDark;
+    _themeWriteQueue = _themeWriteQueue.then((_) async {
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.setString(_themeIdPreferenceKey, themeId);
+        await preferences.setBool(_themeModePreferenceKey, themeDark);
+      } catch (_) {
+        // Theme selection still applies in memory if preferences are unavailable.
+      }
+    });
+    return _themeWriteQueue;
+  }
+
+  Future<void> _loadThemePreferences() async {
+    final revisionAtStart = _themePreferenceRevision;
+    try {
+      // Use the same store as the rest of the app and the test harness.
+      final preferences = await SharedPreferences.getInstance();
+      final savedId = preferences.getString(_themeIdPreferenceKey);
+      final savedDark = preferences.getBool(_themeModePreferenceKey);
+      // A delayed startup read must never overwrite a newer user selection.
+      if (revisionAtStart != _themePreferenceRevision) return;
+      final match = TurboThemeId.values.where((value) => value.name == savedId);
+      if (match.isNotEmpty) _themeId = match.first;
+      if (savedDark != null) _themeDark = savedDark;
+      _safeNotify();
+    } catch (_) {
+      // Keep safe defaults on unsupported or corrupt preference stores.
+    }
+  }
+
+  void switchEditionPreview(TurboDropEdition next) {
+    _edition = next;
+    _aiPacks = buildInitialAiPacks(next);
+    notifyListeners();
+  }
+
+  void setSpeedProfile(SpeedProfile profile) {
+    _speedProfile = profile;
+    if (profile == SpeedProfile.hyperTurbo) {
+      NativePlatformBridge.prioritizeWifi5Ghz();
+    }
+    notifyListeners();
+  }
+
+  static const String _transferPriorityPreferenceKey =
+      'turbodrop.transfer_priority.v1';
+  static const String _laneSelectionPreferenceKey =
+      'turbodrop.transfer_lanes.v1';
+
+  Future<void> _loadTransferPreferences() async {
+    try {
+      final preferences = SharedPreferencesAsync();
+      final savedPriority = await preferences.getString(
+        _transferPriorityPreferenceKey,
+      );
+      final savedLanes = await preferences.getString(_laneSelectionPreferenceKey);
+
+      _transferPriority = TransferPriority.values.firstWhere(
+        (value) => value.name == savedPriority,
+        orElse: () => TransferPriority.balanced,
+      );
+      _laneSelection = TransferLaneSelection.values.firstWhere(
+        (value) => value.name == savedLanes,
+        orElse: () => TransferLaneSelection.automatic,
+      );
+      _safeNotify();
+    } catch (_) {
+      // Storage may be unavailable on restricted/test platforms. Keep safe
+      // balanced defaults rather than preventing the transfer service startup.
+    }
+  }
+
+  Future<void> _pendingTransferPreferenceWrite = Future<void>.value();
+
+  Future<void> _persistTransferPreferences() {
+    // Capture one consistent snapshot and serialize writes. Rapid UI changes
+    // must not let an older asynchronous write overtake the newest selection.
+    final priority = _transferPriority.name;
+    final lanes = _laneSelection.name;
+    _pendingTransferPreferenceWrite = _pendingTransferPreferenceWrite
+        .then((_) async {
+          final preferences = SharedPreferencesAsync();
+          await preferences.setString(_transferPriorityPreferenceKey, priority);
+          await preferences.setString(_laneSelectionPreferenceKey, lanes);
+        })
+        .catchError((_) {
+          // Preference persistence is best-effort; it must never block a transfer.
+        });
+    return _pendingTransferPreferenceWrite;
+  }
+
+  void setTransferPriority(TransferPriority priority) {
+    if (_transferPriority == priority) return;
+    _transferPriority = priority;
+    _safeNotify();
+    unawaited(_persistTransferPreferences());
+  }
+
+  void setLaneSelection(TransferLaneSelection selection) {
+    if (_laneSelection == selection) return;
+    _laneSelection = selection;
+    _safeNotify();
+    unawaited(_persistTransferPreferences());
+  }
+
+  void setCompatMode(CompatMode mode) {
+    _compatMode = mode;
+    _engine.broadcastDiscoveryPing(deviceName: _deviceName, mode: mode);
+    notifyListeners();
+  }
+
+  void setReceiveDirectToVault(bool enabled) {
+    _receiveDirectToVault = enabled;
+    notifyListeners();
+  }
+
+  void selectPeer(String peerId) {
+    _selectedPeerId = peerId;
+    notifyListeners();
+  }
+
+  Future<void> chooseDestinationFolder(String? preset) async {
+    if (preset != null) {
+      _destinationFolder = preset;
+      if (!_folderPresets.contains(preset)) {
+        _folderPresets.insert(0, preset);
+      }
+    } else {
+      final picked = await NativePlatformBridge.pickDestinationFolder();
+      if (picked != null && picked.isNotEmpty) {
+        _destinationFolder = picked;
+        if (!_folderPresets.contains(picked)) {
+          _folderPresets.insert(0, picked);
+        }
+      }
+    }
+    await _engine.updateDestinationFolder(_destinationFolder);
+    notifyListeners();
+  }
+
+  Future<String> inviteViaBluetooth() async {
+    final res = await NativePlatformBridge.shareAppViaBluetooth();
+    _bannerMessage = res == 'fallback_qr'
+        ? s.t(
+            'البلوتوث متاح لمشاركة الـ APK مباشرة على أندرويد — ويمكنك أيضاً مشاركة رابط Web Drop QR في ثانيتين!',
+            'Bluetooth APK share runs natively on Android — or share via Web Drop QR in 2 seconds!',
+          )
+        : s.t(
+            'تم فتح قائمة البلوتوث لإرسال ملف TurboDrop.apk مباشرة!',
+            'Opened Bluetooth share sheet to send TurboDrop.apk directly!',
+          );
+    notifyListeners();
+    return res;
+  }
+
+  void launchTransfer({
+    required String fileName,
+    required int totalBytes,
+    required String category,
+    bool isStreamable = true,
+    bool sendToVault = false,
+    bool isGroupShare = false,
+    int microBundleCount = 1,
+    int? burnMinutes,
+  }) {
+    final targetName = selectedPeer?.name ?? s.t('اختر جهازاً من الرادار', 'Select peer on Radar');
+    _bannerMessage = s.t(
+      'اختر ملفات حقيقية من زر «إرسال 🚀» وحدد الجهاز المستقبل على الرادار لبدء النقل الفعلي.',
+      'Tap Send 🚀 to pick real files and choose a receiver on the live Radar.',
+    );
+    _transfers.insert(
+      0,
+      TransferItem(
+        id: 'q_${DateTime.now().millisecondsSinceEpoch}',
+        fileName: fileName,
+        peerName: targetName,
+        totalBytes: totalBytes,
+        transferredBytes: 0,
+        speedMBps: 0,
+        activeStreams: 0,
+        status: TransferStatus.queued,
+        isOutgoing: true,
+        destinationFolder: sendToVault ? '🔒 TurboVault' : _destinationFolder,
+        checksumShort: 'QUEUED',
+        category: category,
+        isVaulted: sendToVault,
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<bool> retryTransferItem(String itemId) async {
+    final session = _activeSession;
+    if (session == null || !session.isOutgoing || session.peer == null) {
+      return false;
+    }
+    final index = session.items.indexWhere((item) => item.id == itemId);
+    if (index < 0) return false;
+    final item = session.items[index];
+    final path = item.localFilePath ?? item.resolvedFilePath;
+    if (path.isEmpty) return false;
+
+    final peer = item.peerId.isNotEmpty
+        ? _peers.firstWhere(
+            (candidate) => candidate.id == item.peerId,
+            orElse: () => session.peer!,
+          )
+        : session.peer!;
+    session
+      ..hasError = false
+      ..errorMessage = null
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '🔁 إعادة محاولة إرسال ${item.fileName} إلى ${peer.name}...',
+        '🔁 Retrying ${item.fileName} to ${peer.name}...',
+      );
+    session.items[index] = item.copyWith(
+      transferredBytes: 0,
+      speedMBps: 0,
+      activeStreams: 0,
+      status: TransferStatus.transferring,
+      checksumShort: 'RETRY',
+    );
+    _safeNotify();
+
+    final result = await _engine.sendRealFileToPeer(
+      peer: peer,
+      filePath: path,
+      fileName: item.fileName,
+      senderName: _deviceName,
+      speedProfile: _speedProfile,
+      maxParallelStreams: transferPolicyFor(peer).applicationLanes,
+      transferIdOverride: item.id,
+      onProgress: (progress) => _applyLiveProgress(
+        progress,
+        localFilePath: path,
+      ),
+    );
+
+    if (!result.success) {
+      final currentIndex = session.items.indexWhere(
+        (entry) => entry.localFilePath == path || entry.id == item.id,
+      );
+      if (currentIndex >= 0) {
+        session.items[currentIndex] = session.items[currentIndex].copyWith(
+          status: TransferStatus.failed,
+          speedMBps: 0,
+          activeStreams: 0,
+        );
+      }
+      session
+        ..hasError = true
+        ..errorMessage = result.errorMessage ??
+            s.t('تعذّرت إعادة المحاولة.', 'Retry failed.')
+        ..stageMessage = s.t('❌ فشلت إعادة المحاولة', '❌ Retry failed');
+    } else {
+      session.stageMessage = s.t(
+        '✅ اكتملت إعادة إرسال ${item.fileName}.',
+        '✅ Retried ${item.fileName} successfully.',
+      );
+    }
+    _safeNotify();
+    return result.success;
+  }
+
+  void togglePauseTransfer(String id) {
+    final currentlyPaused = _engine.isTransferPaused(id);
+    final nextPaused = !currentlyPaused;
+    _engine.setTransferPaused(id, nextPaused);
+
+    final txIdx = _transfers.indexWhere((t) => t.id == id);
+    if (txIdx != -1) {
+      final cur = _transfers[txIdx];
+      _transfers[txIdx] = cur.copyWith(
+        status: nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+        speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+        activeStreams: nextPaused ? 0 : cur.activeStreams,
+      );
+      _syncItemIntoActiveSession(_transfers[txIdx]);
+    } else if (_activeSession != null) {
+      final sIdx = _activeSession!.items.indexWhere((i) => i.id == id);
+      if (sIdx != -1) {
+        final cur = _activeSession!.items[sIdx];
+        _activeSession!.items[sIdx] = cur.copyWith(
+          status:
+              nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+          speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+          activeStreams: nextPaused ? 0 : cur.activeStreams,
+        );
+      }
+    }
+    _safeNotify();
+  }
+
+  // ===================== TURBOVAULT PRO (AES-256-GCM + PBKDF2) =====================
+
+  Future<bool> unlockVaultWithPin(String enteredPin) async {
+    if (!_vaultPinConfigured) return false;
+    final now = DateTime.now();
+    final lockout = _vaultLockoutUntil;
+    if (lockout != null && now.isBefore(lockout)) return false;
+    final role = await _vaultEngine.verifyPin(enteredPin);
+
+    if (role == 'main') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
+      _vaultPin = enteredPin;
+      _vaultUnlocked = true;
+      _vaultDecoyActive = false;
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: false,
+        pin: _vaultPin,
+      );
+      if (_antiScreenshotEnabled) {
+        await NativePlatformBridge.setScreenSecurity(true);
+      }
+      _safeNotify();
+      return true;
+    }
+    if (role == 'decoy') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
+      _decoyPin = enteredPin;
+      _vaultUnlocked = true;
+      _vaultDecoyActive = true;
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: true,
+        pin: _decoyPin,
+      );
+      _safeNotify();
+      return true;
+    }
+
+    _failedVaultAttempts++;
+    if (_failedVaultAttempts >= 5) {
+      final lockoutSeconds = (30 * (1 << (_failedVaultAttempts - 5).clamp(0, 5)))
+          .clamp(30, 900)
+          .toInt();
+      _vaultLockoutUntil = now.add(Duration(seconds: lockoutSeconds));
+    }
+    final masked = '•' * enteredPin.length.clamp(1, 8);
+    _intruderLogs.insert(
+      0,
+      IntruderLogEntry(
+        timestampIso: DateTime.now().toIso8601String(),
+        maskedAttempt: masked,
+        noteAr: 'محاولة فتح فاشلة برمز خاطئ ($masked)',
+        noteEn: 'Failed unlock attempt with wrong PIN ($masked)',
+      ),
+    );
+    _safeNotify();
+    return false;
+  }
+
+  Future<bool> unlockVaultWithBiometric() async {
+    // Fail closed: the current Vault derives its data key from the PIN and
+    // does not yet wrap that key with an Android Keystore/iOS Keychain
+    // biometric-bound key. A successful OS prompt alone must never mark the
+    // vault unlocked or attempt decryption with an empty in-memory PIN.
+    _bannerMessage = s.t(
+      'فتح الخزنة بالبصمة متوقف مؤقتاً حتى ربط المفتاح المشفر بالتخزين العتادي.',
+      'Biometric unlock is unavailable until the vault key is hardware-bound.',
+    );
+    _safeNotify();
+    return false;
+  }
+
+  Future<void> lockVault() async {
+    _vaultUnlocked = false;
+    _vaultDecoyActive = false;
+    await NativePlatformBridge.setScreenSecurity(false);
+    _safeNotify();
+  }
+
+  void setCalculatorDisguise(bool enabled) {
+    _calculatorDisguiseEnabled = enabled;
+    notifyListeners();
+  }
+
+  Future<void> setAntiScreenshot(bool enabled) async {
+    _antiScreenshotEnabled = enabled;
+    if (_vaultUnlocked) {
+      await NativePlatformBridge.setScreenSecurity(enabled);
+    }
+    notifyListeners();
+  }
+
+  Future<void> updateVaultPins({
+    required String newMainPin,
+    required String newDecoyPin,
+  }) async {
+    if (_vaultPinConfigured) {
+      _bannerMessage =
+          'تغيير PIN مع وجود خزنة سابقة متوقف مؤقتاً لحماية ملفاتك. نحتاج ترحيل مفاتيح مشفّر قبل السماح بالتغيير.';
+      _safeNotify();
+      return;
+    }
+    if (newMainPin.length < 8 ||
+        newDecoyPin.length < 8 ||
+        newMainPin == newDecoyPin) {
+      _bannerMessage =
+          'استخدم رمزين مختلفين، طول كل منهما 8 أحرف أو أرقام على الأقل.';
+      _safeNotify();
+      return;
+    }
+    await _vaultEngine.savePinHashes(
+      mainPin: newMainPin,
+      decoyPin: newDecoyPin,
+    );
+    _vaultPin = newMainPin;
+    _decoyPin = newDecoyPin;
+    _vaultPinConfigured = true;
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: false,
+      pin: _vaultPin,
+    );
+    _bannerMessage = 'تم إعداد الخزنة برمزين جديدين. احفظهما في مكان آمن.';
+    _safeNotify();
+  }
+
+  Future<int> importFilesIntoVault(
+    List<DeviceFileEntry> files, {
+    required bool hideOriginalFromGallery,
+    bool burnAfterView = false,
+  }) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    var count = 0;
+    for (final f in files) {
+      if (f.isDirectory) continue;
+      final imported = await _vaultEngine.importRealFile(
+        sourcePath: f.path,
+        fileName: f.name,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+        burnAfterView: burnAfterView,
+        redactedSensitiveData: _aiSmartRedactEnabled,
+      );
+      if (imported != null) {
+        count++;
+        if (hideOriginalFromGallery) {
+          await NativePlatformBridge.deleteOriginalAndRefreshGallery(f.path);
+        }
+      }
+    }
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: _vaultDecoyActive,
+      pin: activePin,
+    );
+    await refreshDeviceStorage();
+    _safeNotify();
+    return count;
+  }
+
+  Future<Uint8List?> decryptVaultImageInMemory(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final bytes = await _vaultEngine.decryptBytesInMemory(
+      entry: entry,
+      pin: activePin,
+    );
+    if (entry.burnAfterView && bytes != null) {
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: _vaultDecoyActive,
+        pin: activePin,
+      );
+      _safeNotify();
+    }
+    return bytes;
+  }
+
+  Future<bool> playVaultMediaPrivately(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final url = await _vaultEngine.buildPrivateStreamUrl(
+      entry: entry,
+      pin: activePin,
+    );
+    if (url == null) return false;
+    final ok = await NativePlatformBridge.openPrivateMediaPlayer(
+      streamUrl: url,
+      title: entry.fileName,
+      isAudio: entry.mediaKind == VaultMediaKind.audio,
+    );
+    if (entry.burnAfterView && ok) {
+      // Refresh list once burn-after-view completes in VaultEngine.
+      Future<void>.delayed(const Duration(seconds: 2), () async {
+        if (_disposed) return;
+        _realVaultEntries = await _vaultEngine.loadEntries(
+          decoyMode: _vaultDecoyActive,
+          pin: activePin,
+        );
+        _safeNotify();
+      });
+    }
+    return ok;
+  }
+
+  Future<String?> restoreVaultEntryToGallery(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final restoredPath = await _vaultEngine.restoreEntryToFolder(
+      entry: entry,
+      pin: activePin,
+      destinationDir: _destinationFolder,
+    );
+    if (restoredPath != null) {
+      await NativePlatformBridge.scanMediaFile(restoredPath);
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: _vaultDecoyActive,
+        pin: activePin,
+      );
+      await refreshDeviceStorage();
+      _safeNotify();
+    }
+    return restoredPath;
+  }
+
+  Future<void> shredVaultEntry(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    await _vaultEngine.shredEntry(
+      entry.id,
+      pin: activePin,
+      decoyMode: _vaultDecoyActive,
+    );
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: _vaultDecoyActive,
+      pin: activePin,
+    );
+    _safeNotify();
+  }
+
+  // Real SHA-256 Duplicate File Scanner (Zero Fake Results!)
+  Future<List<DuplicateFileGroup>> scanRealDuplicateFiles() async {
+    if (_isScanningDuplicates) return _duplicateGroups;
+    _isScanningDuplicates = true;
+    _safeNotify();
+
+    try {
+      final allFiles = <DeviceFileEntry>[];
+      for (final cat in ['photos', 'videos', 'audio', 'documents']) {
+        final items = await NativePlatformBridge.listMediaItems(
+          cat,
+          limit: 250,
+        );
+        allFiles.addAll(
+          items.where((f) => !f.isDirectory && f.sizeBytes > 0 && f.path.isNotEmpty),
+        );
+      }
+
+      // 1) Group by exact byte size (O(N) fast pre-filter — avoids hashing unique files).
+      final bySize = <int, List<DeviceFileEntry>>{};
+      for (final f in allFiles) {
+        bySize.putIfAbsent(f.sizeBytes, () => []).add(f);
+      }
+
+      // 2) Compute real streaming SHA-256 only for same-size candidates!
+      final byHash = <String, List<DeviceFileEntry>>{};
+      for (final entry in bySize.entries) {
+        if (entry.value.length < 2) continue;
+        for (final file in entry.value) {
+          final hash = await NativePlatformBridge.computeFileSha256(file.path);
+          if (hash == null || hash.isEmpty) continue;
+          byHash.putIfAbsent(hash, () => []).add(file);
+        }
+      }
+
+      final groups = <DuplicateFileGroup>[];
+      for (final entry in byHash.entries) {
+        if (entry.value.length >= 2) {
+          groups.add(
+            DuplicateFileGroup(
+              sha256: entry.key,
+              sizeBytes: entry.value.first.sizeBytes,
+              files: entry.value,
+            ),
+          );
+        }
+      }
+      groups.sort((a, b) => b.reclaimableBytes.compareTo(a.reclaimableBytes));
+      _duplicateGroups = groups;
+      return groups;
+    } finally {
+      _isScanningDuplicates = false;
+      _safeNotify();
+    }
+  }
+
+  void runSmartCommand(String command) {
+    if (command.trim().isEmpty) return;
+    _lastAiCommand = TurboAiEngine.parseSmartCommand(command);
+    if (_lastAiCommand!.enableHyperTurbo) {
+      _speedProfile = SpeedProfile.hyperTurbo;
+    }
+    notifyListeners();
+  }
+
+  // Real Smart Migration (Phone Clone) — Stages Real Files & Real Contacts VCF!
+  void setCloneRole({required bool isSender}) {
+    _isCloneSender = isSender;
+    notifyListeners();
+  }
+
+  void toggleCloneCategory(String id) {
+    _cloneCategories = _cloneCategories
+        .map((c) => c.id == id ? c.copyWith(selected: !c.selected) : c)
+        .toList();
+    notifyListeners();
+  }
+
+  int get totalSelectedMigrationItems {
+    var count = 0;
+    for (final c in _cloneCategories.where((e) => e.selected)) {
+      count += c.itemCount;
+    }
+    return count;
+  }
+
+  /// Collects REAL device files from every selected Smart Migration category
+  /// (Photos, Videos, Audio, Documents, Installed APKs, and real Contacts `.vcf`)
+  /// so they can be sent via TransferRadarScreen (Android) or IphoneBridgeScreen (iPhone)!
+  Future<List<DeviceFileEntry>> prepareRealSmartMigrationFiles({
+    int limitPerCategory = 200,
+  }) async {
+    if (_isPreparingMigration) return const [];
+    _isPreparingMigration = true;
+    _speedProfile = SpeedProfile.hyperTurbo;
+    _safeNotify();
+
+    try {
+      final selectedIds = _cloneCategories
+          .where((c) => c.selected)
+          .map((c) => c.id)
+          .toSet();
+      final result = <DeviceFileEntry>[];
+
+      if (selectedIds.contains('contacts')) {
+        final vcf = await NativePlatformBridge.exportContactsToVcf();
+        if (vcf.ok && vcf.path.isNotEmpty) {
+          result.add(
+            DeviceFileEntry(
+              name: vcf.path.split('/').last,
+              path: vcf.path,
+              sizeBytes: vcf.sizeBytes > 0 ? vcf.sizeBytes : 1024,
+              dateModifiedSec: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              mimeType: 'text/vcard',
+              folder: 'Contacts',
+              isDirectory: false,
+            ),
+          );
+        }
+      }
+
+      if (selectedIds.contains('photos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'photos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('videos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'videos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('audio')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'audio',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('docs')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'documents',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('apps_apk')) {
+        final apps = await NativePlatformBridge.listInstalledApps();
+        result.addAll(apps.take(50));
+      }
+
+      return result.where((f) => !f.isDirectory && f.path.isNotEmpty).toList();
+    } finally {
+      _isPreparingMigration = false;
+      _safeNotify();
+    }
+  }
+
+  void setBurnMinutes(int mins) {
+    _defaultBurnMinutes = mins;
+    notifyListeners();
+  }
+
+  void setRemoteInternetEnabled(bool enabled) {
+    _remoteInternetEnabled = enabled;
+    if (enabled) {
+      regenerateRemoteCode();
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void regenerateRemoteCode() {
+    final a = 100 + _rng.nextInt(900);
+    final b = 100 + _rng.nextInt(900);
+    _remoteShareCode = '$a-$b';
+    notifyListeners();
+  }
+
+  void setPreserveExifDates(bool v) {
+    _preserveExifDates = v;
+    notifyListeners();
+  }
+
+  void setSkipDuplicates(bool v) {
+    _skipDuplicates = v;
+    notifyListeners();
+  }
+
+  void setZeroCorruptionCheck(bool v) {
+    _zeroCorruptionCheck = v;
+    notifyListeners();
+  }
+
+  void setAiAutoTuner(bool v) {
+    _aiAutoTunerEnabled = v;
+    notifyListeners();
+  }
+
+  void setAiSmartRedact(bool v) {
+    _aiSmartRedactEnabled = v;
+    notifyListeners();
+  }
+
+  void setAiSmartTranscode(bool _) {
+    // Do not expose an enabled state while no conversion implementation exists.
+    _aiSmartTranscodeEnabled = false;
+    notifyListeners();
+  }
+
+  void setAiSmartShrinkOptional(bool _) {
+    // No perceptual video shrink pipeline is currently implemented.
+    _aiSmartShrinkOptional = false;
+    notifyListeners();
+  }
+
+  void setTrustedAutoAccept(bool v) {
+    // Auto-accept is intentionally disabled until every receive path verifies
+    // a persistent cryptographic peer identity and its revocation state.
+    _trustedAutoAccept = false;
+    notifyListeners();
+  }
+
+  void clearBanner() {
+    _bannerMessage = null;
+    notifyListeners();
+  }
+
+  Future<void> startResilientUrlDownload(String rawUrl) async {
+    final url = rawUrl.trim();
+    if (url.isEmpty) return;
+    final id = 'dl_${url.hashCode.abs()}';
+
+    void upsert(ResilientDownloadTask task) {
+      final idx = _resilientDownloads.indexWhere((t) => t.id == task.id);
+      if (idx == -1) {
+        _resilientDownloads.insert(0, task);
+      } else {
+        _resilientDownloads[idx] = task;
+      }
+      _safeNotify();
+    }
+
+    await _downloadService.startDownload(
+      id: id,
+      url: url,
+      destinationDir: _destinationFolder,
+      onProgress: upsert,
+    );
+  }
+
+  void pauseResilientDownload(String id) {
+    _downloadService.pause(id);
+    _safeNotify();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _pairingTicketRefreshTimer?.cancel();
+    _engine.dispose();
+    _vaultEngine.dispose();
+    super.dispose();
+  }
+}
+)
+        .hasMatch(payload.pairingTicket);
+    final hasLegacyToken = RegExp(r'^[a-fA-F0-9]{32,}
+
+    if (!isSendMode) {
+      setSpeedProfile(payload.speedProfile);
+    }
+
+    // Ensure ActiveTransferSession exists & shows live connecting feedback!
+    if (_activeSession == null) {
+      beginSessionForUi(
+        isOutgoing: isSendMode,
+        peerName: payload.deviceName,
+        files: isSendMode ? filesToSend : const [],
+        isConnecting: true,
+        stageMessage: payload.hasHotspotCredentials
+            ? s.t(
+                '📡 جاري الاتصال بشبكة ${payload.hotspotSsid} (اضغط «اتصال / Connect» في نافذة أندرويد)...',
+                '📡 Connecting to ${payload.hotspotSsid} (tap Connect in Android prompt)...',
+              )
+            : s.t(
+                '🔐 جاري المصادقة مع ${payload.deviceName} (${payload.ip})...',
+                '🔐 Authenticating with ${payload.deviceName} (${payload.ip})...',
+              ),
+      );
+    } else {
+      _activeSession!
+        ..peerName = payload.deviceName
+        ..isConnecting = true
+        ..hasError = false
+        ..errorMessage = null
+        ..stageMessage = payload.hasHotspotCredentials
+            ? s.t(
+                '📡 جاري الاتصال بشبكة ${payload.hotspotSsid} (اضغط «اتصال / Connect» في نافذة أندرويد)...',
+                '📡 Connecting to ${payload.hotspotSsid} (tap Connect in Android prompt)...',
+              )
+            : s.t(
+                '🔐 جاري المصادقة مع ${payload.deviceName} (${payload.ip})...',
+                '🔐 Authenticating with ${payload.deviceName} (${payload.ip})...',
+              );
+      _safeNotify();
+    }
+
+    if (payload.hasHotspotCredentials) {
+      _activationStatus = _activeSession!.stageMessage;
+      _safeNotify();
+      final joined = await NativePlatformBridge.connectToHotspot(
+        ssid: payload.hotspotSsid,
+        password: payload.hotspotPassword,
+      );
+      if (joined) {
+        _activeSession!.stageMessage = s.t(
+          '✅ تم الاتصال بالهوتسبوت ${payload.hotspotSsid} — جاري المصادقة وبدء النقل...',
+          '✅ Joined Hotspot ${payload.hotspotSsid} — authenticating & starting transfer...',
+        );
+        _safeNotify();
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+      } else {
+        _activeSession!.stageMessage = s.t(
+          '⚠️ جاري محاولة الاتصال المباشر عبر ${payload.ip}...',
+          '⚠️ Trying direct connection to ${payload.ip}...',
+        );
+        _safeNotify();
+      }
+    }
+
+    // Build ordered candidate IPs (payload IP first, then common Android SoftAP gateways if Hotspot used!)
+    final candidateIps = <String>[
+      payload.ip,
+      if (payload.hasHotspotCredentials && payload.ip != '192.168.43.1')
+        '192.168.43.1',
+      if (payload.hasHotspotCredentials && payload.ip != '192.168.49.1')
+        '192.168.49.1',
+    ];
+
+    // Probe peer generously (up to 10 rounds) while Android Hotspot routing/DHCP stabilizes!
+    PeerDevice? peer;
+    for (var round = 0; round < 10 && peer == null; round++) {
+      for (final ip in candidateIps) {
+        peer = await connectPeerByIp(
+          ip,
+          port: payload.port,
+          sessionToken: payload.sessionToken,
+        );
+        if (peer != null) break;
+      }
+      if (peer == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+      }
+    }
+
+    if (peer == null) {
+      final errMsg = s.t(
+        '⚠️ تعذّر الوصول إلى ${payload.deviceName} (${payload.ip}).\nتأكد من:\n1) الموافقة على نافذة الاتصال بالواي فاي/الهوتسبوت.\n2) أو توصيل الجهازين بنفس شبكة الواي فاي.',
+        '⚠️ Could not reach ${payload.deviceName} (${payload.ip}).\nMake sure you accepted the Hotspot Wi-Fi prompt or both phones share the same Wi-Fi.',
+      );
+      _activeSession!
+        ..isConnecting = false
+        ..hasError = true
+        ..errorMessage = errMsg
+        ..stageMessage = s.t('❌ فشل الاتصال بالجهاز', '❌ Connection failed');
+      _safeNotify();
+      return QrPairingOutcome(success: false, message: errMsg);
+    }
+
+    await _refreshPeerQos(peer);
+
+    if (isSendMode && filesToSend.isNotEmpty) {
+      final sent = await sendFilesToPeer(
+        peer: peer,
+        files: filesToSend,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: sent == filesToSend.length,
+        peer: peer,
+        transferredCount: sent,
+        message: sent == filesToSend.length
+            ? s.t(
+                '✅ تمت المصادقة وإرسال $sent ملف حقيقي إلى ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & sent $sent real file(s) to ${peer.name}!',
+              )
+            : s.t(
+                '⚠️ تم الاقتران بـ ${peer.name} وإرسال $sent من ${filesToSend.length} ملف.',
+                '⚠️ Paired with ${peer.name}; sent $sent/${filesToSend.length} file(s).',
+              ),
+      );
+    }
+
+    if (!isSendMode && payload.isSenderQr) {
+      final pulled = await pullQueuedFilesFromPeer(
+        peer,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: true,
+        peer: peer,
+        transferredCount: pulled,
+        message: pulled > 0
+            ? s.t(
+                '✅ تمت المصادقة واستقبال $pulled ملف حقيقي من ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & received $pulled real file(s) from ${peer.name}!',
+              )
+            : s.t(
+                '✅ تمت المصادقة والاقتران بـ ${peer.name} بنجاح! جاهز للاستقبال.',
+                '✅ Authenticated & paired with ${peer.name}! Ready to receive.',
+              ),
+      );
+    }
+
+    _activeSession!
+      ..peer = peer
+      ..peerName = peer.name
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '✅ تمت المصادقة مع ${peer.name} — جاهز للنقل!',
+        '✅ Paired with ${peer.name} — ready!',
+      );
+    _safeNotify();
+
+    return QrPairingOutcome(
+      success: true,
+      peer: peer,
+      message: s.t(
+        '✅ تمت المصادقة والاقتران بـ ${peer.name} (${peer.ip}) بنجاح!',
+        '✅ Authenticated & paired with ${peer.name} (${peer.ip})!',
+      ),
+    );
+  }
+
+  // Language & Theme
+  void toggleLanguage() {
+    _lang = _lang == AppLang.ar ? AppLang.en : AppLang.ar;
+    notifyListeners();
+  }
+
+  void setLanguage(AppLang value) {
+    _lang = value;
+    notifyListeners();
+  }
+
+  static const String _themeIdPreferenceKey = 'turbodrop.theme_id.v2';
+  static const String _themeModePreferenceKey = 'turbodrop.theme_dark.v2';
+
+  void setTheme(TurboThemeId id) {
+    _themePreferenceRevision++;
+    _themeId = id;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  void setThemeBrightness(bool dark) {
+    _themePreferenceRevision++;
+    _themeDark = dark;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  Future<void> _persistThemePreferences() {
+    // Snapshot both values and serialize writes so rapid UI changes cannot
+    // interleave an old theme ID with a newer brightness value.
+    final themeId = _themeId.name;
+    final themeDark = _themeDark;
+    _themeWriteQueue = _themeWriteQueue.then((_) async {
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.setString(_themeIdPreferenceKey, themeId);
+        await preferences.setBool(_themeModePreferenceKey, themeDark);
+      } catch (_) {
+        // Theme selection still applies in memory if preferences are unavailable.
+      }
+    });
+    return _themeWriteQueue;
+  }
+
+  Future<void> _loadThemePreferences() async {
+    final revisionAtStart = _themePreferenceRevision;
+    try {
+      // Use the same store as the rest of the app and the test harness.
+      final preferences = await SharedPreferences.getInstance();
+      final savedId = preferences.getString(_themeIdPreferenceKey);
+      final savedDark = preferences.getBool(_themeModePreferenceKey);
+      // A delayed startup read must never overwrite a newer user selection.
+      if (revisionAtStart != _themePreferenceRevision) return;
+      final match = TurboThemeId.values.where((value) => value.name == savedId);
+      if (match.isNotEmpty) _themeId = match.first;
+      if (savedDark != null) _themeDark = savedDark;
+      _safeNotify();
+    } catch (_) {
+      // Keep safe defaults on unsupported or corrupt preference stores.
+    }
+  }
+
+  void switchEditionPreview(TurboDropEdition next) {
+    _edition = next;
+    _aiPacks = buildInitialAiPacks(next);
+    notifyListeners();
+  }
+
+  void setSpeedProfile(SpeedProfile profile) {
+    _speedProfile = profile;
+    if (profile == SpeedProfile.hyperTurbo) {
+      NativePlatformBridge.prioritizeWifi5Ghz();
+    }
+    notifyListeners();
+  }
+
+  static const String _transferPriorityPreferenceKey =
+      'turbodrop.transfer_priority.v1';
+  static const String _laneSelectionPreferenceKey =
+      'turbodrop.transfer_lanes.v1';
+
+  Future<void> _loadTransferPreferences() async {
+    try {
+      final preferences = SharedPreferencesAsync();
+      final savedPriority = await preferences.getString(
+        _transferPriorityPreferenceKey,
+      );
+      final savedLanes = await preferences.getString(_laneSelectionPreferenceKey);
+
+      _transferPriority = TransferPriority.values.firstWhere(
+        (value) => value.name == savedPriority,
+        orElse: () => TransferPriority.balanced,
+      );
+      _laneSelection = TransferLaneSelection.values.firstWhere(
+        (value) => value.name == savedLanes,
+        orElse: () => TransferLaneSelection.automatic,
+      );
+      _safeNotify();
+    } catch (_) {
+      // Storage may be unavailable on restricted/test platforms. Keep safe
+      // balanced defaults rather than preventing the transfer service startup.
+    }
+  }
+
+  Future<void> _pendingTransferPreferenceWrite = Future<void>.value();
+
+  Future<void> _persistTransferPreferences() {
+    // Capture one consistent snapshot and serialize writes. Rapid UI changes
+    // must not let an older asynchronous write overtake the newest selection.
+    final priority = _transferPriority.name;
+    final lanes = _laneSelection.name;
+    _pendingTransferPreferenceWrite = _pendingTransferPreferenceWrite
+        .then((_) async {
+          final preferences = SharedPreferencesAsync();
+          await preferences.setString(_transferPriorityPreferenceKey, priority);
+          await preferences.setString(_laneSelectionPreferenceKey, lanes);
+        })
+        .catchError((_) {
+          // Preference persistence is best-effort; it must never block a transfer.
+        });
+    return _pendingTransferPreferenceWrite;
+  }
+
+  void setTransferPriority(TransferPriority priority) {
+    if (_transferPriority == priority) return;
+    _transferPriority = priority;
+    _safeNotify();
+    unawaited(_persistTransferPreferences());
+  }
+
+  void setLaneSelection(TransferLaneSelection selection) {
+    if (_laneSelection == selection) return;
+    _laneSelection = selection;
+    _safeNotify();
+    unawaited(_persistTransferPreferences());
+  }
+
+  void setCompatMode(CompatMode mode) {
+    _compatMode = mode;
+    _engine.broadcastDiscoveryPing(deviceName: _deviceName, mode: mode);
+    notifyListeners();
+  }
+
+  void setReceiveDirectToVault(bool enabled) {
+    _receiveDirectToVault = enabled;
+    notifyListeners();
+  }
+
+  void selectPeer(String peerId) {
+    _selectedPeerId = peerId;
+    notifyListeners();
+  }
+
+  Future<void> chooseDestinationFolder(String? preset) async {
+    if (preset != null) {
+      _destinationFolder = preset;
+      if (!_folderPresets.contains(preset)) {
+        _folderPresets.insert(0, preset);
+      }
+    } else {
+      final picked = await NativePlatformBridge.pickDestinationFolder();
+      if (picked != null && picked.isNotEmpty) {
+        _destinationFolder = picked;
+        if (!_folderPresets.contains(picked)) {
+          _folderPresets.insert(0, picked);
+        }
+      }
+    }
+    await _engine.updateDestinationFolder(_destinationFolder);
+    notifyListeners();
+  }
+
+  Future<String> inviteViaBluetooth() async {
+    final res = await NativePlatformBridge.shareAppViaBluetooth();
+    _bannerMessage = res == 'fallback_qr'
+        ? s.t(
+            'البلوتوث متاح لمشاركة الـ APK مباشرة على أندرويد — ويمكنك أيضاً مشاركة رابط Web Drop QR في ثانيتين!',
+            'Bluetooth APK share runs natively on Android — or share via Web Drop QR in 2 seconds!',
+          )
+        : s.t(
+            'تم فتح قائمة البلوتوث لإرسال ملف TurboDrop.apk مباشرة!',
+            'Opened Bluetooth share sheet to send TurboDrop.apk directly!',
+          );
+    notifyListeners();
+    return res;
+  }
+
+  void launchTransfer({
+    required String fileName,
+    required int totalBytes,
+    required String category,
+    bool isStreamable = true,
+    bool sendToVault = false,
+    bool isGroupShare = false,
+    int microBundleCount = 1,
+    int? burnMinutes,
+  }) {
+    final targetName = selectedPeer?.name ?? s.t('اختر جهازاً من الرادار', 'Select peer on Radar');
+    _bannerMessage = s.t(
+      'اختر ملفات حقيقية من زر «إرسال 🚀» وحدد الجهاز المستقبل على الرادار لبدء النقل الفعلي.',
+      'Tap Send 🚀 to pick real files and choose a receiver on the live Radar.',
+    );
+    _transfers.insert(
+      0,
+      TransferItem(
+        id: 'q_${DateTime.now().millisecondsSinceEpoch}',
+        fileName: fileName,
+        peerName: targetName,
+        totalBytes: totalBytes,
+        transferredBytes: 0,
+        speedMBps: 0,
+        activeStreams: 0,
+        status: TransferStatus.queued,
+        isOutgoing: true,
+        destinationFolder: sendToVault ? '🔒 TurboVault' : _destinationFolder,
+        checksumShort: 'QUEUED',
+        category: category,
+        isVaulted: sendToVault,
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<bool> retryTransferItem(String itemId) async {
+    final session = _activeSession;
+    if (session == null || !session.isOutgoing || session.peer == null) {
+      return false;
+    }
+    final index = session.items.indexWhere((item) => item.id == itemId);
+    if (index < 0) return false;
+    final item = session.items[index];
+    final path = item.localFilePath ?? item.resolvedFilePath;
+    if (path.isEmpty) return false;
+
+    final peer = item.peerId.isNotEmpty
+        ? _peers.firstWhere(
+            (candidate) => candidate.id == item.peerId,
+            orElse: () => session.peer!,
+          )
+        : session.peer!;
+    session
+      ..hasError = false
+      ..errorMessage = null
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '🔁 إعادة محاولة إرسال ${item.fileName} إلى ${peer.name}...',
+        '🔁 Retrying ${item.fileName} to ${peer.name}...',
+      );
+    session.items[index] = item.copyWith(
+      transferredBytes: 0,
+      speedMBps: 0,
+      activeStreams: 0,
+      status: TransferStatus.transferring,
+      checksumShort: 'RETRY',
+    );
+    _safeNotify();
+
+    final result = await _engine.sendRealFileToPeer(
+      peer: peer,
+      filePath: path,
+      fileName: item.fileName,
+      senderName: _deviceName,
+      speedProfile: _speedProfile,
+      maxParallelStreams: transferPolicyFor(peer).applicationLanes,
+      transferIdOverride: item.id,
+      onProgress: (progress) => _applyLiveProgress(
+        progress,
+        localFilePath: path,
+      ),
+    );
+
+    if (!result.success) {
+      final currentIndex = session.items.indexWhere(
+        (entry) => entry.localFilePath == path || entry.id == item.id,
+      );
+      if (currentIndex >= 0) {
+        session.items[currentIndex] = session.items[currentIndex].copyWith(
+          status: TransferStatus.failed,
+          speedMBps: 0,
+          activeStreams: 0,
+        );
+      }
+      session
+        ..hasError = true
+        ..errorMessage = result.errorMessage ??
+            s.t('تعذّرت إعادة المحاولة.', 'Retry failed.')
+        ..stageMessage = s.t('❌ فشلت إعادة المحاولة', '❌ Retry failed');
+    } else {
+      session.stageMessage = s.t(
+        '✅ اكتملت إعادة إرسال ${item.fileName}.',
+        '✅ Retried ${item.fileName} successfully.',
+      );
+    }
+    _safeNotify();
+    return result.success;
+  }
+
+  void togglePauseTransfer(String id) {
+    final currentlyPaused = _engine.isTransferPaused(id);
+    final nextPaused = !currentlyPaused;
+    _engine.setTransferPaused(id, nextPaused);
+
+    final txIdx = _transfers.indexWhere((t) => t.id == id);
+    if (txIdx != -1) {
+      final cur = _transfers[txIdx];
+      _transfers[txIdx] = cur.copyWith(
+        status: nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+        speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+        activeStreams: nextPaused ? 0 : cur.activeStreams,
+      );
+      _syncItemIntoActiveSession(_transfers[txIdx]);
+    } else if (_activeSession != null) {
+      final sIdx = _activeSession!.items.indexWhere((i) => i.id == id);
+      if (sIdx != -1) {
+        final cur = _activeSession!.items[sIdx];
+        _activeSession!.items[sIdx] = cur.copyWith(
+          status:
+              nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+          speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+          activeStreams: nextPaused ? 0 : cur.activeStreams,
+        );
+      }
+    }
+    _safeNotify();
+  }
+
+  // ===================== TURBOVAULT PRO (AES-256-GCM + PBKDF2) =====================
+
+  Future<bool> unlockVaultWithPin(String enteredPin) async {
+    if (!_vaultPinConfigured) return false;
+    final now = DateTime.now();
+    final lockout = _vaultLockoutUntil;
+    if (lockout != null && now.isBefore(lockout)) return false;
+    final role = await _vaultEngine.verifyPin(enteredPin);
+
+    if (role == 'main') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
+      _vaultPin = enteredPin;
+      _vaultUnlocked = true;
+      _vaultDecoyActive = false;
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: false,
+        pin: _vaultPin,
+      );
+      if (_antiScreenshotEnabled) {
+        await NativePlatformBridge.setScreenSecurity(true);
+      }
+      _safeNotify();
+      return true;
+    }
+    if (role == 'decoy') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
+      _decoyPin = enteredPin;
+      _vaultUnlocked = true;
+      _vaultDecoyActive = true;
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: true,
+        pin: _decoyPin,
+      );
+      _safeNotify();
+      return true;
+    }
+
+    _failedVaultAttempts++;
+    if (_failedVaultAttempts >= 5) {
+      final lockoutSeconds = (30 * (1 << (_failedVaultAttempts - 5).clamp(0, 5)))
+          .clamp(30, 900)
+          .toInt();
+      _vaultLockoutUntil = now.add(Duration(seconds: lockoutSeconds));
+    }
+    final masked = '•' * enteredPin.length.clamp(1, 8);
+    _intruderLogs.insert(
+      0,
+      IntruderLogEntry(
+        timestampIso: DateTime.now().toIso8601String(),
+        maskedAttempt: masked,
+        noteAr: 'محاولة فتح فاشلة برمز خاطئ ($masked)',
+        noteEn: 'Failed unlock attempt with wrong PIN ($masked)',
+      ),
+    );
+    _safeNotify();
+    return false;
+  }
+
+  Future<bool> unlockVaultWithBiometric() async {
+    // Fail closed: the current Vault derives its data key from the PIN and
+    // does not yet wrap that key with an Android Keystore/iOS Keychain
+    // biometric-bound key. A successful OS prompt alone must never mark the
+    // vault unlocked or attempt decryption with an empty in-memory PIN.
+    _bannerMessage = s.t(
+      'فتح الخزنة بالبصمة متوقف مؤقتاً حتى ربط المفتاح المشفر بالتخزين العتادي.',
+      'Biometric unlock is unavailable until the vault key is hardware-bound.',
+    );
+    _safeNotify();
+    return false;
+  }
+
+  Future<void> lockVault() async {
+    _vaultUnlocked = false;
+    _vaultDecoyActive = false;
+    await NativePlatformBridge.setScreenSecurity(false);
+    _safeNotify();
+  }
+
+  void setCalculatorDisguise(bool enabled) {
+    _calculatorDisguiseEnabled = enabled;
+    notifyListeners();
+  }
+
+  Future<void> setAntiScreenshot(bool enabled) async {
+    _antiScreenshotEnabled = enabled;
+    if (_vaultUnlocked) {
+      await NativePlatformBridge.setScreenSecurity(enabled);
+    }
+    notifyListeners();
+  }
+
+  Future<void> updateVaultPins({
+    required String newMainPin,
+    required String newDecoyPin,
+  }) async {
+    if (_vaultPinConfigured) {
+      _bannerMessage =
+          'تغيير PIN مع وجود خزنة سابقة متوقف مؤقتاً لحماية ملفاتك. نحتاج ترحيل مفاتيح مشفّر قبل السماح بالتغيير.';
+      _safeNotify();
+      return;
+    }
+    if (newMainPin.length < 8 ||
+        newDecoyPin.length < 8 ||
+        newMainPin == newDecoyPin) {
+      _bannerMessage =
+          'استخدم رمزين مختلفين، طول كل منهما 8 أحرف أو أرقام على الأقل.';
+      _safeNotify();
+      return;
+    }
+    await _vaultEngine.savePinHashes(
+      mainPin: newMainPin,
+      decoyPin: newDecoyPin,
+    );
+    _vaultPin = newMainPin;
+    _decoyPin = newDecoyPin;
+    _vaultPinConfigured = true;
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: false,
+      pin: _vaultPin,
+    );
+    _bannerMessage = 'تم إعداد الخزنة برمزين جديدين. احفظهما في مكان آمن.';
+    _safeNotify();
+  }
+
+  Future<int> importFilesIntoVault(
+    List<DeviceFileEntry> files, {
+    required bool hideOriginalFromGallery,
+    bool burnAfterView = false,
+  }) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    var count = 0;
+    for (final f in files) {
+      if (f.isDirectory) continue;
+      final imported = await _vaultEngine.importRealFile(
+        sourcePath: f.path,
+        fileName: f.name,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+        burnAfterView: burnAfterView,
+        redactedSensitiveData: _aiSmartRedactEnabled,
+      );
+      if (imported != null) {
+        count++;
+        if (hideOriginalFromGallery) {
+          await NativePlatformBridge.deleteOriginalAndRefreshGallery(f.path);
+        }
+      }
+    }
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: _vaultDecoyActive,
+      pin: activePin,
+    );
+    await refreshDeviceStorage();
+    _safeNotify();
+    return count;
+  }
+
+  Future<Uint8List?> decryptVaultImageInMemory(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final bytes = await _vaultEngine.decryptBytesInMemory(
+      entry: entry,
+      pin: activePin,
+    );
+    if (entry.burnAfterView && bytes != null) {
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: _vaultDecoyActive,
+        pin: activePin,
+      );
+      _safeNotify();
+    }
+    return bytes;
+  }
+
+  Future<bool> playVaultMediaPrivately(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final url = await _vaultEngine.buildPrivateStreamUrl(
+      entry: entry,
+      pin: activePin,
+    );
+    if (url == null) return false;
+    final ok = await NativePlatformBridge.openPrivateMediaPlayer(
+      streamUrl: url,
+      title: entry.fileName,
+      isAudio: entry.mediaKind == VaultMediaKind.audio,
+    );
+    if (entry.burnAfterView && ok) {
+      // Refresh list once burn-after-view completes in VaultEngine.
+      Future<void>.delayed(const Duration(seconds: 2), () async {
+        if (_disposed) return;
+        _realVaultEntries = await _vaultEngine.loadEntries(
+          decoyMode: _vaultDecoyActive,
+          pin: activePin,
+        );
+        _safeNotify();
+      });
+    }
+    return ok;
+  }
+
+  Future<String?> restoreVaultEntryToGallery(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final restoredPath = await _vaultEngine.restoreEntryToFolder(
+      entry: entry,
+      pin: activePin,
+      destinationDir: _destinationFolder,
+    );
+    if (restoredPath != null) {
+      await NativePlatformBridge.scanMediaFile(restoredPath);
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: _vaultDecoyActive,
+        pin: activePin,
+      );
+      await refreshDeviceStorage();
+      _safeNotify();
+    }
+    return restoredPath;
+  }
+
+  Future<void> shredVaultEntry(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    await _vaultEngine.shredEntry(
+      entry.id,
+      pin: activePin,
+      decoyMode: _vaultDecoyActive,
+    );
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: _vaultDecoyActive,
+      pin: activePin,
+    );
+    _safeNotify();
+  }
+
+  // Real SHA-256 Duplicate File Scanner (Zero Fake Results!)
+  Future<List<DuplicateFileGroup>> scanRealDuplicateFiles() async {
+    if (_isScanningDuplicates) return _duplicateGroups;
+    _isScanningDuplicates = true;
+    _safeNotify();
+
+    try {
+      final allFiles = <DeviceFileEntry>[];
+      for (final cat in ['photos', 'videos', 'audio', 'documents']) {
+        final items = await NativePlatformBridge.listMediaItems(
+          cat,
+          limit: 250,
+        );
+        allFiles.addAll(
+          items.where((f) => !f.isDirectory && f.sizeBytes > 0 && f.path.isNotEmpty),
+        );
+      }
+
+      // 1) Group by exact byte size (O(N) fast pre-filter — avoids hashing unique files).
+      final bySize = <int, List<DeviceFileEntry>>{};
+      for (final f in allFiles) {
+        bySize.putIfAbsent(f.sizeBytes, () => []).add(f);
+      }
+
+      // 2) Compute real streaming SHA-256 only for same-size candidates!
+      final byHash = <String, List<DeviceFileEntry>>{};
+      for (final entry in bySize.entries) {
+        if (entry.value.length < 2) continue;
+        for (final file in entry.value) {
+          final hash = await NativePlatformBridge.computeFileSha256(file.path);
+          if (hash == null || hash.isEmpty) continue;
+          byHash.putIfAbsent(hash, () => []).add(file);
+        }
+      }
+
+      final groups = <DuplicateFileGroup>[];
+      for (final entry in byHash.entries) {
+        if (entry.value.length >= 2) {
+          groups.add(
+            DuplicateFileGroup(
+              sha256: entry.key,
+              sizeBytes: entry.value.first.sizeBytes,
+              files: entry.value,
+            ),
+          );
+        }
+      }
+      groups.sort((a, b) => b.reclaimableBytes.compareTo(a.reclaimableBytes));
+      _duplicateGroups = groups;
+      return groups;
+    } finally {
+      _isScanningDuplicates = false;
+      _safeNotify();
+    }
+  }
+
+  void runSmartCommand(String command) {
+    if (command.trim().isEmpty) return;
+    _lastAiCommand = TurboAiEngine.parseSmartCommand(command);
+    if (_lastAiCommand!.enableHyperTurbo) {
+      _speedProfile = SpeedProfile.hyperTurbo;
+    }
+    notifyListeners();
+  }
+
+  // Real Smart Migration (Phone Clone) — Stages Real Files & Real Contacts VCF!
+  void setCloneRole({required bool isSender}) {
+    _isCloneSender = isSender;
+    notifyListeners();
+  }
+
+  void toggleCloneCategory(String id) {
+    _cloneCategories = _cloneCategories
+        .map((c) => c.id == id ? c.copyWith(selected: !c.selected) : c)
+        .toList();
+    notifyListeners();
+  }
+
+  int get totalSelectedMigrationItems {
+    var count = 0;
+    for (final c in _cloneCategories.where((e) => e.selected)) {
+      count += c.itemCount;
+    }
+    return count;
+  }
+
+  /// Collects REAL device files from every selected Smart Migration category
+  /// (Photos, Videos, Audio, Documents, Installed APKs, and real Contacts `.vcf`)
+  /// so they can be sent via TransferRadarScreen (Android) or IphoneBridgeScreen (iPhone)!
+  Future<List<DeviceFileEntry>> prepareRealSmartMigrationFiles({
+    int limitPerCategory = 200,
+  }) async {
+    if (_isPreparingMigration) return const [];
+    _isPreparingMigration = true;
+    _speedProfile = SpeedProfile.hyperTurbo;
+    _safeNotify();
+
+    try {
+      final selectedIds = _cloneCategories
+          .where((c) => c.selected)
+          .map((c) => c.id)
+          .toSet();
+      final result = <DeviceFileEntry>[];
+
+      if (selectedIds.contains('contacts')) {
+        final vcf = await NativePlatformBridge.exportContactsToVcf();
+        if (vcf.ok && vcf.path.isNotEmpty) {
+          result.add(
+            DeviceFileEntry(
+              name: vcf.path.split('/').last,
+              path: vcf.path,
+              sizeBytes: vcf.sizeBytes > 0 ? vcf.sizeBytes : 1024,
+              dateModifiedSec: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              mimeType: 'text/vcard',
+              folder: 'Contacts',
+              isDirectory: false,
+            ),
+          );
+        }
+      }
+
+      if (selectedIds.contains('photos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'photos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('videos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'videos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('audio')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'audio',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('docs')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'documents',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('apps_apk')) {
+        final apps = await NativePlatformBridge.listInstalledApps();
+        result.addAll(apps.take(50));
+      }
+
+      return result.where((f) => !f.isDirectory && f.path.isNotEmpty).toList();
+    } finally {
+      _isPreparingMigration = false;
+      _safeNotify();
+    }
+  }
+
+  void setBurnMinutes(int mins) {
+    _defaultBurnMinutes = mins;
+    notifyListeners();
+  }
+
+  void setRemoteInternetEnabled(bool enabled) {
+    _remoteInternetEnabled = enabled;
+    if (enabled) {
+      regenerateRemoteCode();
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void regenerateRemoteCode() {
+    final a = 100 + _rng.nextInt(900);
+    final b = 100 + _rng.nextInt(900);
+    _remoteShareCode = '$a-$b';
+    notifyListeners();
+  }
+
+  void setPreserveExifDates(bool v) {
+    _preserveExifDates = v;
+    notifyListeners();
+  }
+
+  void setSkipDuplicates(bool v) {
+    _skipDuplicates = v;
+    notifyListeners();
+  }
+
+  void setZeroCorruptionCheck(bool v) {
+    _zeroCorruptionCheck = v;
+    notifyListeners();
+  }
+
+  void setAiAutoTuner(bool v) {
+    _aiAutoTunerEnabled = v;
+    notifyListeners();
+  }
+
+  void setAiSmartRedact(bool v) {
+    _aiSmartRedactEnabled = v;
+    notifyListeners();
+  }
+
+  void setAiSmartTranscode(bool _) {
+    // Do not expose an enabled state while no conversion implementation exists.
+    _aiSmartTranscodeEnabled = false;
+    notifyListeners();
+  }
+
+  void setAiSmartShrinkOptional(bool _) {
+    // No perceptual video shrink pipeline is currently implemented.
+    _aiSmartShrinkOptional = false;
+    notifyListeners();
+  }
+
+  void setTrustedAutoAccept(bool v) {
+    // Auto-accept is intentionally disabled until every receive path verifies
+    // a persistent cryptographic peer identity and its revocation state.
+    _trustedAutoAccept = false;
+    notifyListeners();
+  }
+
+  void clearBanner() {
+    _bannerMessage = null;
+    notifyListeners();
+  }
+
+  Future<void> startResilientUrlDownload(String rawUrl) async {
+    final url = rawUrl.trim();
+    if (url.isEmpty) return;
+    final id = 'dl_${url.hashCode.abs()}';
+
+    void upsert(ResilientDownloadTask task) {
+      final idx = _resilientDownloads.indexWhere((t) => t.id == task.id);
+      if (idx == -1) {
+        _resilientDownloads.insert(0, task);
+      } else {
+        _resilientDownloads[idx] = task;
+      }
+      _safeNotify();
+    }
+
+    await _downloadService.startDownload(
+      id: id,
+      url: url,
+      destinationDir: _destinationFolder,
+      onProgress: upsert,
+    );
+  }
+
+  void pauseResilientDownload(String id) {
+    _downloadService.pause(id);
+    _safeNotify();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _engine.dispose();
+    _vaultEngine.dispose();
+    super.dispose();
+  }
+}
+)
+        .hasMatch(payload.sessionToken);
+    if (!hasOneUseTicket && !hasLegacyToken) {
       final message = s.t(
-        '❌ رمز الاقتران غير صالح أو غير موجود. افتح شاشة QR من الجهاز الآخر وامسح الرمز الجديد.',
-        '❌ Missing or invalid pairing token. Open the other device QR screen and scan its current code.',
+        '❌ تذكرة الاقتران غير صالحة أو انتهت صلاحيتها. اعرض رمز QR الحالي على الجهاز الآخر.',
+        '❌ Pairing ticket is invalid or expired. Show the current QR code on the other device.',
+      );
+      return QrPairingOutcome(success: false, message: message);
+    }
+
+    if (!isSendMode) {
+      setSpeedProfile(payload.speedProfile);
+    }
+
+    // Ensure ActiveTransferSession exists & shows live connecting feedback!
+    if (_activeSession == null) {
+      beginSessionForUi(
+        isOutgoing: isSendMode,
+        peerName: payload.deviceName,
+        files: isSendMode ? filesToSend : const [],
+        isConnecting: true,
+        stageMessage: payload.hasHotspotCredentials
+            ? s.t(
+                '📡 جاري الاتصال بشبكة ${payload.hotspotSsid} (اضغط «اتصال / Connect» في نافذة أندرويد)...',
+                '📡 Connecting to ${payload.hotspotSsid} (tap Connect in Android prompt)...',
+              )
+            : s.t(
+                '🔐 جاري المصادقة مع ${payload.deviceName} (${payload.ip})...',
+                '🔐 Authenticating with ${payload.deviceName} (${payload.ip})...',
+              ),
+      );
+    } else {
+      _activeSession!
+        ..peerName = payload.deviceName
+        ..isConnecting = true
+        ..hasError = false
+        ..errorMessage = null
+        ..stageMessage = payload.hasHotspotCredentials
+            ? s.t(
+                '📡 جاري الاتصال بشبكة ${payload.hotspotSsid} (اضغط «اتصال / Connect» في نافذة أندرويد)...',
+                '📡 Connecting to ${payload.hotspotSsid} (tap Connect in Android prompt)...',
+              )
+            : s.t(
+                '🔐 جاري المصادقة مع ${payload.deviceName} (${payload.ip})...',
+                '🔐 Authenticating with ${payload.deviceName} (${payload.ip})...',
+              );
+      _safeNotify();
+    }
+
+    if (payload.hasHotspotCredentials) {
+      _activationStatus = _activeSession!.stageMessage;
+      _safeNotify();
+      final joined = await NativePlatformBridge.connectToHotspot(
+        ssid: payload.hotspotSsid,
+        password: payload.hotspotPassword,
+      );
+      if (joined) {
+        _activeSession!.stageMessage = s.t(
+          '✅ تم الاتصال بالهوتسبوت ${payload.hotspotSsid} — جاري المصادقة وبدء النقل...',
+          '✅ Joined Hotspot ${payload.hotspotSsid} — authenticating & starting transfer...',
+        );
+        _safeNotify();
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+      } else {
+        _activeSession!.stageMessage = s.t(
+          '⚠️ جاري محاولة الاتصال المباشر عبر ${payload.ip}...',
+          '⚠️ Trying direct connection to ${payload.ip}...',
+        );
+        _safeNotify();
+      }
+    }
+
+    // Build ordered candidate IPs (payload IP first, then common Android SoftAP gateways if Hotspot used!)
+    final candidateIps = <String>[
+      payload.ip,
+      if (payload.hasHotspotCredentials && payload.ip != '192.168.43.1')
+        '192.168.43.1',
+      if (payload.hasHotspotCredentials && payload.ip != '192.168.49.1')
+        '192.168.49.1',
+    ];
+
+    // Probe peer generously (up to 10 rounds) while Android Hotspot routing/DHCP stabilizes!
+    PeerDevice? peer;
+    for (var round = 0; round < 10 && peer == null; round++) {
+      for (final ip in candidateIps) {
+        peer = await connectPeerByIp(
+          ip,
+          port: payload.port,
+          sessionToken: payload.sessionToken,
+        );
+        if (peer != null) break;
+      }
+      if (peer == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+      }
+    }
+
+    if (peer == null) {
+      final errMsg = s.t(
+        '⚠️ تعذّر الوصول إلى ${payload.deviceName} (${payload.ip}).\nتأكد من:\n1) الموافقة على نافذة الاتصال بالواي فاي/الهوتسبوت.\n2) أو توصيل الجهازين بنفس شبكة الواي فاي.',
+        '⚠️ Could not reach ${payload.deviceName} (${payload.ip}).\nMake sure you accepted the Hotspot Wi-Fi prompt or both phones share the same Wi-Fi.',
+      );
+      _activeSession!
+        ..isConnecting = false
+        ..hasError = true
+        ..errorMessage = errMsg
+        ..stageMessage = s.t('❌ فشل الاتصال بالجهاز', '❌ Connection failed');
+      _safeNotify();
+      return QrPairingOutcome(success: false, message: errMsg);
+    }
+
+    await _refreshPeerQos(peer);
+
+    if (isSendMode && filesToSend.isNotEmpty) {
+      final sent = await sendFilesToPeer(
+        peer: peer,
+        files: filesToSend,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: sent == filesToSend.length,
+        peer: peer,
+        transferredCount: sent,
+        message: sent == filesToSend.length
+            ? s.t(
+                '✅ تمت المصادقة وإرسال $sent ملف حقيقي إلى ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & sent $sent real file(s) to ${peer.name}!',
+              )
+            : s.t(
+                '⚠️ تم الاقتران بـ ${peer.name} وإرسال $sent من ${filesToSend.length} ملف.',
+                '⚠️ Paired with ${peer.name}; sent $sent/${filesToSend.length} file(s).',
+              ),
+      );
+    }
+
+    if (!isSendMode && payload.isSenderQr) {
+      final pulled = await pullQueuedFilesFromPeer(
+        peer,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: true,
+        peer: peer,
+        transferredCount: pulled,
+        message: pulled > 0
+            ? s.t(
+                '✅ تمت المصادقة واستقبال $pulled ملف حقيقي من ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & received $pulled real file(s) from ${peer.name}!',
+              )
+            : s.t(
+                '✅ تمت المصادقة والاقتران بـ ${peer.name} بنجاح! جاهز للاستقبال.',
+                '✅ Authenticated & paired with ${peer.name}! Ready to receive.',
+              ),
+      );
+    }
+
+    _activeSession!
+      ..peer = peer
+      ..peerName = peer.name
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '✅ تمت المصادقة مع ${peer.name} — جاهز للنقل!',
+        '✅ Paired with ${peer.name} — ready!',
+      );
+    _safeNotify();
+
+    return QrPairingOutcome(
+      success: true,
+      peer: peer,
+      message: s.t(
+        '✅ تمت المصادقة والاقتران بـ ${peer.name} (${peer.ip}) بنجاح!',
+        '✅ Authenticated & paired with ${peer.name} (${peer.ip})!',
+      ),
+    );
+  }
+
+  // Language & Theme
+  void toggleLanguage() {
+    _lang = _lang == AppLang.ar ? AppLang.en : AppLang.ar;
+    notifyListeners();
+  }
+
+  void setLanguage(AppLang value) {
+    _lang = value;
+    notifyListeners();
+  }
+
+  static const String _themeIdPreferenceKey = 'turbodrop.theme_id.v2';
+  static const String _themeModePreferenceKey = 'turbodrop.theme_dark.v2';
+
+  void setTheme(TurboThemeId id) {
+    _themePreferenceRevision++;
+    _themeId = id;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  void setThemeBrightness(bool dark) {
+    _themePreferenceRevision++;
+    _themeDark = dark;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  Future<void> _persistThemePreferences() {
+    // Snapshot both values and serialize writes so rapid UI changes cannot
+    // interleave an old theme ID with a newer brightness value.
+    final themeId = _themeId.name;
+    final themeDark = _themeDark;
+    _themeWriteQueue = _themeWriteQueue.then((_) async {
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.setString(_themeIdPreferenceKey, themeId);
+        await preferences.setBool(_themeModePreferenceKey, themeDark);
+      } catch (_) {
+        // Theme selection still applies in memory if preferences are unavailable.
+      }
+    });
+    return _themeWriteQueue;
+  }
+
+  Future<void> _loadThemePreferences() async {
+    final revisionAtStart = _themePreferenceRevision;
+    try {
+      // Use the same store as the rest of the app and the test harness.
+      final preferences = await SharedPreferences.getInstance();
+      final savedId = preferences.getString(_themeIdPreferenceKey);
+      final savedDark = preferences.getBool(_themeModePreferenceKey);
+      // A delayed startup read must never overwrite a newer user selection.
+      if (revisionAtStart != _themePreferenceRevision) return;
+      final match = TurboThemeId.values.where((value) => value.name == savedId);
+      if (match.isNotEmpty) _themeId = match.first;
+      if (savedDark != null) _themeDark = savedDark;
+      _safeNotify();
+    } catch (_) {
+      // Keep safe defaults on unsupported or corrupt preference stores.
+    }
+  }
+
+  void switchEditionPreview(TurboDropEdition next) {
+    _edition = next;
+    _aiPacks = buildInitialAiPacks(next);
+    notifyListeners();
+  }
+
+  void setSpeedProfile(SpeedProfile profile) {
+    _speedProfile = profile;
+    if (profile == SpeedProfile.hyperTurbo) {
+      NativePlatformBridge.prioritizeWifi5Ghz();
+    }
+    notifyListeners();
+  }
+
+  static const String _transferPriorityPreferenceKey =
+      'turbodrop.transfer_priority.v1';
+  static const String _laneSelectionPreferenceKey =
+      'turbodrop.transfer_lanes.v1';
+
+  Future<void> _loadTransferPreferences() async {
+    try {
+      final preferences = SharedPreferencesAsync();
+      final savedPriority = await preferences.getString(
+        _transferPriorityPreferenceKey,
+      );
+      final savedLanes = await preferences.getString(_laneSelectionPreferenceKey);
+
+      _transferPriority = TransferPriority.values.firstWhere(
+        (value) => value.name == savedPriority,
+        orElse: () => TransferPriority.balanced,
+      );
+      _laneSelection = TransferLaneSelection.values.firstWhere(
+        (value) => value.name == savedLanes,
+        orElse: () => TransferLaneSelection.automatic,
+      );
+      _safeNotify();
+    } catch (_) {
+      // Storage may be unavailable on restricted/test platforms. Keep safe
+      // balanced defaults rather than preventing the transfer service startup.
+    }
+  }
+
+  Future<void> _pendingTransferPreferenceWrite = Future<void>.value();
+
+  Future<void> _persistTransferPreferences() {
+    // Capture one consistent snapshot and serialize writes. Rapid UI changes
+    // must not let an older asynchronous write overtake the newest selection.
+    final priority = _transferPriority.name;
+    final lanes = _laneSelection.name;
+    _pendingTransferPreferenceWrite = _pendingTransferPreferenceWrite
+        .then((_) async {
+          final preferences = SharedPreferencesAsync();
+          await preferences.setString(_transferPriorityPreferenceKey, priority);
+          await preferences.setString(_laneSelectionPreferenceKey, lanes);
+        })
+        .catchError((_) {
+          // Preference persistence is best-effort; it must never block a transfer.
+        });
+    return _pendingTransferPreferenceWrite;
+  }
+
+  void setTransferPriority(TransferPriority priority) {
+    if (_transferPriority == priority) return;
+    _transferPriority = priority;
+    _safeNotify();
+    unawaited(_persistTransferPreferences());
+  }
+
+  void setLaneSelection(TransferLaneSelection selection) {
+    if (_laneSelection == selection) return;
+    _laneSelection = selection;
+    _safeNotify();
+    unawaited(_persistTransferPreferences());
+  }
+
+  void setCompatMode(CompatMode mode) {
+    _compatMode = mode;
+    _engine.broadcastDiscoveryPing(deviceName: _deviceName, mode: mode);
+    notifyListeners();
+  }
+
+  void setReceiveDirectToVault(bool enabled) {
+    _receiveDirectToVault = enabled;
+    notifyListeners();
+  }
+
+  void selectPeer(String peerId) {
+    _selectedPeerId = peerId;
+    notifyListeners();
+  }
+
+  Future<void> chooseDestinationFolder(String? preset) async {
+    if (preset != null) {
+      _destinationFolder = preset;
+      if (!_folderPresets.contains(preset)) {
+        _folderPresets.insert(0, preset);
+      }
+    } else {
+      final picked = await NativePlatformBridge.pickDestinationFolder();
+      if (picked != null && picked.isNotEmpty) {
+        _destinationFolder = picked;
+        if (!_folderPresets.contains(picked)) {
+          _folderPresets.insert(0, picked);
+        }
+      }
+    }
+    await _engine.updateDestinationFolder(_destinationFolder);
+    notifyListeners();
+  }
+
+  Future<String> inviteViaBluetooth() async {
+    final res = await NativePlatformBridge.shareAppViaBluetooth();
+    _bannerMessage = res == 'fallback_qr'
+        ? s.t(
+            'البلوتوث متاح لمشاركة الـ APK مباشرة على أندرويد — ويمكنك أيضاً مشاركة رابط Web Drop QR في ثانيتين!',
+            'Bluetooth APK share runs natively on Android — or share via Web Drop QR in 2 seconds!',
+          )
+        : s.t(
+            'تم فتح قائمة البلوتوث لإرسال ملف TurboDrop.apk مباشرة!',
+            'Opened Bluetooth share sheet to send TurboDrop.apk directly!',
+          );
+    notifyListeners();
+    return res;
+  }
+
+  void launchTransfer({
+    required String fileName,
+    required int totalBytes,
+    required String category,
+    bool isStreamable = true,
+    bool sendToVault = false,
+    bool isGroupShare = false,
+    int microBundleCount = 1,
+    int? burnMinutes,
+  }) {
+    final targetName = selectedPeer?.name ?? s.t('اختر جهازاً من الرادار', 'Select peer on Radar');
+    _bannerMessage = s.t(
+      'اختر ملفات حقيقية من زر «إرسال 🚀» وحدد الجهاز المستقبل على الرادار لبدء النقل الفعلي.',
+      'Tap Send 🚀 to pick real files and choose a receiver on the live Radar.',
+    );
+    _transfers.insert(
+      0,
+      TransferItem(
+        id: 'q_${DateTime.now().millisecondsSinceEpoch}',
+        fileName: fileName,
+        peerName: targetName,
+        totalBytes: totalBytes,
+        transferredBytes: 0,
+        speedMBps: 0,
+        activeStreams: 0,
+        status: TransferStatus.queued,
+        isOutgoing: true,
+        destinationFolder: sendToVault ? '🔒 TurboVault' : _destinationFolder,
+        checksumShort: 'QUEUED',
+        category: category,
+        isVaulted: sendToVault,
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<bool> retryTransferItem(String itemId) async {
+    final session = _activeSession;
+    if (session == null || !session.isOutgoing || session.peer == null) {
+      return false;
+    }
+    final index = session.items.indexWhere((item) => item.id == itemId);
+    if (index < 0) return false;
+    final item = session.items[index];
+    final path = item.localFilePath ?? item.resolvedFilePath;
+    if (path.isEmpty) return false;
+
+    final peer = item.peerId.isNotEmpty
+        ? _peers.firstWhere(
+            (candidate) => candidate.id == item.peerId,
+            orElse: () => session.peer!,
+          )
+        : session.peer!;
+    session
+      ..hasError = false
+      ..errorMessage = null
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '🔁 إعادة محاولة إرسال ${item.fileName} إلى ${peer.name}...',
+        '🔁 Retrying ${item.fileName} to ${peer.name}...',
+      );
+    session.items[index] = item.copyWith(
+      transferredBytes: 0,
+      speedMBps: 0,
+      activeStreams: 0,
+      status: TransferStatus.transferring,
+      checksumShort: 'RETRY',
+    );
+    _safeNotify();
+
+    final result = await _engine.sendRealFileToPeer(
+      peer: peer,
+      filePath: path,
+      fileName: item.fileName,
+      senderName: _deviceName,
+      speedProfile: _speedProfile,
+      maxParallelStreams: transferPolicyFor(peer).applicationLanes,
+      transferIdOverride: item.id,
+      onProgress: (progress) => _applyLiveProgress(
+        progress,
+        localFilePath: path,
+      ),
+    );
+
+    if (!result.success) {
+      final currentIndex = session.items.indexWhere(
+        (entry) => entry.localFilePath == path || entry.id == item.id,
+      );
+      if (currentIndex >= 0) {
+        session.items[currentIndex] = session.items[currentIndex].copyWith(
+          status: TransferStatus.failed,
+          speedMBps: 0,
+          activeStreams: 0,
+        );
+      }
+      session
+        ..hasError = true
+        ..errorMessage = result.errorMessage ??
+            s.t('تعذّرت إعادة المحاولة.', 'Retry failed.')
+        ..stageMessage = s.t('❌ فشلت إعادة المحاولة', '❌ Retry failed');
+    } else {
+      session.stageMessage = s.t(
+        '✅ اكتملت إعادة إرسال ${item.fileName}.',
+        '✅ Retried ${item.fileName} successfully.',
+      );
+    }
+    _safeNotify();
+    return result.success;
+  }
+
+  void togglePauseTransfer(String id) {
+    final currentlyPaused = _engine.isTransferPaused(id);
+    final nextPaused = !currentlyPaused;
+    _engine.setTransferPaused(id, nextPaused);
+
+    final txIdx = _transfers.indexWhere((t) => t.id == id);
+    if (txIdx != -1) {
+      final cur = _transfers[txIdx];
+      _transfers[txIdx] = cur.copyWith(
+        status: nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+        speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+        activeStreams: nextPaused ? 0 : cur.activeStreams,
+      );
+      _syncItemIntoActiveSession(_transfers[txIdx]);
+    } else if (_activeSession != null) {
+      final sIdx = _activeSession!.items.indexWhere((i) => i.id == id);
+      if (sIdx != -1) {
+        final cur = _activeSession!.items[sIdx];
+        _activeSession!.items[sIdx] = cur.copyWith(
+          status:
+              nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+          speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+          activeStreams: nextPaused ? 0 : cur.activeStreams,
+        );
+      }
+    }
+    _safeNotify();
+  }
+
+  // ===================== TURBOVAULT PRO (AES-256-GCM + PBKDF2) =====================
+
+  Future<bool> unlockVaultWithPin(String enteredPin) async {
+    if (!_vaultPinConfigured) return false;
+    final now = DateTime.now();
+    final lockout = _vaultLockoutUntil;
+    if (lockout != null && now.isBefore(lockout)) return false;
+    final role = await _vaultEngine.verifyPin(enteredPin);
+
+    if (role == 'main') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
+      _vaultPin = enteredPin;
+      _vaultUnlocked = true;
+      _vaultDecoyActive = false;
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: false,
+        pin: _vaultPin,
+      );
+      if (_antiScreenshotEnabled) {
+        await NativePlatformBridge.setScreenSecurity(true);
+      }
+      _safeNotify();
+      return true;
+    }
+    if (role == 'decoy') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
+      _decoyPin = enteredPin;
+      _vaultUnlocked = true;
+      _vaultDecoyActive = true;
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: true,
+        pin: _decoyPin,
+      );
+      _safeNotify();
+      return true;
+    }
+
+    _failedVaultAttempts++;
+    if (_failedVaultAttempts >= 5) {
+      final lockoutSeconds = (30 * (1 << (_failedVaultAttempts - 5).clamp(0, 5)))
+          .clamp(30, 900)
+          .toInt();
+      _vaultLockoutUntil = now.add(Duration(seconds: lockoutSeconds));
+    }
+    final masked = '•' * enteredPin.length.clamp(1, 8);
+    _intruderLogs.insert(
+      0,
+      IntruderLogEntry(
+        timestampIso: DateTime.now().toIso8601String(),
+        maskedAttempt: masked,
+        noteAr: 'محاولة فتح فاشلة برمز خاطئ ($masked)',
+        noteEn: 'Failed unlock attempt with wrong PIN ($masked)',
+      ),
+    );
+    _safeNotify();
+    return false;
+  }
+
+  Future<bool> unlockVaultWithBiometric() async {
+    // Fail closed: the current Vault derives its data key from the PIN and
+    // does not yet wrap that key with an Android Keystore/iOS Keychain
+    // biometric-bound key. A successful OS prompt alone must never mark the
+    // vault unlocked or attempt decryption with an empty in-memory PIN.
+    _bannerMessage = s.t(
+      'فتح الخزنة بالبصمة متوقف مؤقتاً حتى ربط المفتاح المشفر بالتخزين العتادي.',
+      'Biometric unlock is unavailable until the vault key is hardware-bound.',
+    );
+    _safeNotify();
+    return false;
+  }
+
+  Future<void> lockVault() async {
+    _vaultUnlocked = false;
+    _vaultDecoyActive = false;
+    await NativePlatformBridge.setScreenSecurity(false);
+    _safeNotify();
+  }
+
+  void setCalculatorDisguise(bool enabled) {
+    _calculatorDisguiseEnabled = enabled;
+    notifyListeners();
+  }
+
+  Future<void> setAntiScreenshot(bool enabled) async {
+    _antiScreenshotEnabled = enabled;
+    if (_vaultUnlocked) {
+      await NativePlatformBridge.setScreenSecurity(enabled);
+    }
+    notifyListeners();
+  }
+
+  Future<void> updateVaultPins({
+    required String newMainPin,
+    required String newDecoyPin,
+  }) async {
+    if (_vaultPinConfigured) {
+      _bannerMessage =
+          'تغيير PIN مع وجود خزنة سابقة متوقف مؤقتاً لحماية ملفاتك. نحتاج ترحيل مفاتيح مشفّر قبل السماح بالتغيير.';
+      _safeNotify();
+      return;
+    }
+    if (newMainPin.length < 8 ||
+        newDecoyPin.length < 8 ||
+        newMainPin == newDecoyPin) {
+      _bannerMessage =
+          'استخدم رمزين مختلفين، طول كل منهما 8 أحرف أو أرقام على الأقل.';
+      _safeNotify();
+      return;
+    }
+    await _vaultEngine.savePinHashes(
+      mainPin: newMainPin,
+      decoyPin: newDecoyPin,
+    );
+    _vaultPin = newMainPin;
+    _decoyPin = newDecoyPin;
+    _vaultPinConfigured = true;
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: false,
+      pin: _vaultPin,
+    );
+    _bannerMessage = 'تم إعداد الخزنة برمزين جديدين. احفظهما في مكان آمن.';
+    _safeNotify();
+  }
+
+  Future<int> importFilesIntoVault(
+    List<DeviceFileEntry> files, {
+    required bool hideOriginalFromGallery,
+    bool burnAfterView = false,
+  }) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    var count = 0;
+    for (final f in files) {
+      if (f.isDirectory) continue;
+      final imported = await _vaultEngine.importRealFile(
+        sourcePath: f.path,
+        fileName: f.name,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+        burnAfterView: burnAfterView,
+        redactedSensitiveData: _aiSmartRedactEnabled,
+      );
+      if (imported != null) {
+        count++;
+        if (hideOriginalFromGallery) {
+          await NativePlatformBridge.deleteOriginalAndRefreshGallery(f.path);
+        }
+      }
+    }
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: _vaultDecoyActive,
+      pin: activePin,
+    );
+    await refreshDeviceStorage();
+    _safeNotify();
+    return count;
+  }
+
+  Future<Uint8List?> decryptVaultImageInMemory(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final bytes = await _vaultEngine.decryptBytesInMemory(
+      entry: entry,
+      pin: activePin,
+    );
+    if (entry.burnAfterView && bytes != null) {
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: _vaultDecoyActive,
+        pin: activePin,
+      );
+      _safeNotify();
+    }
+    return bytes;
+  }
+
+  Future<bool> playVaultMediaPrivately(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final url = await _vaultEngine.buildPrivateStreamUrl(
+      entry: entry,
+      pin: activePin,
+    );
+    if (url == null) return false;
+    final ok = await NativePlatformBridge.openPrivateMediaPlayer(
+      streamUrl: url,
+      title: entry.fileName,
+      isAudio: entry.mediaKind == VaultMediaKind.audio,
+    );
+    if (entry.burnAfterView && ok) {
+      // Refresh list once burn-after-view completes in VaultEngine.
+      Future<void>.delayed(const Duration(seconds: 2), () async {
+        if (_disposed) return;
+        _realVaultEntries = await _vaultEngine.loadEntries(
+          decoyMode: _vaultDecoyActive,
+          pin: activePin,
+        );
+        _safeNotify();
+      });
+    }
+    return ok;
+  }
+
+  Future<String?> restoreVaultEntryToGallery(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final restoredPath = await _vaultEngine.restoreEntryToFolder(
+      entry: entry,
+      pin: activePin,
+      destinationDir: _destinationFolder,
+    );
+    if (restoredPath != null) {
+      await NativePlatformBridge.scanMediaFile(restoredPath);
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: _vaultDecoyActive,
+        pin: activePin,
+      );
+      await refreshDeviceStorage();
+      _safeNotify();
+    }
+    return restoredPath;
+  }
+
+  Future<void> shredVaultEntry(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    await _vaultEngine.shredEntry(
+      entry.id,
+      pin: activePin,
+      decoyMode: _vaultDecoyActive,
+    );
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: _vaultDecoyActive,
+      pin: activePin,
+    );
+    _safeNotify();
+  }
+
+  // Real SHA-256 Duplicate File Scanner (Zero Fake Results!)
+  Future<List<DuplicateFileGroup>> scanRealDuplicateFiles() async {
+    if (_isScanningDuplicates) return _duplicateGroups;
+    _isScanningDuplicates = true;
+    _safeNotify();
+
+    try {
+      final allFiles = <DeviceFileEntry>[];
+      for (final cat in ['photos', 'videos', 'audio', 'documents']) {
+        final items = await NativePlatformBridge.listMediaItems(
+          cat,
+          limit: 250,
+        );
+        allFiles.addAll(
+          items.where((f) => !f.isDirectory && f.sizeBytes > 0 && f.path.isNotEmpty),
+        );
+      }
+
+      // 1) Group by exact byte size (O(N) fast pre-filter — avoids hashing unique files).
+      final bySize = <int, List<DeviceFileEntry>>{};
+      for (final f in allFiles) {
+        bySize.putIfAbsent(f.sizeBytes, () => []).add(f);
+      }
+
+      // 2) Compute real streaming SHA-256 only for same-size candidates!
+      final byHash = <String, List<DeviceFileEntry>>{};
+      for (final entry in bySize.entries) {
+        if (entry.value.length < 2) continue;
+        for (final file in entry.value) {
+          final hash = await NativePlatformBridge.computeFileSha256(file.path);
+          if (hash == null || hash.isEmpty) continue;
+          byHash.putIfAbsent(hash, () => []).add(file);
+        }
+      }
+
+      final groups = <DuplicateFileGroup>[];
+      for (final entry in byHash.entries) {
+        if (entry.value.length >= 2) {
+          groups.add(
+            DuplicateFileGroup(
+              sha256: entry.key,
+              sizeBytes: entry.value.first.sizeBytes,
+              files: entry.value,
+            ),
+          );
+        }
+      }
+      groups.sort((a, b) => b.reclaimableBytes.compareTo(a.reclaimableBytes));
+      _duplicateGroups = groups;
+      return groups;
+    } finally {
+      _isScanningDuplicates = false;
+      _safeNotify();
+    }
+  }
+
+  void runSmartCommand(String command) {
+    if (command.trim().isEmpty) return;
+    _lastAiCommand = TurboAiEngine.parseSmartCommand(command);
+    if (_lastAiCommand!.enableHyperTurbo) {
+      _speedProfile = SpeedProfile.hyperTurbo;
+    }
+    notifyListeners();
+  }
+
+  // Real Smart Migration (Phone Clone) — Stages Real Files & Real Contacts VCF!
+  void setCloneRole({required bool isSender}) {
+    _isCloneSender = isSender;
+    notifyListeners();
+  }
+
+  void toggleCloneCategory(String id) {
+    _cloneCategories = _cloneCategories
+        .map((c) => c.id == id ? c.copyWith(selected: !c.selected) : c)
+        .toList();
+    notifyListeners();
+  }
+
+  int get totalSelectedMigrationItems {
+    var count = 0;
+    for (final c in _cloneCategories.where((e) => e.selected)) {
+      count += c.itemCount;
+    }
+    return count;
+  }
+
+  /// Collects REAL device files from every selected Smart Migration category
+  /// (Photos, Videos, Audio, Documents, Installed APKs, and real Contacts `.vcf`)
+  /// so they can be sent via TransferRadarScreen (Android) or IphoneBridgeScreen (iPhone)!
+  Future<List<DeviceFileEntry>> prepareRealSmartMigrationFiles({
+    int limitPerCategory = 200,
+  }) async {
+    if (_isPreparingMigration) return const [];
+    _isPreparingMigration = true;
+    _speedProfile = SpeedProfile.hyperTurbo;
+    _safeNotify();
+
+    try {
+      final selectedIds = _cloneCategories
+          .where((c) => c.selected)
+          .map((c) => c.id)
+          .toSet();
+      final result = <DeviceFileEntry>[];
+
+      if (selectedIds.contains('contacts')) {
+        final vcf = await NativePlatformBridge.exportContactsToVcf();
+        if (vcf.ok && vcf.path.isNotEmpty) {
+          result.add(
+            DeviceFileEntry(
+              name: vcf.path.split('/').last,
+              path: vcf.path,
+              sizeBytes: vcf.sizeBytes > 0 ? vcf.sizeBytes : 1024,
+              dateModifiedSec: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              mimeType: 'text/vcard',
+              folder: 'Contacts',
+              isDirectory: false,
+            ),
+          );
+        }
+      }
+
+      if (selectedIds.contains('photos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'photos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('videos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'videos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('audio')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'audio',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('docs')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'documents',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('apps_apk')) {
+        final apps = await NativePlatformBridge.listInstalledApps();
+        result.addAll(apps.take(50));
+      }
+
+      return result.where((f) => !f.isDirectory && f.path.isNotEmpty).toList();
+    } finally {
+      _isPreparingMigration = false;
+      _safeNotify();
+    }
+  }
+
+  void setBurnMinutes(int mins) {
+    _defaultBurnMinutes = mins;
+    notifyListeners();
+  }
+
+  void setRemoteInternetEnabled(bool enabled) {
+    _remoteInternetEnabled = enabled;
+    if (enabled) {
+      regenerateRemoteCode();
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void regenerateRemoteCode() {
+    final a = 100 + _rng.nextInt(900);
+    final b = 100 + _rng.nextInt(900);
+    _remoteShareCode = '$a-$b';
+    notifyListeners();
+  }
+
+  void setPreserveExifDates(bool v) {
+    _preserveExifDates = v;
+    notifyListeners();
+  }
+
+  void setSkipDuplicates(bool v) {
+    _skipDuplicates = v;
+    notifyListeners();
+  }
+
+  void setZeroCorruptionCheck(bool v) {
+    _zeroCorruptionCheck = v;
+    notifyListeners();
+  }
+
+  void setAiAutoTuner(bool v) {
+    _aiAutoTunerEnabled = v;
+    notifyListeners();
+  }
+
+  void setAiSmartRedact(bool v) {
+    _aiSmartRedactEnabled = v;
+    notifyListeners();
+  }
+
+  void setAiSmartTranscode(bool _) {
+    // Do not expose an enabled state while no conversion implementation exists.
+    _aiSmartTranscodeEnabled = false;
+    notifyListeners();
+  }
+
+  void setAiSmartShrinkOptional(bool _) {
+    // No perceptual video shrink pipeline is currently implemented.
+    _aiSmartShrinkOptional = false;
+    notifyListeners();
+  }
+
+  void setTrustedAutoAccept(bool v) {
+    // Auto-accept is intentionally disabled until every receive path verifies
+    // a persistent cryptographic peer identity and its revocation state.
+    _trustedAutoAccept = false;
+    notifyListeners();
+  }
+
+  void clearBanner() {
+    _bannerMessage = null;
+    notifyListeners();
+  }
+
+  Future<void> startResilientUrlDownload(String rawUrl) async {
+    final url = rawUrl.trim();
+    if (url.isEmpty) return;
+    final id = 'dl_${url.hashCode.abs()}';
+
+    void upsert(ResilientDownloadTask task) {
+      final idx = _resilientDownloads.indexWhere((t) => t.id == task.id);
+      if (idx == -1) {
+        _resilientDownloads.insert(0, task);
+      } else {
+        _resilientDownloads[idx] = task;
+      }
+      _safeNotify();
+    }
+
+    await _downloadService.startDownload(
+      id: id,
+      url: url,
+      destinationDir: _destinationFolder,
+      onProgress: upsert,
+    );
+  }
+
+  void pauseResilientDownload(String id) {
+    _downloadService.pause(id);
+    _safeNotify();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _engine.dispose();
+    _vaultEngine.dispose();
+    super.dispose();
+  }
+}
+).hasMatch(sessionToken)) break;
+      }
+    }
+    if (!RegExp(r'^[a-fA-F0-9]{32,}
+        if (peer != null) break;
+      }
+      if (peer == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+      }
+    }
+
+    if (peer == null) {
+      final errMsg = s.t(
+        '⚠️ تعذّر الوصول إلى ${payload.deviceName} (${payload.ip}).\nتأكد من:\n1) الموافقة على نافذة الاتصال بالواي فاي/الهوتسبوت.\n2) أو توصيل الجهازين بنفس شبكة الواي فاي.',
+        '⚠️ Could not reach ${payload.deviceName} (${payload.ip}).\nMake sure you accepted the Hotspot Wi-Fi prompt or both phones share the same Wi-Fi.',
+      );
+      _activeSession!
+        ..isConnecting = false
+        ..hasError = true
+        ..errorMessage = errMsg
+        ..stageMessage = s.t('❌ فشل الاتصال بالجهاز', '❌ Connection failed');
+      _safeNotify();
+      return QrPairingOutcome(success: false, message: errMsg);
+    }
+
+    await _refreshPeerQos(peer);
+
+    if (isSendMode && filesToSend.isNotEmpty) {
+      final sent = await sendFilesToPeer(
+        peer: peer,
+        files: filesToSend,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: sent == filesToSend.length,
+        peer: peer,
+        transferredCount: sent,
+        message: sent == filesToSend.length
+            ? s.t(
+                '✅ تمت المصادقة وإرسال $sent ملف حقيقي إلى ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & sent $sent real file(s) to ${peer.name}!',
+              )
+            : s.t(
+                '⚠️ تم الاقتران بـ ${peer.name} وإرسال $sent من ${filesToSend.length} ملف.',
+                '⚠️ Paired with ${peer.name}; sent $sent/${filesToSend.length} file(s).',
+              ),
+      );
+    }
+
+    if (!isSendMode && payload.isSenderQr) {
+      final pulled = await pullQueuedFilesFromPeer(
+        peer,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: true,
+        peer: peer,
+        transferredCount: pulled,
+        message: pulled > 0
+            ? s.t(
+                '✅ تمت المصادقة واستقبال $pulled ملف حقيقي من ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & received $pulled real file(s) from ${peer.name}!',
+              )
+            : s.t(
+                '✅ تمت المصادقة والاقتران بـ ${peer.name} بنجاح! جاهز للاستقبال.',
+                '✅ Authenticated & paired with ${peer.name}! Ready to receive.',
+              ),
+      );
+    }
+
+    _activeSession!
+      ..peer = peer
+      ..peerName = peer.name
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '✅ تمت المصادقة مع ${peer.name} — جاهز للنقل!',
+        '✅ Paired with ${peer.name} — ready!',
+      );
+    _safeNotify();
+
+    return QrPairingOutcome(
+      success: true,
+      peer: peer,
+      message: s.t(
+        '✅ تمت المصادقة والاقتران بـ ${peer.name} (${peer.ip}) بنجاح!',
+        '✅ Authenticated & paired with ${peer.name} (${peer.ip})!',
+      ),
+    );
+  }
+
+  // Language & Theme
+  void toggleLanguage() {
+    _lang = _lang == AppLang.ar ? AppLang.en : AppLang.ar;
+    notifyListeners();
+  }
+
+  void setLanguage(AppLang value) {
+    _lang = value;
+    notifyListeners();
+  }
+
+  static const String _themeIdPreferenceKey = 'turbodrop.theme_id.v2';
+  static const String _themeModePreferenceKey = 'turbodrop.theme_dark.v2';
+
+  void setTheme(TurboThemeId id) {
+    _themePreferenceRevision++;
+    _themeId = id;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  void setThemeBrightness(bool dark) {
+    _themePreferenceRevision++;
+    _themeDark = dark;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  Future<void> _persistThemePreferences() {
+    // Snapshot both values and serialize writes so rapid UI changes cannot
+    // interleave an old theme ID with a newer brightness value.
+    final themeId = _themeId.name;
+    final themeDark = _themeDark;
+    _themeWriteQueue = _themeWriteQueue.then((_) async {
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.setString(_themeIdPreferenceKey, themeId);
+        await preferences.setBool(_themeModePreferenceKey, themeDark);
+      } catch (_) {
+        // Theme selection still applies in memory if preferences are unavailable.
+      }
+    });
+    return _themeWriteQueue;
+  }
+
+  Future<void> _loadThemePreferences() async {
+    final revisionAtStart = _themePreferenceRevision;
+    try {
+      // Use the same store as the rest of the app and the test harness.
+      final preferences = await SharedPreferences.getInstance();
+      final savedId = preferences.getString(_themeIdPreferenceKey);
+      final savedDark = preferences.getBool(_themeModePreferenceKey);
+      // A delayed startup read must never overwrite a newer user selection.
+      if (revisionAtStart != _themePreferenceRevision) return;
+      final match = TurboThemeId.values.where((value) => value.name == savedId);
+      if (match.isNotEmpty) _themeId = match.first;
+      if (savedDark != null) _themeDark = savedDark;
+      _safeNotify();
+    } catch (_) {
+      // Keep safe defaults on unsupported or corrupt preference stores.
+    }
+  }
+
+  void switchEditionPreview(TurboDropEdition next) {
+    _edition = next;
+    _aiPacks = buildInitialAiPacks(next);
+    notifyListeners();
+  }
+
+  void setSpeedProfile(SpeedProfile profile) {
+    _speedProfile = profile;
+    if (profile == SpeedProfile.hyperTurbo) {
+      NativePlatformBridge.prioritizeWifi5Ghz();
+    }
+    notifyListeners();
+  }
+
+  static const String _transferPriorityPreferenceKey =
+      'turbodrop.transfer_priority.v1';
+  static const String _laneSelectionPreferenceKey =
+      'turbodrop.transfer_lanes.v1';
+
+  Future<void> _loadTransferPreferences() async {
+    try {
+      final preferences = SharedPreferencesAsync();
+      final savedPriority = await preferences.getString(
+        _transferPriorityPreferenceKey,
+      );
+      final savedLanes = await preferences.getString(_laneSelectionPreferenceKey);
+
+      _transferPriority = TransferPriority.values.firstWhere(
+        (value) => value.name == savedPriority,
+        orElse: () => TransferPriority.balanced,
+      );
+      _laneSelection = TransferLaneSelection.values.firstWhere(
+        (value) => value.name == savedLanes,
+        orElse: () => TransferLaneSelection.automatic,
+      );
+      _safeNotify();
+    } catch (_) {
+      // Storage may be unavailable on restricted/test platforms. Keep safe
+      // balanced defaults rather than preventing the transfer service startup.
+    }
+  }
+
+  Future<void> _pendingTransferPreferenceWrite = Future<void>.value();
+
+  Future<void> _persistTransferPreferences() {
+    // Capture one consistent snapshot and serialize writes. Rapid UI changes
+    // must not let an older asynchronous write overtake the newest selection.
+    final priority = _transferPriority.name;
+    final lanes = _laneSelection.name;
+    _pendingTransferPreferenceWrite = _pendingTransferPreferenceWrite
+        .then((_) async {
+          final preferences = SharedPreferencesAsync();
+          await preferences.setString(_transferPriorityPreferenceKey, priority);
+          await preferences.setString(_laneSelectionPreferenceKey, lanes);
+        })
+        .catchError((_) {
+          // Preference persistence is best-effort; it must never block a transfer.
+        });
+    return _pendingTransferPreferenceWrite;
+  }
+
+  void setTransferPriority(TransferPriority priority) {
+    if (_transferPriority == priority) return;
+    _transferPriority = priority;
+    _safeNotify();
+    unawaited(_persistTransferPreferences());
+  }
+
+  void setLaneSelection(TransferLaneSelection selection) {
+    if (_laneSelection == selection) return;
+    _laneSelection = selection;
+    _safeNotify();
+    unawaited(_persistTransferPreferences());
+  }
+
+  void setCompatMode(CompatMode mode) {
+    _compatMode = mode;
+    _engine.broadcastDiscoveryPing(deviceName: _deviceName, mode: mode);
+    notifyListeners();
+  }
+
+  void setReceiveDirectToVault(bool enabled) {
+    _receiveDirectToVault = enabled;
+    notifyListeners();
+  }
+
+  void selectPeer(String peerId) {
+    _selectedPeerId = peerId;
+    notifyListeners();
+  }
+
+  Future<void> chooseDestinationFolder(String? preset) async {
+    if (preset != null) {
+      _destinationFolder = preset;
+      if (!_folderPresets.contains(preset)) {
+        _folderPresets.insert(0, preset);
+      }
+    } else {
+      final picked = await NativePlatformBridge.pickDestinationFolder();
+      if (picked != null && picked.isNotEmpty) {
+        _destinationFolder = picked;
+        if (!_folderPresets.contains(picked)) {
+          _folderPresets.insert(0, picked);
+        }
+      }
+    }
+    await _engine.updateDestinationFolder(_destinationFolder);
+    notifyListeners();
+  }
+
+  Future<String> inviteViaBluetooth() async {
+    final res = await NativePlatformBridge.shareAppViaBluetooth();
+    _bannerMessage = res == 'fallback_qr'
+        ? s.t(
+            'البلوتوث متاح لمشاركة الـ APK مباشرة على أندرويد — ويمكنك أيضاً مشاركة رابط Web Drop QR في ثانيتين!',
+            'Bluetooth APK share runs natively on Android — or share via Web Drop QR in 2 seconds!',
+          )
+        : s.t(
+            'تم فتح قائمة البلوتوث لإرسال ملف TurboDrop.apk مباشرة!',
+            'Opened Bluetooth share sheet to send TurboDrop.apk directly!',
+          );
+    notifyListeners();
+    return res;
+  }
+
+  void launchTransfer({
+    required String fileName,
+    required int totalBytes,
+    required String category,
+    bool isStreamable = true,
+    bool sendToVault = false,
+    bool isGroupShare = false,
+    int microBundleCount = 1,
+    int? burnMinutes,
+  }) {
+    final targetName = selectedPeer?.name ?? s.t('اختر جهازاً من الرادار', 'Select peer on Radar');
+    _bannerMessage = s.t(
+      'اختر ملفات حقيقية من زر «إرسال 🚀» وحدد الجهاز المستقبل على الرادار لبدء النقل الفعلي.',
+      'Tap Send 🚀 to pick real files and choose a receiver on the live Radar.',
+    );
+    _transfers.insert(
+      0,
+      TransferItem(
+        id: 'q_${DateTime.now().millisecondsSinceEpoch}',
+        fileName: fileName,
+        peerName: targetName,
+        totalBytes: totalBytes,
+        transferredBytes: 0,
+        speedMBps: 0,
+        activeStreams: 0,
+        status: TransferStatus.queued,
+        isOutgoing: true,
+        destinationFolder: sendToVault ? '🔒 TurboVault' : _destinationFolder,
+        checksumShort: 'QUEUED',
+        category: category,
+        isVaulted: sendToVault,
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<bool> retryTransferItem(String itemId) async {
+    final session = _activeSession;
+    if (session == null || !session.isOutgoing || session.peer == null) {
+      return false;
+    }
+    final index = session.items.indexWhere((item) => item.id == itemId);
+    if (index < 0) return false;
+    final item = session.items[index];
+    final path = item.localFilePath ?? item.resolvedFilePath;
+    if (path.isEmpty) return false;
+
+    final peer = item.peerId.isNotEmpty
+        ? _peers.firstWhere(
+            (candidate) => candidate.id == item.peerId,
+            orElse: () => session.peer!,
+          )
+        : session.peer!;
+    session
+      ..hasError = false
+      ..errorMessage = null
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '🔁 إعادة محاولة إرسال ${item.fileName} إلى ${peer.name}...',
+        '🔁 Retrying ${item.fileName} to ${peer.name}...',
+      );
+    session.items[index] = item.copyWith(
+      transferredBytes: 0,
+      speedMBps: 0,
+      activeStreams: 0,
+      status: TransferStatus.transferring,
+      checksumShort: 'RETRY',
+    );
+    _safeNotify();
+
+    final result = await _engine.sendRealFileToPeer(
+      peer: peer,
+      filePath: path,
+      fileName: item.fileName,
+      senderName: _deviceName,
+      speedProfile: _speedProfile,
+      maxParallelStreams: transferPolicyFor(peer).applicationLanes,
+      transferIdOverride: item.id,
+      onProgress: (progress) => _applyLiveProgress(
+        progress,
+        localFilePath: path,
+      ),
+    );
+
+    if (!result.success) {
+      final currentIndex = session.items.indexWhere(
+        (entry) => entry.localFilePath == path || entry.id == item.id,
+      );
+      if (currentIndex >= 0) {
+        session.items[currentIndex] = session.items[currentIndex].copyWith(
+          status: TransferStatus.failed,
+          speedMBps: 0,
+          activeStreams: 0,
+        );
+      }
+      session
+        ..hasError = true
+        ..errorMessage = result.errorMessage ??
+            s.t('تعذّرت إعادة المحاولة.', 'Retry failed.')
+        ..stageMessage = s.t('❌ فشلت إعادة المحاولة', '❌ Retry failed');
+    } else {
+      session.stageMessage = s.t(
+        '✅ اكتملت إعادة إرسال ${item.fileName}.',
+        '✅ Retried ${item.fileName} successfully.',
+      );
+    }
+    _safeNotify();
+    return result.success;
+  }
+
+  void togglePauseTransfer(String id) {
+    final currentlyPaused = _engine.isTransferPaused(id);
+    final nextPaused = !currentlyPaused;
+    _engine.setTransferPaused(id, nextPaused);
+
+    final txIdx = _transfers.indexWhere((t) => t.id == id);
+    if (txIdx != -1) {
+      final cur = _transfers[txIdx];
+      _transfers[txIdx] = cur.copyWith(
+        status: nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+        speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+        activeStreams: nextPaused ? 0 : cur.activeStreams,
+      );
+      _syncItemIntoActiveSession(_transfers[txIdx]);
+    } else if (_activeSession != null) {
+      final sIdx = _activeSession!.items.indexWhere((i) => i.id == id);
+      if (sIdx != -1) {
+        final cur = _activeSession!.items[sIdx];
+        _activeSession!.items[sIdx] = cur.copyWith(
+          status:
+              nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+          speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+          activeStreams: nextPaused ? 0 : cur.activeStreams,
+        );
+      }
+    }
+    _safeNotify();
+  }
+
+  // ===================== TURBOVAULT PRO (AES-256-GCM + PBKDF2) =====================
+
+  Future<bool> unlockVaultWithPin(String enteredPin) async {
+    if (!_vaultPinConfigured) return false;
+    final now = DateTime.now();
+    final lockout = _vaultLockoutUntil;
+    if (lockout != null && now.isBefore(lockout)) return false;
+    final role = await _vaultEngine.verifyPin(enteredPin);
+
+    if (role == 'main') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
+      _vaultPin = enteredPin;
+      _vaultUnlocked = true;
+      _vaultDecoyActive = false;
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: false,
+        pin: _vaultPin,
+      );
+      if (_antiScreenshotEnabled) {
+        await NativePlatformBridge.setScreenSecurity(true);
+      }
+      _safeNotify();
+      return true;
+    }
+    if (role == 'decoy') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
+      _decoyPin = enteredPin;
+      _vaultUnlocked = true;
+      _vaultDecoyActive = true;
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: true,
+        pin: _decoyPin,
+      );
+      _safeNotify();
+      return true;
+    }
+
+    _failedVaultAttempts++;
+    if (_failedVaultAttempts >= 5) {
+      final lockoutSeconds = (30 * (1 << (_failedVaultAttempts - 5).clamp(0, 5)))
+          .clamp(30, 900)
+          .toInt();
+      _vaultLockoutUntil = now.add(Duration(seconds: lockoutSeconds));
+    }
+    final masked = '•' * enteredPin.length.clamp(1, 8);
+    _intruderLogs.insert(
+      0,
+      IntruderLogEntry(
+        timestampIso: DateTime.now().toIso8601String(),
+        maskedAttempt: masked,
+        noteAr: 'محاولة فتح فاشلة برمز خاطئ ($masked)',
+        noteEn: 'Failed unlock attempt with wrong PIN ($masked)',
+      ),
+    );
+    _safeNotify();
+    return false;
+  }
+
+  Future<bool> unlockVaultWithBiometric() async {
+    // Fail closed: the current Vault derives its data key from the PIN and
+    // does not yet wrap that key with an Android Keystore/iOS Keychain
+    // biometric-bound key. A successful OS prompt alone must never mark the
+    // vault unlocked or attempt decryption with an empty in-memory PIN.
+    _bannerMessage = s.t(
+      'فتح الخزنة بالبصمة متوقف مؤقتاً حتى ربط المفتاح المشفر بالتخزين العتادي.',
+      'Biometric unlock is unavailable until the vault key is hardware-bound.',
+    );
+    _safeNotify();
+    return false;
+  }
+
+  Future<void> lockVault() async {
+    _vaultUnlocked = false;
+    _vaultDecoyActive = false;
+    await NativePlatformBridge.setScreenSecurity(false);
+    _safeNotify();
+  }
+
+  void setCalculatorDisguise(bool enabled) {
+    _calculatorDisguiseEnabled = enabled;
+    notifyListeners();
+  }
+
+  Future<void> setAntiScreenshot(bool enabled) async {
+    _antiScreenshotEnabled = enabled;
+    if (_vaultUnlocked) {
+      await NativePlatformBridge.setScreenSecurity(enabled);
+    }
+    notifyListeners();
+  }
+
+  Future<void> updateVaultPins({
+    required String newMainPin,
+    required String newDecoyPin,
+  }) async {
+    if (_vaultPinConfigured) {
+      _bannerMessage =
+          'تغيير PIN مع وجود خزنة سابقة متوقف مؤقتاً لحماية ملفاتك. نحتاج ترحيل مفاتيح مشفّر قبل السماح بالتغيير.';
+      _safeNotify();
+      return;
+    }
+    if (newMainPin.length < 8 ||
+        newDecoyPin.length < 8 ||
+        newMainPin == newDecoyPin) {
+      _bannerMessage =
+          'استخدم رمزين مختلفين، طول كل منهما 8 أحرف أو أرقام على الأقل.';
+      _safeNotify();
+      return;
+    }
+    await _vaultEngine.savePinHashes(
+      mainPin: newMainPin,
+      decoyPin: newDecoyPin,
+    );
+    _vaultPin = newMainPin;
+    _decoyPin = newDecoyPin;
+    _vaultPinConfigured = true;
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: false,
+      pin: _vaultPin,
+    );
+    _bannerMessage = 'تم إعداد الخزنة برمزين جديدين. احفظهما في مكان آمن.';
+    _safeNotify();
+  }
+
+  Future<int> importFilesIntoVault(
+    List<DeviceFileEntry> files, {
+    required bool hideOriginalFromGallery,
+    bool burnAfterView = false,
+  }) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    var count = 0;
+    for (final f in files) {
+      if (f.isDirectory) continue;
+      final imported = await _vaultEngine.importRealFile(
+        sourcePath: f.path,
+        fileName: f.name,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+        burnAfterView: burnAfterView,
+        redactedSensitiveData: _aiSmartRedactEnabled,
+      );
+      if (imported != null) {
+        count++;
+        if (hideOriginalFromGallery) {
+          await NativePlatformBridge.deleteOriginalAndRefreshGallery(f.path);
+        }
+      }
+    }
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: _vaultDecoyActive,
+      pin: activePin,
+    );
+    await refreshDeviceStorage();
+    _safeNotify();
+    return count;
+  }
+
+  Future<Uint8List?> decryptVaultImageInMemory(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final bytes = await _vaultEngine.decryptBytesInMemory(
+      entry: entry,
+      pin: activePin,
+    );
+    if (entry.burnAfterView && bytes != null) {
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: _vaultDecoyActive,
+        pin: activePin,
+      );
+      _safeNotify();
+    }
+    return bytes;
+  }
+
+  Future<bool> playVaultMediaPrivately(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final url = await _vaultEngine.buildPrivateStreamUrl(
+      entry: entry,
+      pin: activePin,
+    );
+    if (url == null) return false;
+    final ok = await NativePlatformBridge.openPrivateMediaPlayer(
+      streamUrl: url,
+      title: entry.fileName,
+      isAudio: entry.mediaKind == VaultMediaKind.audio,
+    );
+    if (entry.burnAfterView && ok) {
+      // Refresh list once burn-after-view completes in VaultEngine.
+      Future<void>.delayed(const Duration(seconds: 2), () async {
+        if (_disposed) return;
+        _realVaultEntries = await _vaultEngine.loadEntries(
+          decoyMode: _vaultDecoyActive,
+          pin: activePin,
+        );
+        _safeNotify();
+      });
+    }
+    return ok;
+  }
+
+  Future<String?> restoreVaultEntryToGallery(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final restoredPath = await _vaultEngine.restoreEntryToFolder(
+      entry: entry,
+      pin: activePin,
+      destinationDir: _destinationFolder,
+    );
+    if (restoredPath != null) {
+      await NativePlatformBridge.scanMediaFile(restoredPath);
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: _vaultDecoyActive,
+        pin: activePin,
+      );
+      await refreshDeviceStorage();
+      _safeNotify();
+    }
+    return restoredPath;
+  }
+
+  Future<void> shredVaultEntry(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    await _vaultEngine.shredEntry(
+      entry.id,
+      pin: activePin,
+      decoyMode: _vaultDecoyActive,
+    );
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: _vaultDecoyActive,
+      pin: activePin,
+    );
+    _safeNotify();
+  }
+
+  // Real SHA-256 Duplicate File Scanner (Zero Fake Results!)
+  Future<List<DuplicateFileGroup>> scanRealDuplicateFiles() async {
+    if (_isScanningDuplicates) return _duplicateGroups;
+    _isScanningDuplicates = true;
+    _safeNotify();
+
+    try {
+      final allFiles = <DeviceFileEntry>[];
+      for (final cat in ['photos', 'videos', 'audio', 'documents']) {
+        final items = await NativePlatformBridge.listMediaItems(
+          cat,
+          limit: 250,
+        );
+        allFiles.addAll(
+          items.where((f) => !f.isDirectory && f.sizeBytes > 0 && f.path.isNotEmpty),
+        );
+      }
+
+      // 1) Group by exact byte size (O(N) fast pre-filter — avoids hashing unique files).
+      final bySize = <int, List<DeviceFileEntry>>{};
+      for (final f in allFiles) {
+        bySize.putIfAbsent(f.sizeBytes, () => []).add(f);
+      }
+
+      // 2) Compute real streaming SHA-256 only for same-size candidates!
+      final byHash = <String, List<DeviceFileEntry>>{};
+      for (final entry in bySize.entries) {
+        if (entry.value.length < 2) continue;
+        for (final file in entry.value) {
+          final hash = await NativePlatformBridge.computeFileSha256(file.path);
+          if (hash == null || hash.isEmpty) continue;
+          byHash.putIfAbsent(hash, () => []).add(file);
+        }
+      }
+
+      final groups = <DuplicateFileGroup>[];
+      for (final entry in byHash.entries) {
+        if (entry.value.length >= 2) {
+          groups.add(
+            DuplicateFileGroup(
+              sha256: entry.key,
+              sizeBytes: entry.value.first.sizeBytes,
+              files: entry.value,
+            ),
+          );
+        }
+      }
+      groups.sort((a, b) => b.reclaimableBytes.compareTo(a.reclaimableBytes));
+      _duplicateGroups = groups;
+      return groups;
+    } finally {
+      _isScanningDuplicates = false;
+      _safeNotify();
+    }
+  }
+
+  void runSmartCommand(String command) {
+    if (command.trim().isEmpty) return;
+    _lastAiCommand = TurboAiEngine.parseSmartCommand(command);
+    if (_lastAiCommand!.enableHyperTurbo) {
+      _speedProfile = SpeedProfile.hyperTurbo;
+    }
+    notifyListeners();
+  }
+
+  // Real Smart Migration (Phone Clone) — Stages Real Files & Real Contacts VCF!
+  void setCloneRole({required bool isSender}) {
+    _isCloneSender = isSender;
+    notifyListeners();
+  }
+
+  void toggleCloneCategory(String id) {
+    _cloneCategories = _cloneCategories
+        .map((c) => c.id == id ? c.copyWith(selected: !c.selected) : c)
+        .toList();
+    notifyListeners();
+  }
+
+  int get totalSelectedMigrationItems {
+    var count = 0;
+    for (final c in _cloneCategories.where((e) => e.selected)) {
+      count += c.itemCount;
+    }
+    return count;
+  }
+
+  /// Collects REAL device files from every selected Smart Migration category
+  /// (Photos, Videos, Audio, Documents, Installed APKs, and real Contacts `.vcf`)
+  /// so they can be sent via TransferRadarScreen (Android) or IphoneBridgeScreen (iPhone)!
+  Future<List<DeviceFileEntry>> prepareRealSmartMigrationFiles({
+    int limitPerCategory = 200,
+  }) async {
+    if (_isPreparingMigration) return const [];
+    _isPreparingMigration = true;
+    _speedProfile = SpeedProfile.hyperTurbo;
+    _safeNotify();
+
+    try {
+      final selectedIds = _cloneCategories
+          .where((c) => c.selected)
+          .map((c) => c.id)
+          .toSet();
+      final result = <DeviceFileEntry>[];
+
+      if (selectedIds.contains('contacts')) {
+        final vcf = await NativePlatformBridge.exportContactsToVcf();
+        if (vcf.ok && vcf.path.isNotEmpty) {
+          result.add(
+            DeviceFileEntry(
+              name: vcf.path.split('/').last,
+              path: vcf.path,
+              sizeBytes: vcf.sizeBytes > 0 ? vcf.sizeBytes : 1024,
+              dateModifiedSec: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              mimeType: 'text/vcard',
+              folder: 'Contacts',
+              isDirectory: false,
+            ),
+          );
+        }
+      }
+
+      if (selectedIds.contains('photos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'photos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('videos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'videos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('audio')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'audio',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('docs')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'documents',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('apps_apk')) {
+        final apps = await NativePlatformBridge.listInstalledApps();
+        result.addAll(apps.take(50));
+      }
+
+      return result.where((f) => !f.isDirectory && f.path.isNotEmpty).toList();
+    } finally {
+      _isPreparingMigration = false;
+      _safeNotify();
+    }
+  }
+
+  void setBurnMinutes(int mins) {
+    _defaultBurnMinutes = mins;
+    notifyListeners();
+  }
+
+  void setRemoteInternetEnabled(bool enabled) {
+    _remoteInternetEnabled = enabled;
+    if (enabled) {
+      regenerateRemoteCode();
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void regenerateRemoteCode() {
+    final a = 100 + _rng.nextInt(900);
+    final b = 100 + _rng.nextInt(900);
+    _remoteShareCode = '$a-$b';
+    notifyListeners();
+  }
+
+  void setPreserveExifDates(bool v) {
+    _preserveExifDates = v;
+    notifyListeners();
+  }
+
+  void setSkipDuplicates(bool v) {
+    _skipDuplicates = v;
+    notifyListeners();
+  }
+
+  void setZeroCorruptionCheck(bool v) {
+    _zeroCorruptionCheck = v;
+    notifyListeners();
+  }
+
+  void setAiAutoTuner(bool v) {
+    _aiAutoTunerEnabled = v;
+    notifyListeners();
+  }
+
+  void setAiSmartRedact(bool v) {
+    _aiSmartRedactEnabled = v;
+    notifyListeners();
+  }
+
+  void setAiSmartTranscode(bool _) {
+    // Do not expose an enabled state while no conversion implementation exists.
+    _aiSmartTranscodeEnabled = false;
+    notifyListeners();
+  }
+
+  void setAiSmartShrinkOptional(bool _) {
+    // No perceptual video shrink pipeline is currently implemented.
+    _aiSmartShrinkOptional = false;
+    notifyListeners();
+  }
+
+  void setTrustedAutoAccept(bool v) {
+    // Auto-accept is intentionally disabled until every receive path verifies
+    // a persistent cryptographic peer identity and its revocation state.
+    _trustedAutoAccept = false;
+    notifyListeners();
+  }
+
+  void clearBanner() {
+    _bannerMessage = null;
+    notifyListeners();
+  }
+
+  Future<void> startResilientUrlDownload(String rawUrl) async {
+    final url = rawUrl.trim();
+    if (url.isEmpty) return;
+    final id = 'dl_${url.hashCode.abs()}';
+
+    void upsert(ResilientDownloadTask task) {
+      final idx = _resilientDownloads.indexWhere((t) => t.id == task.id);
+      if (idx == -1) {
+        _resilientDownloads.insert(0, task);
+      } else {
+        _resilientDownloads[idx] = task;
+      }
+      _safeNotify();
+    }
+
+    await _downloadService.startDownload(
+      id: id,
+      url: url,
+      destinationDir: _destinationFolder,
+      onProgress: upsert,
+    );
+  }
+
+  void pauseResilientDownload(String id) {
+    _downloadService.pause(id);
+    _safeNotify();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _engine.dispose();
+    _vaultEngine.dispose();
+    super.dispose();
+  }
+}
+)
+        .hasMatch(payload.pairingTicket);
+    final hasLegacyToken = RegExp(r'^[a-fA-F0-9]{32,}
+
+    if (!isSendMode) {
+      setSpeedProfile(payload.speedProfile);
+    }
+
+    // Ensure ActiveTransferSession exists & shows live connecting feedback!
+    if (_activeSession == null) {
+      beginSessionForUi(
+        isOutgoing: isSendMode,
+        peerName: payload.deviceName,
+        files: isSendMode ? filesToSend : const [],
+        isConnecting: true,
+        stageMessage: payload.hasHotspotCredentials
+            ? s.t(
+                '📡 جاري الاتصال بشبكة ${payload.hotspotSsid} (اضغط «اتصال / Connect» في نافذة أندرويد)...',
+                '📡 Connecting to ${payload.hotspotSsid} (tap Connect in Android prompt)...',
+              )
+            : s.t(
+                '🔐 جاري المصادقة مع ${payload.deviceName} (${payload.ip})...',
+                '🔐 Authenticating with ${payload.deviceName} (${payload.ip})...',
+              ),
+      );
+    } else {
+      _activeSession!
+        ..peerName = payload.deviceName
+        ..isConnecting = true
+        ..hasError = false
+        ..errorMessage = null
+        ..stageMessage = payload.hasHotspotCredentials
+            ? s.t(
+                '📡 جاري الاتصال بشبكة ${payload.hotspotSsid} (اضغط «اتصال / Connect» في نافذة أندرويد)...',
+                '📡 Connecting to ${payload.hotspotSsid} (tap Connect in Android prompt)...',
+              )
+            : s.t(
+                '🔐 جاري المصادقة مع ${payload.deviceName} (${payload.ip})...',
+                '🔐 Authenticating with ${payload.deviceName} (${payload.ip})...',
+              );
+      _safeNotify();
+    }
+
+    if (payload.hasHotspotCredentials) {
+      _activationStatus = _activeSession!.stageMessage;
+      _safeNotify();
+      final joined = await NativePlatformBridge.connectToHotspot(
+        ssid: payload.hotspotSsid,
+        password: payload.hotspotPassword,
+      );
+      if (joined) {
+        _activeSession!.stageMessage = s.t(
+          '✅ تم الاتصال بالهوتسبوت ${payload.hotspotSsid} — جاري المصادقة وبدء النقل...',
+          '✅ Joined Hotspot ${payload.hotspotSsid} — authenticating & starting transfer...',
+        );
+        _safeNotify();
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+      } else {
+        _activeSession!.stageMessage = s.t(
+          '⚠️ جاري محاولة الاتصال المباشر عبر ${payload.ip}...',
+          '⚠️ Trying direct connection to ${payload.ip}...',
+        );
+        _safeNotify();
+      }
+    }
+
+    // Build ordered candidate IPs (payload IP first, then common Android SoftAP gateways if Hotspot used!)
+    final candidateIps = <String>[
+      payload.ip,
+      if (payload.hasHotspotCredentials && payload.ip != '192.168.43.1')
+        '192.168.43.1',
+      if (payload.hasHotspotCredentials && payload.ip != '192.168.49.1')
+        '192.168.49.1',
+    ];
+
+    // Probe peer generously (up to 10 rounds) while Android Hotspot routing/DHCP stabilizes!
+    PeerDevice? peer;
+    for (var round = 0; round < 10 && peer == null; round++) {
+      for (final ip in candidateIps) {
+        peer = await connectPeerByIp(
+          ip,
+          port: payload.port,
+          sessionToken: payload.sessionToken,
+        );
+        if (peer != null) break;
+      }
+      if (peer == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+      }
+    }
+
+    if (peer == null) {
+      final errMsg = s.t(
+        '⚠️ تعذّر الوصول إلى ${payload.deviceName} (${payload.ip}).\nتأكد من:\n1) الموافقة على نافذة الاتصال بالواي فاي/الهوتسبوت.\n2) أو توصيل الجهازين بنفس شبكة الواي فاي.',
+        '⚠️ Could not reach ${payload.deviceName} (${payload.ip}).\nMake sure you accepted the Hotspot Wi-Fi prompt or both phones share the same Wi-Fi.',
+      );
+      _activeSession!
+        ..isConnecting = false
+        ..hasError = true
+        ..errorMessage = errMsg
+        ..stageMessage = s.t('❌ فشل الاتصال بالجهاز', '❌ Connection failed');
+      _safeNotify();
+      return QrPairingOutcome(success: false, message: errMsg);
+    }
+
+    await _refreshPeerQos(peer);
+
+    if (isSendMode && filesToSend.isNotEmpty) {
+      final sent = await sendFilesToPeer(
+        peer: peer,
+        files: filesToSend,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: sent == filesToSend.length,
+        peer: peer,
+        transferredCount: sent,
+        message: sent == filesToSend.length
+            ? s.t(
+                '✅ تمت المصادقة وإرسال $sent ملف حقيقي إلى ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & sent $sent real file(s) to ${peer.name}!',
+              )
+            : s.t(
+                '⚠️ تم الاقتران بـ ${peer.name} وإرسال $sent من ${filesToSend.length} ملف.',
+                '⚠️ Paired with ${peer.name}; sent $sent/${filesToSend.length} file(s).',
+              ),
+      );
+    }
+
+    if (!isSendMode && payload.isSenderQr) {
+      final pulled = await pullQueuedFilesFromPeer(
+        peer,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: true,
+        peer: peer,
+        transferredCount: pulled,
+        message: pulled > 0
+            ? s.t(
+                '✅ تمت المصادقة واستقبال $pulled ملف حقيقي من ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & received $pulled real file(s) from ${peer.name}!',
+              )
+            : s.t(
+                '✅ تمت المصادقة والاقتران بـ ${peer.name} بنجاح! جاهز للاستقبال.',
+                '✅ Authenticated & paired with ${peer.name}! Ready to receive.',
+              ),
+      );
+    }
+
+    _activeSession!
+      ..peer = peer
+      ..peerName = peer.name
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '✅ تمت المصادقة مع ${peer.name} — جاهز للنقل!',
+        '✅ Paired with ${peer.name} — ready!',
+      );
+    _safeNotify();
+
+    return QrPairingOutcome(
+      success: true,
+      peer: peer,
+      message: s.t(
+        '✅ تمت المصادقة والاقتران بـ ${peer.name} (${peer.ip}) بنجاح!',
+        '✅ Authenticated & paired with ${peer.name} (${peer.ip})!',
+      ),
+    );
+  }
+
+  // Language & Theme
+  void toggleLanguage() {
+    _lang = _lang == AppLang.ar ? AppLang.en : AppLang.ar;
+    notifyListeners();
+  }
+
+  void setLanguage(AppLang value) {
+    _lang = value;
+    notifyListeners();
+  }
+
+  static const String _themeIdPreferenceKey = 'turbodrop.theme_id.v2';
+  static const String _themeModePreferenceKey = 'turbodrop.theme_dark.v2';
+
+  void setTheme(TurboThemeId id) {
+    _themePreferenceRevision++;
+    _themeId = id;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  void setThemeBrightness(bool dark) {
+    _themePreferenceRevision++;
+    _themeDark = dark;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  Future<void> _persistThemePreferences() {
+    // Snapshot both values and serialize writes so rapid UI changes cannot
+    // interleave an old theme ID with a newer brightness value.
+    final themeId = _themeId.name;
+    final themeDark = _themeDark;
+    _themeWriteQueue = _themeWriteQueue.then((_) async {
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.setString(_themeIdPreferenceKey, themeId);
+        await preferences.setBool(_themeModePreferenceKey, themeDark);
+      } catch (_) {
+        // Theme selection still applies in memory if preferences are unavailable.
+      }
+    });
+    return _themeWriteQueue;
+  }
+
+  Future<void> _loadThemePreferences() async {
+    final revisionAtStart = _themePreferenceRevision;
+    try {
+      // Use the same store as the rest of the app and the test harness.
+      final preferences = await SharedPreferences.getInstance();
+      final savedId = preferences.getString(_themeIdPreferenceKey);
+      final savedDark = preferences.getBool(_themeModePreferenceKey);
+      // A delayed startup read must never overwrite a newer user selection.
+      if (revisionAtStart != _themePreferenceRevision) return;
+      final match = TurboThemeId.values.where((value) => value.name == savedId);
+      if (match.isNotEmpty) _themeId = match.first;
+      if (savedDark != null) _themeDark = savedDark;
+      _safeNotify();
+    } catch (_) {
+      // Keep safe defaults on unsupported or corrupt preference stores.
+    }
+  }
+
+  void switchEditionPreview(TurboDropEdition next) {
+    _edition = next;
+    _aiPacks = buildInitialAiPacks(next);
+    notifyListeners();
+  }
+
+  void setSpeedProfile(SpeedProfile profile) {
+    _speedProfile = profile;
+    if (profile == SpeedProfile.hyperTurbo) {
+      NativePlatformBridge.prioritizeWifi5Ghz();
+    }
+    notifyListeners();
+  }
+
+  static const String _transferPriorityPreferenceKey =
+      'turbodrop.transfer_priority.v1';
+  static const String _laneSelectionPreferenceKey =
+      'turbodrop.transfer_lanes.v1';
+
+  Future<void> _loadTransferPreferences() async {
+    try {
+      final preferences = SharedPreferencesAsync();
+      final savedPriority = await preferences.getString(
+        _transferPriorityPreferenceKey,
+      );
+      final savedLanes = await preferences.getString(_laneSelectionPreferenceKey);
+
+      _transferPriority = TransferPriority.values.firstWhere(
+        (value) => value.name == savedPriority,
+        orElse: () => TransferPriority.balanced,
+      );
+      _laneSelection = TransferLaneSelection.values.firstWhere(
+        (value) => value.name == savedLanes,
+        orElse: () => TransferLaneSelection.automatic,
+      );
+      _safeNotify();
+    } catch (_) {
+      // Storage may be unavailable on restricted/test platforms. Keep safe
+      // balanced defaults rather than preventing the transfer service startup.
+    }
+  }
+
+  Future<void> _pendingTransferPreferenceWrite = Future<void>.value();
+
+  Future<void> _persistTransferPreferences() {
+    // Capture one consistent snapshot and serialize writes. Rapid UI changes
+    // must not let an older asynchronous write overtake the newest selection.
+    final priority = _transferPriority.name;
+    final lanes = _laneSelection.name;
+    _pendingTransferPreferenceWrite = _pendingTransferPreferenceWrite
+        .then((_) async {
+          final preferences = SharedPreferencesAsync();
+          await preferences.setString(_transferPriorityPreferenceKey, priority);
+          await preferences.setString(_laneSelectionPreferenceKey, lanes);
+        })
+        .catchError((_) {
+          // Preference persistence is best-effort; it must never block a transfer.
+        });
+    return _pendingTransferPreferenceWrite;
+  }
+
+  void setTransferPriority(TransferPriority priority) {
+    if (_transferPriority == priority) return;
+    _transferPriority = priority;
+    _safeNotify();
+    unawaited(_persistTransferPreferences());
+  }
+
+  void setLaneSelection(TransferLaneSelection selection) {
+    if (_laneSelection == selection) return;
+    _laneSelection = selection;
+    _safeNotify();
+    unawaited(_persistTransferPreferences());
+  }
+
+  void setCompatMode(CompatMode mode) {
+    _compatMode = mode;
+    _engine.broadcastDiscoveryPing(deviceName: _deviceName, mode: mode);
+    notifyListeners();
+  }
+
+  void setReceiveDirectToVault(bool enabled) {
+    _receiveDirectToVault = enabled;
+    notifyListeners();
+  }
+
+  void selectPeer(String peerId) {
+    _selectedPeerId = peerId;
+    notifyListeners();
+  }
+
+  Future<void> chooseDestinationFolder(String? preset) async {
+    if (preset != null) {
+      _destinationFolder = preset;
+      if (!_folderPresets.contains(preset)) {
+        _folderPresets.insert(0, preset);
+      }
+    } else {
+      final picked = await NativePlatformBridge.pickDestinationFolder();
+      if (picked != null && picked.isNotEmpty) {
+        _destinationFolder = picked;
+        if (!_folderPresets.contains(picked)) {
+          _folderPresets.insert(0, picked);
+        }
+      }
+    }
+    await _engine.updateDestinationFolder(_destinationFolder);
+    notifyListeners();
+  }
+
+  Future<String> inviteViaBluetooth() async {
+    final res = await NativePlatformBridge.shareAppViaBluetooth();
+    _bannerMessage = res == 'fallback_qr'
+        ? s.t(
+            'البلوتوث متاح لمشاركة الـ APK مباشرة على أندرويد — ويمكنك أيضاً مشاركة رابط Web Drop QR في ثانيتين!',
+            'Bluetooth APK share runs natively on Android — or share via Web Drop QR in 2 seconds!',
+          )
+        : s.t(
+            'تم فتح قائمة البلوتوث لإرسال ملف TurboDrop.apk مباشرة!',
+            'Opened Bluetooth share sheet to send TurboDrop.apk directly!',
+          );
+    notifyListeners();
+    return res;
+  }
+
+  void launchTransfer({
+    required String fileName,
+    required int totalBytes,
+    required String category,
+    bool isStreamable = true,
+    bool sendToVault = false,
+    bool isGroupShare = false,
+    int microBundleCount = 1,
+    int? burnMinutes,
+  }) {
+    final targetName = selectedPeer?.name ?? s.t('اختر جهازاً من الرادار', 'Select peer on Radar');
+    _bannerMessage = s.t(
+      'اختر ملفات حقيقية من زر «إرسال 🚀» وحدد الجهاز المستقبل على الرادار لبدء النقل الفعلي.',
+      'Tap Send 🚀 to pick real files and choose a receiver on the live Radar.',
+    );
+    _transfers.insert(
+      0,
+      TransferItem(
+        id: 'q_${DateTime.now().millisecondsSinceEpoch}',
+        fileName: fileName,
+        peerName: targetName,
+        totalBytes: totalBytes,
+        transferredBytes: 0,
+        speedMBps: 0,
+        activeStreams: 0,
+        status: TransferStatus.queued,
+        isOutgoing: true,
+        destinationFolder: sendToVault ? '🔒 TurboVault' : _destinationFolder,
+        checksumShort: 'QUEUED',
+        category: category,
+        isVaulted: sendToVault,
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<bool> retryTransferItem(String itemId) async {
+    final session = _activeSession;
+    if (session == null || !session.isOutgoing || session.peer == null) {
+      return false;
+    }
+    final index = session.items.indexWhere((item) => item.id == itemId);
+    if (index < 0) return false;
+    final item = session.items[index];
+    final path = item.localFilePath ?? item.resolvedFilePath;
+    if (path.isEmpty) return false;
+
+    final peer = item.peerId.isNotEmpty
+        ? _peers.firstWhere(
+            (candidate) => candidate.id == item.peerId,
+            orElse: () => session.peer!,
+          )
+        : session.peer!;
+    session
+      ..hasError = false
+      ..errorMessage = null
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '🔁 إعادة محاولة إرسال ${item.fileName} إلى ${peer.name}...',
+        '🔁 Retrying ${item.fileName} to ${peer.name}...',
+      );
+    session.items[index] = item.copyWith(
+      transferredBytes: 0,
+      speedMBps: 0,
+      activeStreams: 0,
+      status: TransferStatus.transferring,
+      checksumShort: 'RETRY',
+    );
+    _safeNotify();
+
+    final result = await _engine.sendRealFileToPeer(
+      peer: peer,
+      filePath: path,
+      fileName: item.fileName,
+      senderName: _deviceName,
+      speedProfile: _speedProfile,
+      maxParallelStreams: transferPolicyFor(peer).applicationLanes,
+      transferIdOverride: item.id,
+      onProgress: (progress) => _applyLiveProgress(
+        progress,
+        localFilePath: path,
+      ),
+    );
+
+    if (!result.success) {
+      final currentIndex = session.items.indexWhere(
+        (entry) => entry.localFilePath == path || entry.id == item.id,
+      );
+      if (currentIndex >= 0) {
+        session.items[currentIndex] = session.items[currentIndex].copyWith(
+          status: TransferStatus.failed,
+          speedMBps: 0,
+          activeStreams: 0,
+        );
+      }
+      session
+        ..hasError = true
+        ..errorMessage = result.errorMessage ??
+            s.t('تعذّرت إعادة المحاولة.', 'Retry failed.')
+        ..stageMessage = s.t('❌ فشلت إعادة المحاولة', '❌ Retry failed');
+    } else {
+      session.stageMessage = s.t(
+        '✅ اكتملت إعادة إرسال ${item.fileName}.',
+        '✅ Retried ${item.fileName} successfully.',
+      );
+    }
+    _safeNotify();
+    return result.success;
+  }
+
+  void togglePauseTransfer(String id) {
+    final currentlyPaused = _engine.isTransferPaused(id);
+    final nextPaused = !currentlyPaused;
+    _engine.setTransferPaused(id, nextPaused);
+
+    final txIdx = _transfers.indexWhere((t) => t.id == id);
+    if (txIdx != -1) {
+      final cur = _transfers[txIdx];
+      _transfers[txIdx] = cur.copyWith(
+        status: nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+        speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+        activeStreams: nextPaused ? 0 : cur.activeStreams,
+      );
+      _syncItemIntoActiveSession(_transfers[txIdx]);
+    } else if (_activeSession != null) {
+      final sIdx = _activeSession!.items.indexWhere((i) => i.id == id);
+      if (sIdx != -1) {
+        final cur = _activeSession!.items[sIdx];
+        _activeSession!.items[sIdx] = cur.copyWith(
+          status:
+              nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+          speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+          activeStreams: nextPaused ? 0 : cur.activeStreams,
+        );
+      }
+    }
+    _safeNotify();
+  }
+
+  // ===================== TURBOVAULT PRO (AES-256-GCM + PBKDF2) =====================
+
+  Future<bool> unlockVaultWithPin(String enteredPin) async {
+    if (!_vaultPinConfigured) return false;
+    final now = DateTime.now();
+    final lockout = _vaultLockoutUntil;
+    if (lockout != null && now.isBefore(lockout)) return false;
+    final role = await _vaultEngine.verifyPin(enteredPin);
+
+    if (role == 'main') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
+      _vaultPin = enteredPin;
+      _vaultUnlocked = true;
+      _vaultDecoyActive = false;
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: false,
+        pin: _vaultPin,
+      );
+      if (_antiScreenshotEnabled) {
+        await NativePlatformBridge.setScreenSecurity(true);
+      }
+      _safeNotify();
+      return true;
+    }
+    if (role == 'decoy') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
+      _decoyPin = enteredPin;
+      _vaultUnlocked = true;
+      _vaultDecoyActive = true;
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: true,
+        pin: _decoyPin,
+      );
+      _safeNotify();
+      return true;
+    }
+
+    _failedVaultAttempts++;
+    if (_failedVaultAttempts >= 5) {
+      final lockoutSeconds = (30 * (1 << (_failedVaultAttempts - 5).clamp(0, 5)))
+          .clamp(30, 900)
+          .toInt();
+      _vaultLockoutUntil = now.add(Duration(seconds: lockoutSeconds));
+    }
+    final masked = '•' * enteredPin.length.clamp(1, 8);
+    _intruderLogs.insert(
+      0,
+      IntruderLogEntry(
+        timestampIso: DateTime.now().toIso8601String(),
+        maskedAttempt: masked,
+        noteAr: 'محاولة فتح فاشلة برمز خاطئ ($masked)',
+        noteEn: 'Failed unlock attempt with wrong PIN ($masked)',
+      ),
+    );
+    _safeNotify();
+    return false;
+  }
+
+  Future<bool> unlockVaultWithBiometric() async {
+    // Fail closed: the current Vault derives its data key from the PIN and
+    // does not yet wrap that key with an Android Keystore/iOS Keychain
+    // biometric-bound key. A successful OS prompt alone must never mark the
+    // vault unlocked or attempt decryption with an empty in-memory PIN.
+    _bannerMessage = s.t(
+      'فتح الخزنة بالبصمة متوقف مؤقتاً حتى ربط المفتاح المشفر بالتخزين العتادي.',
+      'Biometric unlock is unavailable until the vault key is hardware-bound.',
+    );
+    _safeNotify();
+    return false;
+  }
+
+  Future<void> lockVault() async {
+    _vaultUnlocked = false;
+    _vaultDecoyActive = false;
+    await NativePlatformBridge.setScreenSecurity(false);
+    _safeNotify();
+  }
+
+  void setCalculatorDisguise(bool enabled) {
+    _calculatorDisguiseEnabled = enabled;
+    notifyListeners();
+  }
+
+  Future<void> setAntiScreenshot(bool enabled) async {
+    _antiScreenshotEnabled = enabled;
+    if (_vaultUnlocked) {
+      await NativePlatformBridge.setScreenSecurity(enabled);
+    }
+    notifyListeners();
+  }
+
+  Future<void> updateVaultPins({
+    required String newMainPin,
+    required String newDecoyPin,
+  }) async {
+    if (_vaultPinConfigured) {
+      _bannerMessage =
+          'تغيير PIN مع وجود خزنة سابقة متوقف مؤقتاً لحماية ملفاتك. نحتاج ترحيل مفاتيح مشفّر قبل السماح بالتغيير.';
+      _safeNotify();
+      return;
+    }
+    if (newMainPin.length < 8 ||
+        newDecoyPin.length < 8 ||
+        newMainPin == newDecoyPin) {
+      _bannerMessage =
+          'استخدم رمزين مختلفين، طول كل منهما 8 أحرف أو أرقام على الأقل.';
+      _safeNotify();
+      return;
+    }
+    await _vaultEngine.savePinHashes(
+      mainPin: newMainPin,
+      decoyPin: newDecoyPin,
+    );
+    _vaultPin = newMainPin;
+    _decoyPin = newDecoyPin;
+    _vaultPinConfigured = true;
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: false,
+      pin: _vaultPin,
+    );
+    _bannerMessage = 'تم إعداد الخزنة برمزين جديدين. احفظهما في مكان آمن.';
+    _safeNotify();
+  }
+
+  Future<int> importFilesIntoVault(
+    List<DeviceFileEntry> files, {
+    required bool hideOriginalFromGallery,
+    bool burnAfterView = false,
+  }) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    var count = 0;
+    for (final f in files) {
+      if (f.isDirectory) continue;
+      final imported = await _vaultEngine.importRealFile(
+        sourcePath: f.path,
+        fileName: f.name,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+        burnAfterView: burnAfterView,
+        redactedSensitiveData: _aiSmartRedactEnabled,
+      );
+      if (imported != null) {
+        count++;
+        if (hideOriginalFromGallery) {
+          await NativePlatformBridge.deleteOriginalAndRefreshGallery(f.path);
+        }
+      }
+    }
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: _vaultDecoyActive,
+      pin: activePin,
+    );
+    await refreshDeviceStorage();
+    _safeNotify();
+    return count;
+  }
+
+  Future<Uint8List?> decryptVaultImageInMemory(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final bytes = await _vaultEngine.decryptBytesInMemory(
+      entry: entry,
+      pin: activePin,
+    );
+    if (entry.burnAfterView && bytes != null) {
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: _vaultDecoyActive,
+        pin: activePin,
+      );
+      _safeNotify();
+    }
+    return bytes;
+  }
+
+  Future<bool> playVaultMediaPrivately(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final url = await _vaultEngine.buildPrivateStreamUrl(
+      entry: entry,
+      pin: activePin,
+    );
+    if (url == null) return false;
+    final ok = await NativePlatformBridge.openPrivateMediaPlayer(
+      streamUrl: url,
+      title: entry.fileName,
+      isAudio: entry.mediaKind == VaultMediaKind.audio,
+    );
+    if (entry.burnAfterView && ok) {
+      // Refresh list once burn-after-view completes in VaultEngine.
+      Future<void>.delayed(const Duration(seconds: 2), () async {
+        if (_disposed) return;
+        _realVaultEntries = await _vaultEngine.loadEntries(
+          decoyMode: _vaultDecoyActive,
+          pin: activePin,
+        );
+        _safeNotify();
+      });
+    }
+    return ok;
+  }
+
+  Future<String?> restoreVaultEntryToGallery(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final restoredPath = await _vaultEngine.restoreEntryToFolder(
+      entry: entry,
+      pin: activePin,
+      destinationDir: _destinationFolder,
+    );
+    if (restoredPath != null) {
+      await NativePlatformBridge.scanMediaFile(restoredPath);
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: _vaultDecoyActive,
+        pin: activePin,
+      );
+      await refreshDeviceStorage();
+      _safeNotify();
+    }
+    return restoredPath;
+  }
+
+  Future<void> shredVaultEntry(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    await _vaultEngine.shredEntry(
+      entry.id,
+      pin: activePin,
+      decoyMode: _vaultDecoyActive,
+    );
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: _vaultDecoyActive,
+      pin: activePin,
+    );
+    _safeNotify();
+  }
+
+  // Real SHA-256 Duplicate File Scanner (Zero Fake Results!)
+  Future<List<DuplicateFileGroup>> scanRealDuplicateFiles() async {
+    if (_isScanningDuplicates) return _duplicateGroups;
+    _isScanningDuplicates = true;
+    _safeNotify();
+
+    try {
+      final allFiles = <DeviceFileEntry>[];
+      for (final cat in ['photos', 'videos', 'audio', 'documents']) {
+        final items = await NativePlatformBridge.listMediaItems(
+          cat,
+          limit: 250,
+        );
+        allFiles.addAll(
+          items.where((f) => !f.isDirectory && f.sizeBytes > 0 && f.path.isNotEmpty),
+        );
+      }
+
+      // 1) Group by exact byte size (O(N) fast pre-filter — avoids hashing unique files).
+      final bySize = <int, List<DeviceFileEntry>>{};
+      for (final f in allFiles) {
+        bySize.putIfAbsent(f.sizeBytes, () => []).add(f);
+      }
+
+      // 2) Compute real streaming SHA-256 only for same-size candidates!
+      final byHash = <String, List<DeviceFileEntry>>{};
+      for (final entry in bySize.entries) {
+        if (entry.value.length < 2) continue;
+        for (final file in entry.value) {
+          final hash = await NativePlatformBridge.computeFileSha256(file.path);
+          if (hash == null || hash.isEmpty) continue;
+          byHash.putIfAbsent(hash, () => []).add(file);
+        }
+      }
+
+      final groups = <DuplicateFileGroup>[];
+      for (final entry in byHash.entries) {
+        if (entry.value.length >= 2) {
+          groups.add(
+            DuplicateFileGroup(
+              sha256: entry.key,
+              sizeBytes: entry.value.first.sizeBytes,
+              files: entry.value,
+            ),
+          );
+        }
+      }
+      groups.sort((a, b) => b.reclaimableBytes.compareTo(a.reclaimableBytes));
+      _duplicateGroups = groups;
+      return groups;
+    } finally {
+      _isScanningDuplicates = false;
+      _safeNotify();
+    }
+  }
+
+  void runSmartCommand(String command) {
+    if (command.trim().isEmpty) return;
+    _lastAiCommand = TurboAiEngine.parseSmartCommand(command);
+    if (_lastAiCommand!.enableHyperTurbo) {
+      _speedProfile = SpeedProfile.hyperTurbo;
+    }
+    notifyListeners();
+  }
+
+  // Real Smart Migration (Phone Clone) — Stages Real Files & Real Contacts VCF!
+  void setCloneRole({required bool isSender}) {
+    _isCloneSender = isSender;
+    notifyListeners();
+  }
+
+  void toggleCloneCategory(String id) {
+    _cloneCategories = _cloneCategories
+        .map((c) => c.id == id ? c.copyWith(selected: !c.selected) : c)
+        .toList();
+    notifyListeners();
+  }
+
+  int get totalSelectedMigrationItems {
+    var count = 0;
+    for (final c in _cloneCategories.where((e) => e.selected)) {
+      count += c.itemCount;
+    }
+    return count;
+  }
+
+  /// Collects REAL device files from every selected Smart Migration category
+  /// (Photos, Videos, Audio, Documents, Installed APKs, and real Contacts `.vcf`)
+  /// so they can be sent via TransferRadarScreen (Android) or IphoneBridgeScreen (iPhone)!
+  Future<List<DeviceFileEntry>> prepareRealSmartMigrationFiles({
+    int limitPerCategory = 200,
+  }) async {
+    if (_isPreparingMigration) return const [];
+    _isPreparingMigration = true;
+    _speedProfile = SpeedProfile.hyperTurbo;
+    _safeNotify();
+
+    try {
+      final selectedIds = _cloneCategories
+          .where((c) => c.selected)
+          .map((c) => c.id)
+          .toSet();
+      final result = <DeviceFileEntry>[];
+
+      if (selectedIds.contains('contacts')) {
+        final vcf = await NativePlatformBridge.exportContactsToVcf();
+        if (vcf.ok && vcf.path.isNotEmpty) {
+          result.add(
+            DeviceFileEntry(
+              name: vcf.path.split('/').last,
+              path: vcf.path,
+              sizeBytes: vcf.sizeBytes > 0 ? vcf.sizeBytes : 1024,
+              dateModifiedSec: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              mimeType: 'text/vcard',
+              folder: 'Contacts',
+              isDirectory: false,
+            ),
+          );
+        }
+      }
+
+      if (selectedIds.contains('photos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'photos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('videos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'videos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('audio')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'audio',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('docs')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'documents',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('apps_apk')) {
+        final apps = await NativePlatformBridge.listInstalledApps();
+        result.addAll(apps.take(50));
+      }
+
+      return result.where((f) => !f.isDirectory && f.path.isNotEmpty).toList();
+    } finally {
+      _isPreparingMigration = false;
+      _safeNotify();
+    }
+  }
+
+  void setBurnMinutes(int mins) {
+    _defaultBurnMinutes = mins;
+    notifyListeners();
+  }
+
+  void setRemoteInternetEnabled(bool enabled) {
+    _remoteInternetEnabled = enabled;
+    if (enabled) {
+      regenerateRemoteCode();
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void regenerateRemoteCode() {
+    final a = 100 + _rng.nextInt(900);
+    final b = 100 + _rng.nextInt(900);
+    _remoteShareCode = '$a-$b';
+    notifyListeners();
+  }
+
+  void setPreserveExifDates(bool v) {
+    _preserveExifDates = v;
+    notifyListeners();
+  }
+
+  void setSkipDuplicates(bool v) {
+    _skipDuplicates = v;
+    notifyListeners();
+  }
+
+  void setZeroCorruptionCheck(bool v) {
+    _zeroCorruptionCheck = v;
+    notifyListeners();
+  }
+
+  void setAiAutoTuner(bool v) {
+    _aiAutoTunerEnabled = v;
+    notifyListeners();
+  }
+
+  void setAiSmartRedact(bool v) {
+    _aiSmartRedactEnabled = v;
+    notifyListeners();
+  }
+
+  void setAiSmartTranscode(bool _) {
+    // Do not expose an enabled state while no conversion implementation exists.
+    _aiSmartTranscodeEnabled = false;
+    notifyListeners();
+  }
+
+  void setAiSmartShrinkOptional(bool _) {
+    // No perceptual video shrink pipeline is currently implemented.
+    _aiSmartShrinkOptional = false;
+    notifyListeners();
+  }
+
+  void setTrustedAutoAccept(bool v) {
+    // Auto-accept is intentionally disabled until every receive path verifies
+    // a persistent cryptographic peer identity and its revocation state.
+    _trustedAutoAccept = false;
+    notifyListeners();
+  }
+
+  void clearBanner() {
+    _bannerMessage = null;
+    notifyListeners();
+  }
+
+  Future<void> startResilientUrlDownload(String rawUrl) async {
+    final url = rawUrl.trim();
+    if (url.isEmpty) return;
+    final id = 'dl_${url.hashCode.abs()}';
+
+    void upsert(ResilientDownloadTask task) {
+      final idx = _resilientDownloads.indexWhere((t) => t.id == task.id);
+      if (idx == -1) {
+        _resilientDownloads.insert(0, task);
+      } else {
+        _resilientDownloads[idx] = task;
+      }
+      _safeNotify();
+    }
+
+    await _downloadService.startDownload(
+      id: id,
+      url: url,
+      destinationDir: _destinationFolder,
+      onProgress: upsert,
+    );
+  }
+
+  void pauseResilientDownload(String id) {
+    _downloadService.pause(id);
+    _safeNotify();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _engine.dispose();
+    _vaultEngine.dispose();
+    super.dispose();
+  }
+}
+)
+        .hasMatch(payload.sessionToken);
+    if (!hasOneUseTicket && !hasLegacyToken) {
+      final message = s.t(
+        '❌ تذكرة الاقتران غير صالحة أو انتهت صلاحيتها. اعرض رمز QR الحالي على الجهاز الآخر.',
+        '❌ Pairing ticket is invalid or expired. Show the current QR code on the other device.',
+      );
+      return QrPairingOutcome(success: false, message: message);
+    }
+
+    if (!isSendMode) {
+      setSpeedProfile(payload.speedProfile);
+    }
+
+    // Ensure ActiveTransferSession exists & shows live connecting feedback!
+    if (_activeSession == null) {
+      beginSessionForUi(
+        isOutgoing: isSendMode,
+        peerName: payload.deviceName,
+        files: isSendMode ? filesToSend : const [],
+        isConnecting: true,
+        stageMessage: payload.hasHotspotCredentials
+            ? s.t(
+                '📡 جاري الاتصال بشبكة ${payload.hotspotSsid} (اضغط «اتصال / Connect» في نافذة أندرويد)...',
+                '📡 Connecting to ${payload.hotspotSsid} (tap Connect in Android prompt)...',
+              )
+            : s.t(
+                '🔐 جاري المصادقة مع ${payload.deviceName} (${payload.ip})...',
+                '🔐 Authenticating with ${payload.deviceName} (${payload.ip})...',
+              ),
+      );
+    } else {
+      _activeSession!
+        ..peerName = payload.deviceName
+        ..isConnecting = true
+        ..hasError = false
+        ..errorMessage = null
+        ..stageMessage = payload.hasHotspotCredentials
+            ? s.t(
+                '📡 جاري الاتصال بشبكة ${payload.hotspotSsid} (اضغط «اتصال / Connect» في نافذة أندرويد)...',
+                '📡 Connecting to ${payload.hotspotSsid} (tap Connect in Android prompt)...',
+              )
+            : s.t(
+                '🔐 جاري المصادقة مع ${payload.deviceName} (${payload.ip})...',
+                '🔐 Authenticating with ${payload.deviceName} (${payload.ip})...',
+              );
+      _safeNotify();
+    }
+
+    if (payload.hasHotspotCredentials) {
+      _activationStatus = _activeSession!.stageMessage;
+      _safeNotify();
+      final joined = await NativePlatformBridge.connectToHotspot(
+        ssid: payload.hotspotSsid,
+        password: payload.hotspotPassword,
+      );
+      if (joined) {
+        _activeSession!.stageMessage = s.t(
+          '✅ تم الاتصال بالهوتسبوت ${payload.hotspotSsid} — جاري المصادقة وبدء النقل...',
+          '✅ Joined Hotspot ${payload.hotspotSsid} — authenticating & starting transfer...',
+        );
+        _safeNotify();
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+      } else {
+        _activeSession!.stageMessage = s.t(
+          '⚠️ جاري محاولة الاتصال المباشر عبر ${payload.ip}...',
+          '⚠️ Trying direct connection to ${payload.ip}...',
+        );
+        _safeNotify();
+      }
+    }
+
+    // Build ordered candidate IPs (payload IP first, then common Android SoftAP gateways if Hotspot used!)
+    final candidateIps = <String>[
+      payload.ip,
+      if (payload.hasHotspotCredentials && payload.ip != '192.168.43.1')
+        '192.168.43.1',
+      if (payload.hasHotspotCredentials && payload.ip != '192.168.49.1')
+        '192.168.49.1',
+    ];
+
+    // Probe peer generously (up to 10 rounds) while Android Hotspot routing/DHCP stabilizes!
+    PeerDevice? peer;
+    for (var round = 0; round < 10 && peer == null; round++) {
+      for (final ip in candidateIps) {
+        peer = await connectPeerByIp(
+          ip,
+          port: payload.port,
+          sessionToken: payload.sessionToken,
+        );
+        if (peer != null) break;
+      }
+      if (peer == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+      }
+    }
+
+    if (peer == null) {
+      final errMsg = s.t(
+        '⚠️ تعذّر الوصول إلى ${payload.deviceName} (${payload.ip}).\nتأكد من:\n1) الموافقة على نافذة الاتصال بالواي فاي/الهوتسبوت.\n2) أو توصيل الجهازين بنفس شبكة الواي فاي.',
+        '⚠️ Could not reach ${payload.deviceName} (${payload.ip}).\nMake sure you accepted the Hotspot Wi-Fi prompt or both phones share the same Wi-Fi.',
+      );
+      _activeSession!
+        ..isConnecting = false
+        ..hasError = true
+        ..errorMessage = errMsg
+        ..stageMessage = s.t('❌ فشل الاتصال بالجهاز', '❌ Connection failed');
+      _safeNotify();
+      return QrPairingOutcome(success: false, message: errMsg);
+    }
+
+    await _refreshPeerQos(peer);
+
+    if (isSendMode && filesToSend.isNotEmpty) {
+      final sent = await sendFilesToPeer(
+        peer: peer,
+        files: filesToSend,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: sent == filesToSend.length,
+        peer: peer,
+        transferredCount: sent,
+        message: sent == filesToSend.length
+            ? s.t(
+                '✅ تمت المصادقة وإرسال $sent ملف حقيقي إلى ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & sent $sent real file(s) to ${peer.name}!',
+              )
+            : s.t(
+                '⚠️ تم الاقتران بـ ${peer.name} وإرسال $sent من ${filesToSend.length} ملف.',
+                '⚠️ Paired with ${peer.name}; sent $sent/${filesToSend.length} file(s).',
+              ),
+      );
+    }
+
+    if (!isSendMode && payload.isSenderQr) {
+      final pulled = await pullQueuedFilesFromPeer(
+        peer,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: true,
+        peer: peer,
+        transferredCount: pulled,
+        message: pulled > 0
+            ? s.t(
+                '✅ تمت المصادقة واستقبال $pulled ملف حقيقي من ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & received $pulled real file(s) from ${peer.name}!',
+              )
+            : s.t(
+                '✅ تمت المصادقة والاقتران بـ ${peer.name} بنجاح! جاهز للاستقبال.',
+                '✅ Authenticated & paired with ${peer.name}! Ready to receive.',
+              ),
+      );
+    }
+
+    _activeSession!
+      ..peer = peer
+      ..peerName = peer.name
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '✅ تمت المصادقة مع ${peer.name} — جاهز للنقل!',
+        '✅ Paired with ${peer.name} — ready!',
+      );
+    _safeNotify();
+
+    return QrPairingOutcome(
+      success: true,
+      peer: peer,
+      message: s.t(
+        '✅ تمت المصادقة والاقتران بـ ${peer.name} (${peer.ip}) بنجاح!',
+        '✅ Authenticated & paired with ${peer.name} (${peer.ip})!',
+      ),
+    );
+  }
+
+  // Language & Theme
+  void toggleLanguage() {
+    _lang = _lang == AppLang.ar ? AppLang.en : AppLang.ar;
+    notifyListeners();
+  }
+
+  void setLanguage(AppLang value) {
+    _lang = value;
+    notifyListeners();
+  }
+
+  static const String _themeIdPreferenceKey = 'turbodrop.theme_id.v2';
+  static const String _themeModePreferenceKey = 'turbodrop.theme_dark.v2';
+
+  void setTheme(TurboThemeId id) {
+    _themePreferenceRevision++;
+    _themeId = id;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  void setThemeBrightness(bool dark) {
+    _themePreferenceRevision++;
+    _themeDark = dark;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  Future<void> _persistThemePreferences() {
+    // Snapshot both values and serialize writes so rapid UI changes cannot
+    // interleave an old theme ID with a newer brightness value.
+    final themeId = _themeId.name;
+    final themeDark = _themeDark;
+    _themeWriteQueue = _themeWriteQueue.then((_) async {
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.setString(_themeIdPreferenceKey, themeId);
+        await preferences.setBool(_themeModePreferenceKey, themeDark);
+      } catch (_) {
+        // Theme selection still applies in memory if preferences are unavailable.
+      }
+    });
+    return _themeWriteQueue;
+  }
+
+  Future<void> _loadThemePreferences() async {
+    final revisionAtStart = _themePreferenceRevision;
+    try {
+      // Use the same store as the rest of the app and the test harness.
+      final preferences = await SharedPreferences.getInstance();
+      final savedId = preferences.getString(_themeIdPreferenceKey);
+      final savedDark = preferences.getBool(_themeModePreferenceKey);
+      // A delayed startup read must never overwrite a newer user selection.
+      if (revisionAtStart != _themePreferenceRevision) return;
+      final match = TurboThemeId.values.where((value) => value.name == savedId);
+      if (match.isNotEmpty) _themeId = match.first;
+      if (savedDark != null) _themeDark = savedDark;
+      _safeNotify();
+    } catch (_) {
+      // Keep safe defaults on unsupported or corrupt preference stores.
+    }
+  }
+
+  void switchEditionPreview(TurboDropEdition next) {
+    _edition = next;
+    _aiPacks = buildInitialAiPacks(next);
+    notifyListeners();
+  }
+
+  void setSpeedProfile(SpeedProfile profile) {
+    _speedProfile = profile;
+    if (profile == SpeedProfile.hyperTurbo) {
+      NativePlatformBridge.prioritizeWifi5Ghz();
+    }
+    notifyListeners();
+  }
+
+  static const String _transferPriorityPreferenceKey =
+      'turbodrop.transfer_priority.v1';
+  static const String _laneSelectionPreferenceKey =
+      'turbodrop.transfer_lanes.v1';
+
+  Future<void> _loadTransferPreferences() async {
+    try {
+      final preferences = SharedPreferencesAsync();
+      final savedPriority = await preferences.getString(
+        _transferPriorityPreferenceKey,
+      );
+      final savedLanes = await preferences.getString(_laneSelectionPreferenceKey);
+
+      _transferPriority = TransferPriority.values.firstWhere(
+        (value) => value.name == savedPriority,
+        orElse: () => TransferPriority.balanced,
+      );
+      _laneSelection = TransferLaneSelection.values.firstWhere(
+        (value) => value.name == savedLanes,
+        orElse: () => TransferLaneSelection.automatic,
+      );
+      _safeNotify();
+    } catch (_) {
+      // Storage may be unavailable on restricted/test platforms. Keep safe
+      // balanced defaults rather than preventing the transfer service startup.
+    }
+  }
+
+  Future<void> _pendingTransferPreferenceWrite = Future<void>.value();
+
+  Future<void> _persistTransferPreferences() {
+    // Capture one consistent snapshot and serialize writes. Rapid UI changes
+    // must not let an older asynchronous write overtake the newest selection.
+    final priority = _transferPriority.name;
+    final lanes = _laneSelection.name;
+    _pendingTransferPreferenceWrite = _pendingTransferPreferenceWrite
+        .then((_) async {
+          final preferences = SharedPreferencesAsync();
+          await preferences.setString(_transferPriorityPreferenceKey, priority);
+          await preferences.setString(_laneSelectionPreferenceKey, lanes);
+        })
+        .catchError((_) {
+          // Preference persistence is best-effort; it must never block a transfer.
+        });
+    return _pendingTransferPreferenceWrite;
+  }
+
+  void setTransferPriority(TransferPriority priority) {
+    if (_transferPriority == priority) return;
+    _transferPriority = priority;
+    _safeNotify();
+    unawaited(_persistTransferPreferences());
+  }
+
+  void setLaneSelection(TransferLaneSelection selection) {
+    if (_laneSelection == selection) return;
+    _laneSelection = selection;
+    _safeNotify();
+    unawaited(_persistTransferPreferences());
+  }
+
+  void setCompatMode(CompatMode mode) {
+    _compatMode = mode;
+    _engine.broadcastDiscoveryPing(deviceName: _deviceName, mode: mode);
+    notifyListeners();
+  }
+
+  void setReceiveDirectToVault(bool enabled) {
+    _receiveDirectToVault = enabled;
+    notifyListeners();
+  }
+
+  void selectPeer(String peerId) {
+    _selectedPeerId = peerId;
+    notifyListeners();
+  }
+
+  Future<void> chooseDestinationFolder(String? preset) async {
+    if (preset != null) {
+      _destinationFolder = preset;
+      if (!_folderPresets.contains(preset)) {
+        _folderPresets.insert(0, preset);
+      }
+    } else {
+      final picked = await NativePlatformBridge.pickDestinationFolder();
+      if (picked != null && picked.isNotEmpty) {
+        _destinationFolder = picked;
+        if (!_folderPresets.contains(picked)) {
+          _folderPresets.insert(0, picked);
+        }
+      }
+    }
+    await _engine.updateDestinationFolder(_destinationFolder);
+    notifyListeners();
+  }
+
+  Future<String> inviteViaBluetooth() async {
+    final res = await NativePlatformBridge.shareAppViaBluetooth();
+    _bannerMessage = res == 'fallback_qr'
+        ? s.t(
+            'البلوتوث متاح لمشاركة الـ APK مباشرة على أندرويد — ويمكنك أيضاً مشاركة رابط Web Drop QR في ثانيتين!',
+            'Bluetooth APK share runs natively on Android — or share via Web Drop QR in 2 seconds!',
+          )
+        : s.t(
+            'تم فتح قائمة البلوتوث لإرسال ملف TurboDrop.apk مباشرة!',
+            'Opened Bluetooth share sheet to send TurboDrop.apk directly!',
+          );
+    notifyListeners();
+    return res;
+  }
+
+  void launchTransfer({
+    required String fileName,
+    required int totalBytes,
+    required String category,
+    bool isStreamable = true,
+    bool sendToVault = false,
+    bool isGroupShare = false,
+    int microBundleCount = 1,
+    int? burnMinutes,
+  }) {
+    final targetName = selectedPeer?.name ?? s.t('اختر جهازاً من الرادار', 'Select peer on Radar');
+    _bannerMessage = s.t(
+      'اختر ملفات حقيقية من زر «إرسال 🚀» وحدد الجهاز المستقبل على الرادار لبدء النقل الفعلي.',
+      'Tap Send 🚀 to pick real files and choose a receiver on the live Radar.',
+    );
+    _transfers.insert(
+      0,
+      TransferItem(
+        id: 'q_${DateTime.now().millisecondsSinceEpoch}',
+        fileName: fileName,
+        peerName: targetName,
+        totalBytes: totalBytes,
+        transferredBytes: 0,
+        speedMBps: 0,
+        activeStreams: 0,
+        status: TransferStatus.queued,
+        isOutgoing: true,
+        destinationFolder: sendToVault ? '🔒 TurboVault' : _destinationFolder,
+        checksumShort: 'QUEUED',
+        category: category,
+        isVaulted: sendToVault,
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<bool> retryTransferItem(String itemId) async {
+    final session = _activeSession;
+    if (session == null || !session.isOutgoing || session.peer == null) {
+      return false;
+    }
+    final index = session.items.indexWhere((item) => item.id == itemId);
+    if (index < 0) return false;
+    final item = session.items[index];
+    final path = item.localFilePath ?? item.resolvedFilePath;
+    if (path.isEmpty) return false;
+
+    final peer = item.peerId.isNotEmpty
+        ? _peers.firstWhere(
+            (candidate) => candidate.id == item.peerId,
+            orElse: () => session.peer!,
+          )
+        : session.peer!;
+    session
+      ..hasError = false
+      ..errorMessage = null
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '🔁 إعادة محاولة إرسال ${item.fileName} إلى ${peer.name}...',
+        '🔁 Retrying ${item.fileName} to ${peer.name}...',
+      );
+    session.items[index] = item.copyWith(
+      transferredBytes: 0,
+      speedMBps: 0,
+      activeStreams: 0,
+      status: TransferStatus.transferring,
+      checksumShort: 'RETRY',
+    );
+    _safeNotify();
+
+    final result = await _engine.sendRealFileToPeer(
+      peer: peer,
+      filePath: path,
+      fileName: item.fileName,
+      senderName: _deviceName,
+      speedProfile: _speedProfile,
+      maxParallelStreams: transferPolicyFor(peer).applicationLanes,
+      transferIdOverride: item.id,
+      onProgress: (progress) => _applyLiveProgress(
+        progress,
+        localFilePath: path,
+      ),
+    );
+
+    if (!result.success) {
+      final currentIndex = session.items.indexWhere(
+        (entry) => entry.localFilePath == path || entry.id == item.id,
+      );
+      if (currentIndex >= 0) {
+        session.items[currentIndex] = session.items[currentIndex].copyWith(
+          status: TransferStatus.failed,
+          speedMBps: 0,
+          activeStreams: 0,
+        );
+      }
+      session
+        ..hasError = true
+        ..errorMessage = result.errorMessage ??
+            s.t('تعذّرت إعادة المحاولة.', 'Retry failed.')
+        ..stageMessage = s.t('❌ فشلت إعادة المحاولة', '❌ Retry failed');
+    } else {
+      session.stageMessage = s.t(
+        '✅ اكتملت إعادة إرسال ${item.fileName}.',
+        '✅ Retried ${item.fileName} successfully.',
+      );
+    }
+    _safeNotify();
+    return result.success;
+  }
+
+  void togglePauseTransfer(String id) {
+    final currentlyPaused = _engine.isTransferPaused(id);
+    final nextPaused = !currentlyPaused;
+    _engine.setTransferPaused(id, nextPaused);
+
+    final txIdx = _transfers.indexWhere((t) => t.id == id);
+    if (txIdx != -1) {
+      final cur = _transfers[txIdx];
+      _transfers[txIdx] = cur.copyWith(
+        status: nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+        speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+        activeStreams: nextPaused ? 0 : cur.activeStreams,
+      );
+      _syncItemIntoActiveSession(_transfers[txIdx]);
+    } else if (_activeSession != null) {
+      final sIdx = _activeSession!.items.indexWhere((i) => i.id == id);
+      if (sIdx != -1) {
+        final cur = _activeSession!.items[sIdx];
+        _activeSession!.items[sIdx] = cur.copyWith(
+          status:
+              nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+          speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+          activeStreams: nextPaused ? 0 : cur.activeStreams,
+        );
+      }
+    }
+    _safeNotify();
+  }
+
+  // ===================== TURBOVAULT PRO (AES-256-GCM + PBKDF2) =====================
+
+  Future<bool> unlockVaultWithPin(String enteredPin) async {
+    if (!_vaultPinConfigured) return false;
+    final now = DateTime.now();
+    final lockout = _vaultLockoutUntil;
+    if (lockout != null && now.isBefore(lockout)) return false;
+    final role = await _vaultEngine.verifyPin(enteredPin);
+
+    if (role == 'main') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
+      _vaultPin = enteredPin;
+      _vaultUnlocked = true;
+      _vaultDecoyActive = false;
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: false,
+        pin: _vaultPin,
+      );
+      if (_antiScreenshotEnabled) {
+        await NativePlatformBridge.setScreenSecurity(true);
+      }
+      _safeNotify();
+      return true;
+    }
+    if (role == 'decoy') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
+      _decoyPin = enteredPin;
+      _vaultUnlocked = true;
+      _vaultDecoyActive = true;
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: true,
+        pin: _decoyPin,
+      );
+      _safeNotify();
+      return true;
+    }
+
+    _failedVaultAttempts++;
+    if (_failedVaultAttempts >= 5) {
+      final lockoutSeconds = (30 * (1 << (_failedVaultAttempts - 5).clamp(0, 5)))
+          .clamp(30, 900)
+          .toInt();
+      _vaultLockoutUntil = now.add(Duration(seconds: lockoutSeconds));
+    }
+    final masked = '•' * enteredPin.length.clamp(1, 8);
+    _intruderLogs.insert(
+      0,
+      IntruderLogEntry(
+        timestampIso: DateTime.now().toIso8601String(),
+        maskedAttempt: masked,
+        noteAr: 'محاولة فتح فاشلة برمز خاطئ ($masked)',
+        noteEn: 'Failed unlock attempt with wrong PIN ($masked)',
+      ),
+    );
+    _safeNotify();
+    return false;
+  }
+
+  Future<bool> unlockVaultWithBiometric() async {
+    // Fail closed: the current Vault derives its data key from the PIN and
+    // does not yet wrap that key with an Android Keystore/iOS Keychain
+    // biometric-bound key. A successful OS prompt alone must never mark the
+    // vault unlocked or attempt decryption with an empty in-memory PIN.
+    _bannerMessage = s.t(
+      'فتح الخزنة بالبصمة متوقف مؤقتاً حتى ربط المفتاح المشفر بالتخزين العتادي.',
+      'Biometric unlock is unavailable until the vault key is hardware-bound.',
+    );
+    _safeNotify();
+    return false;
+  }
+
+  Future<void> lockVault() async {
+    _vaultUnlocked = false;
+    _vaultDecoyActive = false;
+    await NativePlatformBridge.setScreenSecurity(false);
+    _safeNotify();
+  }
+
+  void setCalculatorDisguise(bool enabled) {
+    _calculatorDisguiseEnabled = enabled;
+    notifyListeners();
+  }
+
+  Future<void> setAntiScreenshot(bool enabled) async {
+    _antiScreenshotEnabled = enabled;
+    if (_vaultUnlocked) {
+      await NativePlatformBridge.setScreenSecurity(enabled);
+    }
+    notifyListeners();
+  }
+
+  Future<void> updateVaultPins({
+    required String newMainPin,
+    required String newDecoyPin,
+  }) async {
+    if (_vaultPinConfigured) {
+      _bannerMessage =
+          'تغيير PIN مع وجود خزنة سابقة متوقف مؤقتاً لحماية ملفاتك. نحتاج ترحيل مفاتيح مشفّر قبل السماح بالتغيير.';
+      _safeNotify();
+      return;
+    }
+    if (newMainPin.length < 8 ||
+        newDecoyPin.length < 8 ||
+        newMainPin == newDecoyPin) {
+      _bannerMessage =
+          'استخدم رمزين مختلفين، طول كل منهما 8 أحرف أو أرقام على الأقل.';
+      _safeNotify();
+      return;
+    }
+    await _vaultEngine.savePinHashes(
+      mainPin: newMainPin,
+      decoyPin: newDecoyPin,
+    );
+    _vaultPin = newMainPin;
+    _decoyPin = newDecoyPin;
+    _vaultPinConfigured = true;
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: false,
+      pin: _vaultPin,
+    );
+    _bannerMessage = 'تم إعداد الخزنة برمزين جديدين. احفظهما في مكان آمن.';
+    _safeNotify();
+  }
+
+  Future<int> importFilesIntoVault(
+    List<DeviceFileEntry> files, {
+    required bool hideOriginalFromGallery,
+    bool burnAfterView = false,
+  }) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    var count = 0;
+    for (final f in files) {
+      if (f.isDirectory) continue;
+      final imported = await _vaultEngine.importRealFile(
+        sourcePath: f.path,
+        fileName: f.name,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+        burnAfterView: burnAfterView,
+        redactedSensitiveData: _aiSmartRedactEnabled,
+      );
+      if (imported != null) {
+        count++;
+        if (hideOriginalFromGallery) {
+          await NativePlatformBridge.deleteOriginalAndRefreshGallery(f.path);
+        }
+      }
+    }
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: _vaultDecoyActive,
+      pin: activePin,
+    );
+    await refreshDeviceStorage();
+    _safeNotify();
+    return count;
+  }
+
+  Future<Uint8List?> decryptVaultImageInMemory(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final bytes = await _vaultEngine.decryptBytesInMemory(
+      entry: entry,
+      pin: activePin,
+    );
+    if (entry.burnAfterView && bytes != null) {
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: _vaultDecoyActive,
+        pin: activePin,
+      );
+      _safeNotify();
+    }
+    return bytes;
+  }
+
+  Future<bool> playVaultMediaPrivately(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final url = await _vaultEngine.buildPrivateStreamUrl(
+      entry: entry,
+      pin: activePin,
+    );
+    if (url == null) return false;
+    final ok = await NativePlatformBridge.openPrivateMediaPlayer(
+      streamUrl: url,
+      title: entry.fileName,
+      isAudio: entry.mediaKind == VaultMediaKind.audio,
+    );
+    if (entry.burnAfterView && ok) {
+      // Refresh list once burn-after-view completes in VaultEngine.
+      Future<void>.delayed(const Duration(seconds: 2), () async {
+        if (_disposed) return;
+        _realVaultEntries = await _vaultEngine.loadEntries(
+          decoyMode: _vaultDecoyActive,
+          pin: activePin,
+        );
+        _safeNotify();
+      });
+    }
+    return ok;
+  }
+
+  Future<String?> restoreVaultEntryToGallery(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final restoredPath = await _vaultEngine.restoreEntryToFolder(
+      entry: entry,
+      pin: activePin,
+      destinationDir: _destinationFolder,
+    );
+    if (restoredPath != null) {
+      await NativePlatformBridge.scanMediaFile(restoredPath);
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: _vaultDecoyActive,
+        pin: activePin,
+      );
+      await refreshDeviceStorage();
+      _safeNotify();
+    }
+    return restoredPath;
+  }
+
+  Future<void> shredVaultEntry(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    await _vaultEngine.shredEntry(
+      entry.id,
+      pin: activePin,
+      decoyMode: _vaultDecoyActive,
+    );
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: _vaultDecoyActive,
+      pin: activePin,
+    );
+    _safeNotify();
+  }
+
+  // Real SHA-256 Duplicate File Scanner (Zero Fake Results!)
+  Future<List<DuplicateFileGroup>> scanRealDuplicateFiles() async {
+    if (_isScanningDuplicates) return _duplicateGroups;
+    _isScanningDuplicates = true;
+    _safeNotify();
+
+    try {
+      final allFiles = <DeviceFileEntry>[];
+      for (final cat in ['photos', 'videos', 'audio', 'documents']) {
+        final items = await NativePlatformBridge.listMediaItems(
+          cat,
+          limit: 250,
+        );
+        allFiles.addAll(
+          items.where((f) => !f.isDirectory && f.sizeBytes > 0 && f.path.isNotEmpty),
+        );
+      }
+
+      // 1) Group by exact byte size (O(N) fast pre-filter — avoids hashing unique files).
+      final bySize = <int, List<DeviceFileEntry>>{};
+      for (final f in allFiles) {
+        bySize.putIfAbsent(f.sizeBytes, () => []).add(f);
+      }
+
+      // 2) Compute real streaming SHA-256 only for same-size candidates!
+      final byHash = <String, List<DeviceFileEntry>>{};
+      for (final entry in bySize.entries) {
+        if (entry.value.length < 2) continue;
+        for (final file in entry.value) {
+          final hash = await NativePlatformBridge.computeFileSha256(file.path);
+          if (hash == null || hash.isEmpty) continue;
+          byHash.putIfAbsent(hash, () => []).add(file);
+        }
+      }
+
+      final groups = <DuplicateFileGroup>[];
+      for (final entry in byHash.entries) {
+        if (entry.value.length >= 2) {
+          groups.add(
+            DuplicateFileGroup(
+              sha256: entry.key,
+              sizeBytes: entry.value.first.sizeBytes,
+              files: entry.value,
+            ),
+          );
+        }
+      }
+      groups.sort((a, b) => b.reclaimableBytes.compareTo(a.reclaimableBytes));
+      _duplicateGroups = groups;
+      return groups;
+    } finally {
+      _isScanningDuplicates = false;
+      _safeNotify();
+    }
+  }
+
+  void runSmartCommand(String command) {
+    if (command.trim().isEmpty) return;
+    _lastAiCommand = TurboAiEngine.parseSmartCommand(command);
+    if (_lastAiCommand!.enableHyperTurbo) {
+      _speedProfile = SpeedProfile.hyperTurbo;
+    }
+    notifyListeners();
+  }
+
+  // Real Smart Migration (Phone Clone) — Stages Real Files & Real Contacts VCF!
+  void setCloneRole({required bool isSender}) {
+    _isCloneSender = isSender;
+    notifyListeners();
+  }
+
+  void toggleCloneCategory(String id) {
+    _cloneCategories = _cloneCategories
+        .map((c) => c.id == id ? c.copyWith(selected: !c.selected) : c)
+        .toList();
+    notifyListeners();
+  }
+
+  int get totalSelectedMigrationItems {
+    var count = 0;
+    for (final c in _cloneCategories.where((e) => e.selected)) {
+      count += c.itemCount;
+    }
+    return count;
+  }
+
+  /// Collects REAL device files from every selected Smart Migration category
+  /// (Photos, Videos, Audio, Documents, Installed APKs, and real Contacts `.vcf`)
+  /// so they can be sent via TransferRadarScreen (Android) or IphoneBridgeScreen (iPhone)!
+  Future<List<DeviceFileEntry>> prepareRealSmartMigrationFiles({
+    int limitPerCategory = 200,
+  }) async {
+    if (_isPreparingMigration) return const [];
+    _isPreparingMigration = true;
+    _speedProfile = SpeedProfile.hyperTurbo;
+    _safeNotify();
+
+    try {
+      final selectedIds = _cloneCategories
+          .where((c) => c.selected)
+          .map((c) => c.id)
+          .toSet();
+      final result = <DeviceFileEntry>[];
+
+      if (selectedIds.contains('contacts')) {
+        final vcf = await NativePlatformBridge.exportContactsToVcf();
+        if (vcf.ok && vcf.path.isNotEmpty) {
+          result.add(
+            DeviceFileEntry(
+              name: vcf.path.split('/').last,
+              path: vcf.path,
+              sizeBytes: vcf.sizeBytes > 0 ? vcf.sizeBytes : 1024,
+              dateModifiedSec: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              mimeType: 'text/vcard',
+              folder: 'Contacts',
+              isDirectory: false,
+            ),
+          );
+        }
+      }
+
+      if (selectedIds.contains('photos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'photos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('videos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'videos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('audio')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'audio',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('docs')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'documents',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('apps_apk')) {
+        final apps = await NativePlatformBridge.listInstalledApps();
+        result.addAll(apps.take(50));
+      }
+
+      return result.where((f) => !f.isDirectory && f.path.isNotEmpty).toList();
+    } finally {
+      _isPreparingMigration = false;
+      _safeNotify();
+    }
+  }
+
+  void setBurnMinutes(int mins) {
+    _defaultBurnMinutes = mins;
+    notifyListeners();
+  }
+
+  void setRemoteInternetEnabled(bool enabled) {
+    _remoteInternetEnabled = enabled;
+    if (enabled) {
+      regenerateRemoteCode();
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void regenerateRemoteCode() {
+    final a = 100 + _rng.nextInt(900);
+    final b = 100 + _rng.nextInt(900);
+    _remoteShareCode = '$a-$b';
+    notifyListeners();
+  }
+
+  void setPreserveExifDates(bool v) {
+    _preserveExifDates = v;
+    notifyListeners();
+  }
+
+  void setSkipDuplicates(bool v) {
+    _skipDuplicates = v;
+    notifyListeners();
+  }
+
+  void setZeroCorruptionCheck(bool v) {
+    _zeroCorruptionCheck = v;
+    notifyListeners();
+  }
+
+  void setAiAutoTuner(bool v) {
+    _aiAutoTunerEnabled = v;
+    notifyListeners();
+  }
+
+  void setAiSmartRedact(bool v) {
+    _aiSmartRedactEnabled = v;
+    notifyListeners();
+  }
+
+  void setAiSmartTranscode(bool _) {
+    // Do not expose an enabled state while no conversion implementation exists.
+    _aiSmartTranscodeEnabled = false;
+    notifyListeners();
+  }
+
+  void setAiSmartShrinkOptional(bool _) {
+    // No perceptual video shrink pipeline is currently implemented.
+    _aiSmartShrinkOptional = false;
+    notifyListeners();
+  }
+
+  void setTrustedAutoAccept(bool v) {
+    // Auto-accept is intentionally disabled until every receive path verifies
+    // a persistent cryptographic peer identity and its revocation state.
+    _trustedAutoAccept = false;
+    notifyListeners();
+  }
+
+  void clearBanner() {
+    _bannerMessage = null;
+    notifyListeners();
+  }
+
+  Future<void> startResilientUrlDownload(String rawUrl) async {
+    final url = rawUrl.trim();
+    if (url.isEmpty) return;
+    final id = 'dl_${url.hashCode.abs()}';
+
+    void upsert(ResilientDownloadTask task) {
+      final idx = _resilientDownloads.indexWhere((t) => t.id == task.id);
+      if (idx == -1) {
+        _resilientDownloads.insert(0, task);
+      } else {
+        _resilientDownloads[idx] = task;
+      }
+      _safeNotify();
+    }
+
+    await _downloadService.startDownload(
+      id: id,
+      url: url,
+      destinationDir: _destinationFolder,
+      onProgress: upsert,
+    );
+  }
+
+  void pauseResilientDownload(String id) {
+    _downloadService.pause(id);
+    _safeNotify();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _engine.dispose();
+    _vaultEngine.dispose();
+    super.dispose();
+  }
+}
+).hasMatch(sessionToken)) {
+      final message = s.t(
+        '❌ تذكرة QR انتهت أو استُخدمت بالفعل، أو تعذّر الوصول إلى الجهاز. اعرض QR جديداً ثم أعد المسح.',
+        '❌ QR ticket expired, was already used, or the peer is unreachable. Refresh the QR and scan again.',
+      );
+      if (_activeSession != null) {
+        _activeSession!
+          ..isConnecting = false
+          ..hasError = true
+          ..errorMessage = message;
+        _safeNotify();
+      }
+      return QrPairingOutcome(success: false, message: message);
+    }
+
+    // Probe peer generously (up to 10 rounds) while Android Hotspot routing/DHCP stabilizes!
+    PeerDevice? peer;
+    for (var round = 0; round < 10 && peer == null; round++) {
+      for (final ip in candidateIps) {
+        peer = await connectPeerByIp(
+          ip,
+          port: payload.port,
+          sessionToken: sessionToken,
+        );
+        if (peer != null) break;
+      }
+      if (peer == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+      }
+    }
+
+    if (peer == null) {
+      final errMsg = s.t(
+        '⚠️ تعذّر الوصول إلى ${payload.deviceName} (${payload.ip}).\nتأكد من:\n1) الموافقة على نافذة الاتصال بالواي فاي/الهوتسبوت.\n2) أو توصيل الجهازين بنفس شبكة الواي فاي.',
+        '⚠️ Could not reach ${payload.deviceName} (${payload.ip}).\nMake sure you accepted the Hotspot Wi-Fi prompt or both phones share the same Wi-Fi.',
+      );
+      _activeSession!
+        ..isConnecting = false
+        ..hasError = true
+        ..errorMessage = errMsg
+        ..stageMessage = s.t('❌ فشل الاتصال بالجهاز', '❌ Connection failed');
+      _safeNotify();
+      return QrPairingOutcome(success: false, message: errMsg);
+    }
+
+    await _refreshPeerQos(peer);
+
+    if (isSendMode && filesToSend.isNotEmpty) {
+      final sent = await sendFilesToPeer(
+        peer: peer,
+        files: filesToSend,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: sent == filesToSend.length,
+        peer: peer,
+        transferredCount: sent,
+        message: sent == filesToSend.length
+            ? s.t(
+                '✅ تمت المصادقة وإرسال $sent ملف حقيقي إلى ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & sent $sent real file(s) to ${peer.name}!',
+              )
+            : s.t(
+                '⚠️ تم الاقتران بـ ${peer.name} وإرسال $sent من ${filesToSend.length} ملف.',
+                '⚠️ Paired with ${peer.name}; sent $sent/${filesToSend.length} file(s).',
+              ),
+      );
+    }
+
+    if (!isSendMode && payload.isSenderQr) {
+      final pulled = await pullQueuedFilesFromPeer(
+        peer,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: true,
+        peer: peer,
+        transferredCount: pulled,
+        message: pulled > 0
+            ? s.t(
+                '✅ تمت المصادقة واستقبال $pulled ملف حقيقي من ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & received $pulled real file(s) from ${peer.name}!',
+              )
+            : s.t(
+                '✅ تمت المصادقة والاقتران بـ ${peer.name} بنجاح! جاهز للاستقبال.',
+                '✅ Authenticated & paired with ${peer.name}! Ready to receive.',
+              ),
+      );
+    }
+
+    _activeSession!
+      ..peer = peer
+      ..peerName = peer.name
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '✅ تمت المصادقة مع ${peer.name} — جاهز للنقل!',
+        '✅ Paired with ${peer.name} — ready!',
+      );
+    _safeNotify();
+
+    return QrPairingOutcome(
+      success: true,
+      peer: peer,
+      message: s.t(
+        '✅ تمت المصادقة والاقتران بـ ${peer.name} (${peer.ip}) بنجاح!',
+        '✅ Authenticated & paired with ${peer.name} (${peer.ip})!',
+      ),
+    );
+  }
+
+  // Language & Theme
+  void toggleLanguage() {
+    _lang = _lang == AppLang.ar ? AppLang.en : AppLang.ar;
+    notifyListeners();
+  }
+
+  void setLanguage(AppLang value) {
+    _lang = value;
+    notifyListeners();
+  }
+
+  static const String _themeIdPreferenceKey = 'turbodrop.theme_id.v2';
+  static const String _themeModePreferenceKey = 'turbodrop.theme_dark.v2';
+
+  void setTheme(TurboThemeId id) {
+    _themePreferenceRevision++;
+    _themeId = id;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  void setThemeBrightness(bool dark) {
+    _themePreferenceRevision++;
+    _themeDark = dark;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  Future<void> _persistThemePreferences() {
+    // Snapshot both values and serialize writes so rapid UI changes cannot
+    // interleave an old theme ID with a newer brightness value.
+    final themeId = _themeId.name;
+    final themeDark = _themeDark;
+    _themeWriteQueue = _themeWriteQueue.then((_) async {
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.setString(_themeIdPreferenceKey, themeId);
+        await preferences.setBool(_themeModePreferenceKey, themeDark);
+      } catch (_) {
+        // Theme selection still applies in memory if preferences are unavailable.
+      }
+    });
+    return _themeWriteQueue;
+  }
+
+  Future<void> _loadThemePreferences() async {
+    final revisionAtStart = _themePreferenceRevision;
+    try {
+      // Use the same store as the rest of the app and the test harness.
+      final preferences = await SharedPreferences.getInstance();
+      final savedId = preferences.getString(_themeIdPreferenceKey);
+      final savedDark = preferences.getBool(_themeModePreferenceKey);
+      // A delayed startup read must never overwrite a newer user selection.
+      if (revisionAtStart != _themePreferenceRevision) return;
+      final match = TurboThemeId.values.where((value) => value.name == savedId);
+      if (match.isNotEmpty) _themeId = match.first;
+      if (savedDark != null) _themeDark = savedDark;
+      _safeNotify();
+    } catch (_) {
+      // Keep safe defaults on unsupported or corrupt preference stores.
+    }
+  }
+
+  void switchEditionPreview(TurboDropEdition next) {
+    _edition = next;
+    _aiPacks = buildInitialAiPacks(next);
+    notifyListeners();
+  }
+
+  void setSpeedProfile(SpeedProfile profile) {
+    _speedProfile = profile;
+    if (profile == SpeedProfile.hyperTurbo) {
+      NativePlatformBridge.prioritizeWifi5Ghz();
+    }
+    notifyListeners();
+  }
+
+  static const String _transferPriorityPreferenceKey =
+      'turbodrop.transfer_priority.v1';
+  static const String _laneSelectionPreferenceKey =
+      'turbodrop.transfer_lanes.v1';
+
+  Future<void> _loadTransferPreferences() async {
+    try {
+      final preferences = SharedPreferencesAsync();
+      final savedPriority = await preferences.getString(
+        _transferPriorityPreferenceKey,
+      );
+      final savedLanes = await preferences.getString(_laneSelectionPreferenceKey);
+
+      _transferPriority = TransferPriority.values.firstWhere(
+        (value) => value.name == savedPriority,
+        orElse: () => TransferPriority.balanced,
+      );
+      _laneSelection = TransferLaneSelection.values.firstWhere(
+        (value) => value.name == savedLanes,
+        orElse: () => TransferLaneSelection.automatic,
+      );
+      _safeNotify();
+    } catch (_) {
+      // Storage may be unavailable on restricted/test platforms. Keep safe
+      // balanced defaults rather than preventing the transfer service startup.
+    }
+  }
+
+  Future<void> _pendingTransferPreferenceWrite = Future<void>.value();
+
+  Future<void> _persistTransferPreferences() {
+    // Capture one consistent snapshot and serialize writes. Rapid UI changes
+    // must not let an older asynchronous write overtake the newest selection.
+    final priority = _transferPriority.name;
+    final lanes = _laneSelection.name;
+    _pendingTransferPreferenceWrite = _pendingTransferPreferenceWrite
+        .then((_) async {
+          final preferences = SharedPreferencesAsync();
+          await preferences.setString(_transferPriorityPreferenceKey, priority);
+          await preferences.setString(_laneSelectionPreferenceKey, lanes);
+        })
+        .catchError((_) {
+          // Preference persistence is best-effort; it must never block a transfer.
+        });
+    return _pendingTransferPreferenceWrite;
+  }
+
+  void setTransferPriority(TransferPriority priority) {
+    if (_transferPriority == priority) return;
+    _transferPriority = priority;
+    _safeNotify();
+    unawaited(_persistTransferPreferences());
+  }
+
+  void setLaneSelection(TransferLaneSelection selection) {
+    if (_laneSelection == selection) return;
+    _laneSelection = selection;
+    _safeNotify();
+    unawaited(_persistTransferPreferences());
+  }
+
+  void setCompatMode(CompatMode mode) {
+    _compatMode = mode;
+    _engine.broadcastDiscoveryPing(deviceName: _deviceName, mode: mode);
+    notifyListeners();
+  }
+
+  void setReceiveDirectToVault(bool enabled) {
+    _receiveDirectToVault = enabled;
+    notifyListeners();
+  }
+
+  void selectPeer(String peerId) {
+    _selectedPeerId = peerId;
+    notifyListeners();
+  }
+
+  Future<void> chooseDestinationFolder(String? preset) async {
+    if (preset != null) {
+      _destinationFolder = preset;
+      if (!_folderPresets.contains(preset)) {
+        _folderPresets.insert(0, preset);
+      }
+    } else {
+      final picked = await NativePlatformBridge.pickDestinationFolder();
+      if (picked != null && picked.isNotEmpty) {
+        _destinationFolder = picked;
+        if (!_folderPresets.contains(picked)) {
+          _folderPresets.insert(0, picked);
+        }
+      }
+    }
+    await _engine.updateDestinationFolder(_destinationFolder);
+    notifyListeners();
+  }
+
+  Future<String> inviteViaBluetooth() async {
+    final res = await NativePlatformBridge.shareAppViaBluetooth();
+    _bannerMessage = res == 'fallback_qr'
+        ? s.t(
+            'البلوتوث متاح لمشاركة الـ APK مباشرة على أندرويد — ويمكنك أيضاً مشاركة رابط Web Drop QR في ثانيتين!',
+            'Bluetooth APK share runs natively on Android — or share via Web Drop QR in 2 seconds!',
+          )
+        : s.t(
+            'تم فتح قائمة البلوتوث لإرسال ملف TurboDrop.apk مباشرة!',
+            'Opened Bluetooth share sheet to send TurboDrop.apk directly!',
+          );
+    notifyListeners();
+    return res;
+  }
+
+  void launchTransfer({
+    required String fileName,
+    required int totalBytes,
+    required String category,
+    bool isStreamable = true,
+    bool sendToVault = false,
+    bool isGroupShare = false,
+    int microBundleCount = 1,
+    int? burnMinutes,
+  }) {
+    final targetName = selectedPeer?.name ?? s.t('اختر جهازاً من الرادار', 'Select peer on Radar');
+    _bannerMessage = s.t(
+      'اختر ملفات حقيقية من زر «إرسال 🚀» وحدد الجهاز المستقبل على الرادار لبدء النقل الفعلي.',
+      'Tap Send 🚀 to pick real files and choose a receiver on the live Radar.',
+    );
+    _transfers.insert(
+      0,
+      TransferItem(
+        id: 'q_${DateTime.now().millisecondsSinceEpoch}',
+        fileName: fileName,
+        peerName: targetName,
+        totalBytes: totalBytes,
+        transferredBytes: 0,
+        speedMBps: 0,
+        activeStreams: 0,
+        status: TransferStatus.queued,
+        isOutgoing: true,
+        destinationFolder: sendToVault ? '🔒 TurboVault' : _destinationFolder,
+        checksumShort: 'QUEUED',
+        category: category,
+        isVaulted: sendToVault,
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<bool> retryTransferItem(String itemId) async {
+    final session = _activeSession;
+    if (session == null || !session.isOutgoing || session.peer == null) {
+      return false;
+    }
+    final index = session.items.indexWhere((item) => item.id == itemId);
+    if (index < 0) return false;
+    final item = session.items[index];
+    final path = item.localFilePath ?? item.resolvedFilePath;
+    if (path.isEmpty) return false;
+
+    final peer = item.peerId.isNotEmpty
+        ? _peers.firstWhere(
+            (candidate) => candidate.id == item.peerId,
+            orElse: () => session.peer!,
+          )
+        : session.peer!;
+    session
+      ..hasError = false
+      ..errorMessage = null
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '🔁 إعادة محاولة إرسال ${item.fileName} إلى ${peer.name}...',
+        '🔁 Retrying ${item.fileName} to ${peer.name}...',
+      );
+    session.items[index] = item.copyWith(
+      transferredBytes: 0,
+      speedMBps: 0,
+      activeStreams: 0,
+      status: TransferStatus.transferring,
+      checksumShort: 'RETRY',
+    );
+    _safeNotify();
+
+    final result = await _engine.sendRealFileToPeer(
+      peer: peer,
+      filePath: path,
+      fileName: item.fileName,
+      senderName: _deviceName,
+      speedProfile: _speedProfile,
+      maxParallelStreams: transferPolicyFor(peer).applicationLanes,
+      transferIdOverride: item.id,
+      onProgress: (progress) => _applyLiveProgress(
+        progress,
+        localFilePath: path,
+      ),
+    );
+
+    if (!result.success) {
+      final currentIndex = session.items.indexWhere(
+        (entry) => entry.localFilePath == path || entry.id == item.id,
+      );
+      if (currentIndex >= 0) {
+        session.items[currentIndex] = session.items[currentIndex].copyWith(
+          status: TransferStatus.failed,
+          speedMBps: 0,
+          activeStreams: 0,
+        );
+      }
+      session
+        ..hasError = true
+        ..errorMessage = result.errorMessage ??
+            s.t('تعذّرت إعادة المحاولة.', 'Retry failed.')
+        ..stageMessage = s.t('❌ فشلت إعادة المحاولة', '❌ Retry failed');
+    } else {
+      session.stageMessage = s.t(
+        '✅ اكتملت إعادة إرسال ${item.fileName}.',
+        '✅ Retried ${item.fileName} successfully.',
+      );
+    }
+    _safeNotify();
+    return result.success;
+  }
+
+  void togglePauseTransfer(String id) {
+    final currentlyPaused = _engine.isTransferPaused(id);
+    final nextPaused = !currentlyPaused;
+    _engine.setTransferPaused(id, nextPaused);
+
+    final txIdx = _transfers.indexWhere((t) => t.id == id);
+    if (txIdx != -1) {
+      final cur = _transfers[txIdx];
+      _transfers[txIdx] = cur.copyWith(
+        status: nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+        speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+        activeStreams: nextPaused ? 0 : cur.activeStreams,
+      );
+      _syncItemIntoActiveSession(_transfers[txIdx]);
+    } else if (_activeSession != null) {
+      final sIdx = _activeSession!.items.indexWhere((i) => i.id == id);
+      if (sIdx != -1) {
+        final cur = _activeSession!.items[sIdx];
+        _activeSession!.items[sIdx] = cur.copyWith(
+          status:
+              nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+          speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+          activeStreams: nextPaused ? 0 : cur.activeStreams,
+        );
+      }
+    }
+    _safeNotify();
+  }
+
+  // ===================== TURBOVAULT PRO (AES-256-GCM + PBKDF2) =====================
+
+  Future<bool> unlockVaultWithPin(String enteredPin) async {
+    if (!_vaultPinConfigured) return false;
+    final now = DateTime.now();
+    final lockout = _vaultLockoutUntil;
+    if (lockout != null && now.isBefore(lockout)) return false;
+    final role = await _vaultEngine.verifyPin(enteredPin);
+
+    if (role == 'main') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
+      _vaultPin = enteredPin;
+      _vaultUnlocked = true;
+      _vaultDecoyActive = false;
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: false,
+        pin: _vaultPin,
+      );
+      if (_antiScreenshotEnabled) {
+        await NativePlatformBridge.setScreenSecurity(true);
+      }
+      _safeNotify();
+      return true;
+    }
+    if (role == 'decoy') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
+      _decoyPin = enteredPin;
+      _vaultUnlocked = true;
+      _vaultDecoyActive = true;
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: true,
+        pin: _decoyPin,
+      );
+      _safeNotify();
+      return true;
+    }
+
+    _failedVaultAttempts++;
+    if (_failedVaultAttempts >= 5) {
+      final lockoutSeconds = (30 * (1 << (_failedVaultAttempts - 5).clamp(0, 5)))
+          .clamp(30, 900)
+          .toInt();
+      _vaultLockoutUntil = now.add(Duration(seconds: lockoutSeconds));
+    }
+    final masked = '•' * enteredPin.length.clamp(1, 8);
+    _intruderLogs.insert(
+      0,
+      IntruderLogEntry(
+        timestampIso: DateTime.now().toIso8601String(),
+        maskedAttempt: masked,
+        noteAr: 'محاولة فتح فاشلة برمز خاطئ ($masked)',
+        noteEn: 'Failed unlock attempt with wrong PIN ($masked)',
+      ),
+    );
+    _safeNotify();
+    return false;
+  }
+
+  Future<bool> unlockVaultWithBiometric() async {
+    // Fail closed: the current Vault derives its data key from the PIN and
+    // does not yet wrap that key with an Android Keystore/iOS Keychain
+    // biometric-bound key. A successful OS prompt alone must never mark the
+    // vault unlocked or attempt decryption with an empty in-memory PIN.
+    _bannerMessage = s.t(
+      'فتح الخزنة بالبصمة متوقف مؤقتاً حتى ربط المفتاح المشفر بالتخزين العتادي.',
+      'Biometric unlock is unavailable until the vault key is hardware-bound.',
+    );
+    _safeNotify();
+    return false;
+  }
+
+  Future<void> lockVault() async {
+    _vaultUnlocked = false;
+    _vaultDecoyActive = false;
+    await NativePlatformBridge.setScreenSecurity(false);
+    _safeNotify();
+  }
+
+  void setCalculatorDisguise(bool enabled) {
+    _calculatorDisguiseEnabled = enabled;
+    notifyListeners();
+  }
+
+  Future<void> setAntiScreenshot(bool enabled) async {
+    _antiScreenshotEnabled = enabled;
+    if (_vaultUnlocked) {
+      await NativePlatformBridge.setScreenSecurity(enabled);
+    }
+    notifyListeners();
+  }
+
+  Future<void> updateVaultPins({
+    required String newMainPin,
+    required String newDecoyPin,
+  }) async {
+    if (_vaultPinConfigured) {
+      _bannerMessage =
+          'تغيير PIN مع وجود خزنة سابقة متوقف مؤقتاً لحماية ملفاتك. نحتاج ترحيل مفاتيح مشفّر قبل السماح بالتغيير.';
+      _safeNotify();
+      return;
+    }
+    if (newMainPin.length < 8 ||
+        newDecoyPin.length < 8 ||
+        newMainPin == newDecoyPin) {
+      _bannerMessage =
+          'استخدم رمزين مختلفين، طول كل منهما 8 أحرف أو أرقام على الأقل.';
+      _safeNotify();
+      return;
+    }
+    await _vaultEngine.savePinHashes(
+      mainPin: newMainPin,
+      decoyPin: newDecoyPin,
+    );
+    _vaultPin = newMainPin;
+    _decoyPin = newDecoyPin;
+    _vaultPinConfigured = true;
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: false,
+      pin: _vaultPin,
+    );
+    _bannerMessage = 'تم إعداد الخزنة برمزين جديدين. احفظهما في مكان آمن.';
+    _safeNotify();
+  }
+
+  Future<int> importFilesIntoVault(
+    List<DeviceFileEntry> files, {
+    required bool hideOriginalFromGallery,
+    bool burnAfterView = false,
+  }) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    var count = 0;
+    for (final f in files) {
+      if (f.isDirectory) continue;
+      final imported = await _vaultEngine.importRealFile(
+        sourcePath: f.path,
+        fileName: f.name,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+        burnAfterView: burnAfterView,
+        redactedSensitiveData: _aiSmartRedactEnabled,
+      );
+      if (imported != null) {
+        count++;
+        if (hideOriginalFromGallery) {
+          await NativePlatformBridge.deleteOriginalAndRefreshGallery(f.path);
+        }
+      }
+    }
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: _vaultDecoyActive,
+      pin: activePin,
+    );
+    await refreshDeviceStorage();
+    _safeNotify();
+    return count;
+  }
+
+  Future<Uint8List?> decryptVaultImageInMemory(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final bytes = await _vaultEngine.decryptBytesInMemory(
+      entry: entry,
+      pin: activePin,
+    );
+    if (entry.burnAfterView && bytes != null) {
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: _vaultDecoyActive,
+        pin: activePin,
+      );
+      _safeNotify();
+    }
+    return bytes;
+  }
+
+  Future<bool> playVaultMediaPrivately(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final url = await _vaultEngine.buildPrivateStreamUrl(
+      entry: entry,
+      pin: activePin,
+    );
+    if (url == null) return false;
+    final ok = await NativePlatformBridge.openPrivateMediaPlayer(
+      streamUrl: url,
+      title: entry.fileName,
+      isAudio: entry.mediaKind == VaultMediaKind.audio,
+    );
+    if (entry.burnAfterView && ok) {
+      // Refresh list once burn-after-view completes in VaultEngine.
+      Future<void>.delayed(const Duration(seconds: 2), () async {
+        if (_disposed) return;
+        _realVaultEntries = await _vaultEngine.loadEntries(
+          decoyMode: _vaultDecoyActive,
+          pin: activePin,
+        );
+        _safeNotify();
+      });
+    }
+    return ok;
+  }
+
+  Future<String?> restoreVaultEntryToGallery(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final restoredPath = await _vaultEngine.restoreEntryToFolder(
+      entry: entry,
+      pin: activePin,
+      destinationDir: _destinationFolder,
+    );
+    if (restoredPath != null) {
+      await NativePlatformBridge.scanMediaFile(restoredPath);
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: _vaultDecoyActive,
+        pin: activePin,
+      );
+      await refreshDeviceStorage();
+      _safeNotify();
+    }
+    return restoredPath;
+  }
+
+  Future<void> shredVaultEntry(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    await _vaultEngine.shredEntry(
+      entry.id,
+      pin: activePin,
+      decoyMode: _vaultDecoyActive,
+    );
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: _vaultDecoyActive,
+      pin: activePin,
+    );
+    _safeNotify();
+  }
+
+  // Real SHA-256 Duplicate File Scanner (Zero Fake Results!)
+  Future<List<DuplicateFileGroup>> scanRealDuplicateFiles() async {
+    if (_isScanningDuplicates) return _duplicateGroups;
+    _isScanningDuplicates = true;
+    _safeNotify();
+
+    try {
+      final allFiles = <DeviceFileEntry>[];
+      for (final cat in ['photos', 'videos', 'audio', 'documents']) {
+        final items = await NativePlatformBridge.listMediaItems(
+          cat,
+          limit: 250,
+        );
+        allFiles.addAll(
+          items.where((f) => !f.isDirectory && f.sizeBytes > 0 && f.path.isNotEmpty),
+        );
+      }
+
+      // 1) Group by exact byte size (O(N) fast pre-filter — avoids hashing unique files).
+      final bySize = <int, List<DeviceFileEntry>>{};
+      for (final f in allFiles) {
+        bySize.putIfAbsent(f.sizeBytes, () => []).add(f);
+      }
+
+      // 2) Compute real streaming SHA-256 only for same-size candidates!
+      final byHash = <String, List<DeviceFileEntry>>{};
+      for (final entry in bySize.entries) {
+        if (entry.value.length < 2) continue;
+        for (final file in entry.value) {
+          final hash = await NativePlatformBridge.computeFileSha256(file.path);
+          if (hash == null || hash.isEmpty) continue;
+          byHash.putIfAbsent(hash, () => []).add(file);
+        }
+      }
+
+      final groups = <DuplicateFileGroup>[];
+      for (final entry in byHash.entries) {
+        if (entry.value.length >= 2) {
+          groups.add(
+            DuplicateFileGroup(
+              sha256: entry.key,
+              sizeBytes: entry.value.first.sizeBytes,
+              files: entry.value,
+            ),
+          );
+        }
+      }
+      groups.sort((a, b) => b.reclaimableBytes.compareTo(a.reclaimableBytes));
+      _duplicateGroups = groups;
+      return groups;
+    } finally {
+      _isScanningDuplicates = false;
+      _safeNotify();
+    }
+  }
+
+  void runSmartCommand(String command) {
+    if (command.trim().isEmpty) return;
+    _lastAiCommand = TurboAiEngine.parseSmartCommand(command);
+    if (_lastAiCommand!.enableHyperTurbo) {
+      _speedProfile = SpeedProfile.hyperTurbo;
+    }
+    notifyListeners();
+  }
+
+  // Real Smart Migration (Phone Clone) — Stages Real Files & Real Contacts VCF!
+  void setCloneRole({required bool isSender}) {
+    _isCloneSender = isSender;
+    notifyListeners();
+  }
+
+  void toggleCloneCategory(String id) {
+    _cloneCategories = _cloneCategories
+        .map((c) => c.id == id ? c.copyWith(selected: !c.selected) : c)
+        .toList();
+    notifyListeners();
+  }
+
+  int get totalSelectedMigrationItems {
+    var count = 0;
+    for (final c in _cloneCategories.where((e) => e.selected)) {
+      count += c.itemCount;
+    }
+    return count;
+  }
+
+  /// Collects REAL device files from every selected Smart Migration category
+  /// (Photos, Videos, Audio, Documents, Installed APKs, and real Contacts `.vcf`)
+  /// so they can be sent via TransferRadarScreen (Android) or IphoneBridgeScreen (iPhone)!
+  Future<List<DeviceFileEntry>> prepareRealSmartMigrationFiles({
+    int limitPerCategory = 200,
+  }) async {
+    if (_isPreparingMigration) return const [];
+    _isPreparingMigration = true;
+    _speedProfile = SpeedProfile.hyperTurbo;
+    _safeNotify();
+
+    try {
+      final selectedIds = _cloneCategories
+          .where((c) => c.selected)
+          .map((c) => c.id)
+          .toSet();
+      final result = <DeviceFileEntry>[];
+
+      if (selectedIds.contains('contacts')) {
+        final vcf = await NativePlatformBridge.exportContactsToVcf();
+        if (vcf.ok && vcf.path.isNotEmpty) {
+          result.add(
+            DeviceFileEntry(
+              name: vcf.path.split('/').last,
+              path: vcf.path,
+              sizeBytes: vcf.sizeBytes > 0 ? vcf.sizeBytes : 1024,
+              dateModifiedSec: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              mimeType: 'text/vcard',
+              folder: 'Contacts',
+              isDirectory: false,
+            ),
+          );
+        }
+      }
+
+      if (selectedIds.contains('photos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'photos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('videos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'videos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('audio')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'audio',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('docs')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'documents',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('apps_apk')) {
+        final apps = await NativePlatformBridge.listInstalledApps();
+        result.addAll(apps.take(50));
+      }
+
+      return result.where((f) => !f.isDirectory && f.path.isNotEmpty).toList();
+    } finally {
+      _isPreparingMigration = false;
+      _safeNotify();
+    }
+  }
+
+  void setBurnMinutes(int mins) {
+    _defaultBurnMinutes = mins;
+    notifyListeners();
+  }
+
+  void setRemoteInternetEnabled(bool enabled) {
+    _remoteInternetEnabled = enabled;
+    if (enabled) {
+      regenerateRemoteCode();
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void regenerateRemoteCode() {
+    final a = 100 + _rng.nextInt(900);
+    final b = 100 + _rng.nextInt(900);
+    _remoteShareCode = '$a-$b';
+    notifyListeners();
+  }
+
+  void setPreserveExifDates(bool v) {
+    _preserveExifDates = v;
+    notifyListeners();
+  }
+
+  void setSkipDuplicates(bool v) {
+    _skipDuplicates = v;
+    notifyListeners();
+  }
+
+  void setZeroCorruptionCheck(bool v) {
+    _zeroCorruptionCheck = v;
+    notifyListeners();
+  }
+
+  void setAiAutoTuner(bool v) {
+    _aiAutoTunerEnabled = v;
+    notifyListeners();
+  }
+
+  void setAiSmartRedact(bool v) {
+    _aiSmartRedactEnabled = v;
+    notifyListeners();
+  }
+
+  void setAiSmartTranscode(bool _) {
+    // Do not expose an enabled state while no conversion implementation exists.
+    _aiSmartTranscodeEnabled = false;
+    notifyListeners();
+  }
+
+  void setAiSmartShrinkOptional(bool _) {
+    // No perceptual video shrink pipeline is currently implemented.
+    _aiSmartShrinkOptional = false;
+    notifyListeners();
+  }
+
+  void setTrustedAutoAccept(bool v) {
+    // Auto-accept is intentionally disabled until every receive path verifies
+    // a persistent cryptographic peer identity and its revocation state.
+    _trustedAutoAccept = false;
+    notifyListeners();
+  }
+
+  void clearBanner() {
+    _bannerMessage = null;
+    notifyListeners();
+  }
+
+  Future<void> startResilientUrlDownload(String rawUrl) async {
+    final url = rawUrl.trim();
+    if (url.isEmpty) return;
+    final id = 'dl_${url.hashCode.abs()}';
+
+    void upsert(ResilientDownloadTask task) {
+      final idx = _resilientDownloads.indexWhere((t) => t.id == task.id);
+      if (idx == -1) {
+        _resilientDownloads.insert(0, task);
+      } else {
+        _resilientDownloads[idx] = task;
+      }
+      _safeNotify();
+    }
+
+    await _downloadService.startDownload(
+      id: id,
+      url: url,
+      destinationDir: _destinationFolder,
+      onProgress: upsert,
+    );
+  }
+
+  void pauseResilientDownload(String id) {
+    _downloadService.pause(id);
+    _safeNotify();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _engine.dispose();
+    _vaultEngine.dispose();
+    super.dispose();
+  }
+}
+)
+        .hasMatch(payload.pairingTicket);
+    final hasLegacyToken = RegExp(r'^[a-fA-F0-9]{32,}
+
+    if (!isSendMode) {
+      setSpeedProfile(payload.speedProfile);
+    }
+
+    // Ensure ActiveTransferSession exists & shows live connecting feedback!
+    if (_activeSession == null) {
+      beginSessionForUi(
+        isOutgoing: isSendMode,
+        peerName: payload.deviceName,
+        files: isSendMode ? filesToSend : const [],
+        isConnecting: true,
+        stageMessage: payload.hasHotspotCredentials
+            ? s.t(
+                '📡 جاري الاتصال بشبكة ${payload.hotspotSsid} (اضغط «اتصال / Connect» في نافذة أندرويد)...',
+                '📡 Connecting to ${payload.hotspotSsid} (tap Connect in Android prompt)...',
+              )
+            : s.t(
+                '🔐 جاري المصادقة مع ${payload.deviceName} (${payload.ip})...',
+                '🔐 Authenticating with ${payload.deviceName} (${payload.ip})...',
+              ),
+      );
+    } else {
+      _activeSession!
+        ..peerName = payload.deviceName
+        ..isConnecting = true
+        ..hasError = false
+        ..errorMessage = null
+        ..stageMessage = payload.hasHotspotCredentials
+            ? s.t(
+                '📡 جاري الاتصال بشبكة ${payload.hotspotSsid} (اضغط «اتصال / Connect» في نافذة أندرويد)...',
+                '📡 Connecting to ${payload.hotspotSsid} (tap Connect in Android prompt)...',
+              )
+            : s.t(
+                '🔐 جاري المصادقة مع ${payload.deviceName} (${payload.ip})...',
+                '🔐 Authenticating with ${payload.deviceName} (${payload.ip})...',
+              );
+      _safeNotify();
+    }
+
+    if (payload.hasHotspotCredentials) {
+      _activationStatus = _activeSession!.stageMessage;
+      _safeNotify();
+      final joined = await NativePlatformBridge.connectToHotspot(
+        ssid: payload.hotspotSsid,
+        password: payload.hotspotPassword,
+      );
+      if (joined) {
+        _activeSession!.stageMessage = s.t(
+          '✅ تم الاتصال بالهوتسبوت ${payload.hotspotSsid} — جاري المصادقة وبدء النقل...',
+          '✅ Joined Hotspot ${payload.hotspotSsid} — authenticating & starting transfer...',
+        );
+        _safeNotify();
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+      } else {
+        _activeSession!.stageMessage = s.t(
+          '⚠️ جاري محاولة الاتصال المباشر عبر ${payload.ip}...',
+          '⚠️ Trying direct connection to ${payload.ip}...',
+        );
+        _safeNotify();
+      }
+    }
+
+    // Build ordered candidate IPs (payload IP first, then common Android SoftAP gateways if Hotspot used!)
+    final candidateIps = <String>[
+      payload.ip,
+      if (payload.hasHotspotCredentials && payload.ip != '192.168.43.1')
+        '192.168.43.1',
+      if (payload.hasHotspotCredentials && payload.ip != '192.168.49.1')
+        '192.168.49.1',
+    ];
+
+    // Probe peer generously (up to 10 rounds) while Android Hotspot routing/DHCP stabilizes!
+    PeerDevice? peer;
+    for (var round = 0; round < 10 && peer == null; round++) {
+      for (final ip in candidateIps) {
+        peer = await connectPeerByIp(
+          ip,
+          port: payload.port,
+          sessionToken: payload.sessionToken,
+        );
+        if (peer != null) break;
+      }
+      if (peer == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+      }
+    }
+
+    if (peer == null) {
+      final errMsg = s.t(
+        '⚠️ تعذّر الوصول إلى ${payload.deviceName} (${payload.ip}).\nتأكد من:\n1) الموافقة على نافذة الاتصال بالواي فاي/الهوتسبوت.\n2) أو توصيل الجهازين بنفس شبكة الواي فاي.',
+        '⚠️ Could not reach ${payload.deviceName} (${payload.ip}).\nMake sure you accepted the Hotspot Wi-Fi prompt or both phones share the same Wi-Fi.',
+      );
+      _activeSession!
+        ..isConnecting = false
+        ..hasError = true
+        ..errorMessage = errMsg
+        ..stageMessage = s.t('❌ فشل الاتصال بالجهاز', '❌ Connection failed');
+      _safeNotify();
+      return QrPairingOutcome(success: false, message: errMsg);
+    }
+
+    await _refreshPeerQos(peer);
+
+    if (isSendMode && filesToSend.isNotEmpty) {
+      final sent = await sendFilesToPeer(
+        peer: peer,
+        files: filesToSend,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: sent == filesToSend.length,
+        peer: peer,
+        transferredCount: sent,
+        message: sent == filesToSend.length
+            ? s.t(
+                '✅ تمت المصادقة وإرسال $sent ملف حقيقي إلى ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & sent $sent real file(s) to ${peer.name}!',
+              )
+            : s.t(
+                '⚠️ تم الاقتران بـ ${peer.name} وإرسال $sent من ${filesToSend.length} ملف.',
+                '⚠️ Paired with ${peer.name}; sent $sent/${filesToSend.length} file(s).',
+              ),
+      );
+    }
+
+    if (!isSendMode && payload.isSenderQr) {
+      final pulled = await pullQueuedFilesFromPeer(
+        peer,
+        vaultToVault: vaultToVault || payload.vaultToVault,
+      );
+      return QrPairingOutcome(
+        success: true,
+        peer: peer,
+        transferredCount: pulled,
+        message: pulled > 0
+            ? s.t(
+                '✅ تمت المصادقة واستقبال $pulled ملف حقيقي من ${peer.name} بنجاح 100%!',
+                '✅ Authenticated & received $pulled real file(s) from ${peer.name}!',
+              )
+            : s.t(
+                '✅ تمت المصادقة والاقتران بـ ${peer.name} بنجاح! جاهز للاستقبال.',
+                '✅ Authenticated & paired with ${peer.name}! Ready to receive.',
+              ),
+      );
+    }
+
+    _activeSession!
+      ..peer = peer
+      ..peerName = peer.name
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '✅ تمت المصادقة مع ${peer.name} — جاهز للنقل!',
+        '✅ Paired with ${peer.name} — ready!',
+      );
+    _safeNotify();
+
+    return QrPairingOutcome(
+      success: true,
+      peer: peer,
+      message: s.t(
+        '✅ تمت المصادقة والاقتران بـ ${peer.name} (${peer.ip}) بنجاح!',
+        '✅ Authenticated & paired with ${peer.name} (${peer.ip})!',
+      ),
+    );
+  }
+
+  // Language & Theme
+  void toggleLanguage() {
+    _lang = _lang == AppLang.ar ? AppLang.en : AppLang.ar;
+    notifyListeners();
+  }
+
+  void setLanguage(AppLang value) {
+    _lang = value;
+    notifyListeners();
+  }
+
+  static const String _themeIdPreferenceKey = 'turbodrop.theme_id.v2';
+  static const String _themeModePreferenceKey = 'turbodrop.theme_dark.v2';
+
+  void setTheme(TurboThemeId id) {
+    _themePreferenceRevision++;
+    _themeId = id;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  void setThemeBrightness(bool dark) {
+    _themePreferenceRevision++;
+    _themeDark = dark;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  Future<void> _persistThemePreferences() {
+    // Snapshot both values and serialize writes so rapid UI changes cannot
+    // interleave an old theme ID with a newer brightness value.
+    final themeId = _themeId.name;
+    final themeDark = _themeDark;
+    _themeWriteQueue = _themeWriteQueue.then((_) async {
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.setString(_themeIdPreferenceKey, themeId);
+        await preferences.setBool(_themeModePreferenceKey, themeDark);
+      } catch (_) {
+        // Theme selection still applies in memory if preferences are unavailable.
+      }
+    });
+    return _themeWriteQueue;
+  }
+
+  Future<void> _loadThemePreferences() async {
+    final revisionAtStart = _themePreferenceRevision;
+    try {
+      // Use the same store as the rest of the app and the test harness.
+      final preferences = await SharedPreferences.getInstance();
+      final savedId = preferences.getString(_themeIdPreferenceKey);
+      final savedDark = preferences.getBool(_themeModePreferenceKey);
+      // A delayed startup read must never overwrite a newer user selection.
+      if (revisionAtStart != _themePreferenceRevision) return;
+      final match = TurboThemeId.values.where((value) => value.name == savedId);
+      if (match.isNotEmpty) _themeId = match.first;
+      if (savedDark != null) _themeDark = savedDark;
+      _safeNotify();
+    } catch (_) {
+      // Keep safe defaults on unsupported or corrupt preference stores.
+    }
+  }
+
+  void switchEditionPreview(TurboDropEdition next) {
+    _edition = next;
+    _aiPacks = buildInitialAiPacks(next);
+    notifyListeners();
+  }
+
+  void setSpeedProfile(SpeedProfile profile) {
+    _speedProfile = profile;
+    if (profile == SpeedProfile.hyperTurbo) {
+      NativePlatformBridge.prioritizeWifi5Ghz();
+    }
+    notifyListeners();
+  }
+
+  static const String _transferPriorityPreferenceKey =
+      'turbodrop.transfer_priority.v1';
+  static const String _laneSelectionPreferenceKey =
+      'turbodrop.transfer_lanes.v1';
+
+  Future<void> _loadTransferPreferences() async {
+    try {
+      final preferences = SharedPreferencesAsync();
+      final savedPriority = await preferences.getString(
+        _transferPriorityPreferenceKey,
+      );
+      final savedLanes = await preferences.getString(_laneSelectionPreferenceKey);
+
+      _transferPriority = TransferPriority.values.firstWhere(
+        (value) => value.name == savedPriority,
+        orElse: () => TransferPriority.balanced,
+      );
+      _laneSelection = TransferLaneSelection.values.firstWhere(
+        (value) => value.name == savedLanes,
+        orElse: () => TransferLaneSelection.automatic,
+      );
+      _safeNotify();
+    } catch (_) {
+      // Storage may be unavailable on restricted/test platforms. Keep safe
+      // balanced defaults rather than preventing the transfer service startup.
+    }
+  }
+
+  Future<void> _pendingTransferPreferenceWrite = Future<void>.value();
+
+  Future<void> _persistTransferPreferences() {
+    // Capture one consistent snapshot and serialize writes. Rapid UI changes
+    // must not let an older asynchronous write overtake the newest selection.
+    final priority = _transferPriority.name;
+    final lanes = _laneSelection.name;
+    _pendingTransferPreferenceWrite = _pendingTransferPreferenceWrite
+        .then((_) async {
+          final preferences = SharedPreferencesAsync();
+          await preferences.setString(_transferPriorityPreferenceKey, priority);
+          await preferences.setString(_laneSelectionPreferenceKey, lanes);
+        })
+        .catchError((_) {
+          // Preference persistence is best-effort; it must never block a transfer.
+        });
+    return _pendingTransferPreferenceWrite;
+  }
+
+  void setTransferPriority(TransferPriority priority) {
+    if (_transferPriority == priority) return;
+    _transferPriority = priority;
+    _safeNotify();
+    unawaited(_persistTransferPreferences());
+  }
+
+  void setLaneSelection(TransferLaneSelection selection) {
+    if (_laneSelection == selection) return;
+    _laneSelection = selection;
+    _safeNotify();
+    unawaited(_persistTransferPreferences());
+  }
+
+  void setCompatMode(CompatMode mode) {
+    _compatMode = mode;
+    _engine.broadcastDiscoveryPing(deviceName: _deviceName, mode: mode);
+    notifyListeners();
+  }
+
+  void setReceiveDirectToVault(bool enabled) {
+    _receiveDirectToVault = enabled;
+    notifyListeners();
+  }
+
+  void selectPeer(String peerId) {
+    _selectedPeerId = peerId;
+    notifyListeners();
+  }
+
+  Future<void> chooseDestinationFolder(String? preset) async {
+    if (preset != null) {
+      _destinationFolder = preset;
+      if (!_folderPresets.contains(preset)) {
+        _folderPresets.insert(0, preset);
+      }
+    } else {
+      final picked = await NativePlatformBridge.pickDestinationFolder();
+      if (picked != null && picked.isNotEmpty) {
+        _destinationFolder = picked;
+        if (!_folderPresets.contains(picked)) {
+          _folderPresets.insert(0, picked);
+        }
+      }
+    }
+    await _engine.updateDestinationFolder(_destinationFolder);
+    notifyListeners();
+  }
+
+  Future<String> inviteViaBluetooth() async {
+    final res = await NativePlatformBridge.shareAppViaBluetooth();
+    _bannerMessage = res == 'fallback_qr'
+        ? s.t(
+            'البلوتوث متاح لمشاركة الـ APK مباشرة على أندرويد — ويمكنك أيضاً مشاركة رابط Web Drop QR في ثانيتين!',
+            'Bluetooth APK share runs natively on Android — or share via Web Drop QR in 2 seconds!',
+          )
+        : s.t(
+            'تم فتح قائمة البلوتوث لإرسال ملف TurboDrop.apk مباشرة!',
+            'Opened Bluetooth share sheet to send TurboDrop.apk directly!',
+          );
+    notifyListeners();
+    return res;
+  }
+
+  void launchTransfer({
+    required String fileName,
+    required int totalBytes,
+    required String category,
+    bool isStreamable = true,
+    bool sendToVault = false,
+    bool isGroupShare = false,
+    int microBundleCount = 1,
+    int? burnMinutes,
+  }) {
+    final targetName = selectedPeer?.name ?? s.t('اختر جهازاً من الرادار', 'Select peer on Radar');
+    _bannerMessage = s.t(
+      'اختر ملفات حقيقية من زر «إرسال 🚀» وحدد الجهاز المستقبل على الرادار لبدء النقل الفعلي.',
+      'Tap Send 🚀 to pick real files and choose a receiver on the live Radar.',
+    );
+    _transfers.insert(
+      0,
+      TransferItem(
+        id: 'q_${DateTime.now().millisecondsSinceEpoch}',
+        fileName: fileName,
+        peerName: targetName,
+        totalBytes: totalBytes,
+        transferredBytes: 0,
+        speedMBps: 0,
+        activeStreams: 0,
+        status: TransferStatus.queued,
+        isOutgoing: true,
+        destinationFolder: sendToVault ? '🔒 TurboVault' : _destinationFolder,
+        checksumShort: 'QUEUED',
+        category: category,
+        isVaulted: sendToVault,
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<bool> retryTransferItem(String itemId) async {
+    final session = _activeSession;
+    if (session == null || !session.isOutgoing || session.peer == null) {
+      return false;
+    }
+    final index = session.items.indexWhere((item) => item.id == itemId);
+    if (index < 0) return false;
+    final item = session.items[index];
+    final path = item.localFilePath ?? item.resolvedFilePath;
+    if (path.isEmpty) return false;
+
+    final peer = item.peerId.isNotEmpty
+        ? _peers.firstWhere(
+            (candidate) => candidate.id == item.peerId,
+            orElse: () => session.peer!,
+          )
+        : session.peer!;
+    session
+      ..hasError = false
+      ..errorMessage = null
+      ..isConnecting = false
+      ..stageMessage = s.t(
+        '🔁 إعادة محاولة إرسال ${item.fileName} إلى ${peer.name}...',
+        '🔁 Retrying ${item.fileName} to ${peer.name}...',
+      );
+    session.items[index] = item.copyWith(
+      transferredBytes: 0,
+      speedMBps: 0,
+      activeStreams: 0,
+      status: TransferStatus.transferring,
+      checksumShort: 'RETRY',
+    );
+    _safeNotify();
+
+    final result = await _engine.sendRealFileToPeer(
+      peer: peer,
+      filePath: path,
+      fileName: item.fileName,
+      senderName: _deviceName,
+      speedProfile: _speedProfile,
+      maxParallelStreams: transferPolicyFor(peer).applicationLanes,
+      transferIdOverride: item.id,
+      onProgress: (progress) => _applyLiveProgress(
+        progress,
+        localFilePath: path,
+      ),
+    );
+
+    if (!result.success) {
+      final currentIndex = session.items.indexWhere(
+        (entry) => entry.localFilePath == path || entry.id == item.id,
+      );
+      if (currentIndex >= 0) {
+        session.items[currentIndex] = session.items[currentIndex].copyWith(
+          status: TransferStatus.failed,
+          speedMBps: 0,
+          activeStreams: 0,
+        );
+      }
+      session
+        ..hasError = true
+        ..errorMessage = result.errorMessage ??
+            s.t('تعذّرت إعادة المحاولة.', 'Retry failed.')
+        ..stageMessage = s.t('❌ فشلت إعادة المحاولة', '❌ Retry failed');
+    } else {
+      session.stageMessage = s.t(
+        '✅ اكتملت إعادة إرسال ${item.fileName}.',
+        '✅ Retried ${item.fileName} successfully.',
+      );
+    }
+    _safeNotify();
+    return result.success;
+  }
+
+  void togglePauseTransfer(String id) {
+    final currentlyPaused = _engine.isTransferPaused(id);
+    final nextPaused = !currentlyPaused;
+    _engine.setTransferPaused(id, nextPaused);
+
+    final txIdx = _transfers.indexWhere((t) => t.id == id);
+    if (txIdx != -1) {
+      final cur = _transfers[txIdx];
+      _transfers[txIdx] = cur.copyWith(
+        status: nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+        speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+        activeStreams: nextPaused ? 0 : cur.activeStreams,
+      );
+      _syncItemIntoActiveSession(_transfers[txIdx]);
+    } else if (_activeSession != null) {
+      final sIdx = _activeSession!.items.indexWhere((i) => i.id == id);
+      if (sIdx != -1) {
+        final cur = _activeSession!.items[sIdx];
+        _activeSession!.items[sIdx] = cur.copyWith(
+          status:
+              nextPaused ? TransferStatus.paused : TransferStatus.transferring,
+          speedMBps: nextPaused ? 0.0 : cur.speedMBps,
+          activeStreams: nextPaused ? 0 : cur.activeStreams,
+        );
+      }
+    }
+    _safeNotify();
+  }
+
+  // ===================== TURBOVAULT PRO (AES-256-GCM + PBKDF2) =====================
+
+  Future<bool> unlockVaultWithPin(String enteredPin) async {
+    if (!_vaultPinConfigured) return false;
+    final now = DateTime.now();
+    final lockout = _vaultLockoutUntil;
+    if (lockout != null && now.isBefore(lockout)) return false;
+    final role = await _vaultEngine.verifyPin(enteredPin);
+
+    if (role == 'main') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
+      _vaultPin = enteredPin;
+      _vaultUnlocked = true;
+      _vaultDecoyActive = false;
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: false,
+        pin: _vaultPin,
+      );
+      if (_antiScreenshotEnabled) {
+        await NativePlatformBridge.setScreenSecurity(true);
+      }
+      _safeNotify();
+      return true;
+    }
+    if (role == 'decoy') {
+      _failedVaultAttempts = 0;
+      _vaultLockoutUntil = null;
+      _decoyPin = enteredPin;
+      _vaultUnlocked = true;
+      _vaultDecoyActive = true;
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: true,
+        pin: _decoyPin,
+      );
+      _safeNotify();
+      return true;
+    }
+
+    _failedVaultAttempts++;
+    if (_failedVaultAttempts >= 5) {
+      final lockoutSeconds = (30 * (1 << (_failedVaultAttempts - 5).clamp(0, 5)))
+          .clamp(30, 900)
+          .toInt();
+      _vaultLockoutUntil = now.add(Duration(seconds: lockoutSeconds));
+    }
+    final masked = '•' * enteredPin.length.clamp(1, 8);
+    _intruderLogs.insert(
+      0,
+      IntruderLogEntry(
+        timestampIso: DateTime.now().toIso8601String(),
+        maskedAttempt: masked,
+        noteAr: 'محاولة فتح فاشلة برمز خاطئ ($masked)',
+        noteEn: 'Failed unlock attempt with wrong PIN ($masked)',
+      ),
+    );
+    _safeNotify();
+    return false;
+  }
+
+  Future<bool> unlockVaultWithBiometric() async {
+    // Fail closed: the current Vault derives its data key from the PIN and
+    // does not yet wrap that key with an Android Keystore/iOS Keychain
+    // biometric-bound key. A successful OS prompt alone must never mark the
+    // vault unlocked or attempt decryption with an empty in-memory PIN.
+    _bannerMessage = s.t(
+      'فتح الخزنة بالبصمة متوقف مؤقتاً حتى ربط المفتاح المشفر بالتخزين العتادي.',
+      'Biometric unlock is unavailable until the vault key is hardware-bound.',
+    );
+    _safeNotify();
+    return false;
+  }
+
+  Future<void> lockVault() async {
+    _vaultUnlocked = false;
+    _vaultDecoyActive = false;
+    await NativePlatformBridge.setScreenSecurity(false);
+    _safeNotify();
+  }
+
+  void setCalculatorDisguise(bool enabled) {
+    _calculatorDisguiseEnabled = enabled;
+    notifyListeners();
+  }
+
+  Future<void> setAntiScreenshot(bool enabled) async {
+    _antiScreenshotEnabled = enabled;
+    if (_vaultUnlocked) {
+      await NativePlatformBridge.setScreenSecurity(enabled);
+    }
+    notifyListeners();
+  }
+
+  Future<void> updateVaultPins({
+    required String newMainPin,
+    required String newDecoyPin,
+  }) async {
+    if (_vaultPinConfigured) {
+      _bannerMessage =
+          'تغيير PIN مع وجود خزنة سابقة متوقف مؤقتاً لحماية ملفاتك. نحتاج ترحيل مفاتيح مشفّر قبل السماح بالتغيير.';
+      _safeNotify();
+      return;
+    }
+    if (newMainPin.length < 8 ||
+        newDecoyPin.length < 8 ||
+        newMainPin == newDecoyPin) {
+      _bannerMessage =
+          'استخدم رمزين مختلفين، طول كل منهما 8 أحرف أو أرقام على الأقل.';
+      _safeNotify();
+      return;
+    }
+    await _vaultEngine.savePinHashes(
+      mainPin: newMainPin,
+      decoyPin: newDecoyPin,
+    );
+    _vaultPin = newMainPin;
+    _decoyPin = newDecoyPin;
+    _vaultPinConfigured = true;
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: false,
+      pin: _vaultPin,
+    );
+    _bannerMessage = 'تم إعداد الخزنة برمزين جديدين. احفظهما في مكان آمن.';
+    _safeNotify();
+  }
+
+  Future<int> importFilesIntoVault(
+    List<DeviceFileEntry> files, {
+    required bool hideOriginalFromGallery,
+    bool burnAfterView = false,
+  }) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    var count = 0;
+    for (final f in files) {
+      if (f.isDirectory) continue;
+      final imported = await _vaultEngine.importRealFile(
+        sourcePath: f.path,
+        fileName: f.name,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+        burnAfterView: burnAfterView,
+        redactedSensitiveData: _aiSmartRedactEnabled,
+      );
+      if (imported != null) {
+        count++;
+        if (hideOriginalFromGallery) {
+          await NativePlatformBridge.deleteOriginalAndRefreshGallery(f.path);
+        }
+      }
+    }
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: _vaultDecoyActive,
+      pin: activePin,
+    );
+    await refreshDeviceStorage();
+    _safeNotify();
+    return count;
+  }
+
+  Future<Uint8List?> decryptVaultImageInMemory(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final bytes = await _vaultEngine.decryptBytesInMemory(
+      entry: entry,
+      pin: activePin,
+    );
+    if (entry.burnAfterView && bytes != null) {
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: _vaultDecoyActive,
+        pin: activePin,
+      );
+      _safeNotify();
+    }
+    return bytes;
+  }
+
+  Future<bool> playVaultMediaPrivately(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final url = await _vaultEngine.buildPrivateStreamUrl(
+      entry: entry,
+      pin: activePin,
+    );
+    if (url == null) return false;
+    final ok = await NativePlatformBridge.openPrivateMediaPlayer(
+      streamUrl: url,
+      title: entry.fileName,
+      isAudio: entry.mediaKind == VaultMediaKind.audio,
+    );
+    if (entry.burnAfterView && ok) {
+      // Refresh list once burn-after-view completes in VaultEngine.
+      Future<void>.delayed(const Duration(seconds: 2), () async {
+        if (_disposed) return;
+        _realVaultEntries = await _vaultEngine.loadEntries(
+          decoyMode: _vaultDecoyActive,
+          pin: activePin,
+        );
+        _safeNotify();
+      });
+    }
+    return ok;
+  }
+
+  Future<String?> restoreVaultEntryToGallery(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    final restoredPath = await _vaultEngine.restoreEntryToFolder(
+      entry: entry,
+      pin: activePin,
+      destinationDir: _destinationFolder,
+    );
+    if (restoredPath != null) {
+      await NativePlatformBridge.scanMediaFile(restoredPath);
+      await _vaultEngine.shredEntry(
+        entry.id,
+        pin: activePin,
+        decoyMode: _vaultDecoyActive,
+      );
+      _realVaultEntries = await _vaultEngine.loadEntries(
+        decoyMode: _vaultDecoyActive,
+        pin: activePin,
+      );
+      await refreshDeviceStorage();
+      _safeNotify();
+    }
+    return restoredPath;
+  }
+
+  Future<void> shredVaultEntry(VaultEntry entry) async {
+    final activePin = _vaultDecoyActive ? _decoyPin : _vaultPin;
+    await _vaultEngine.shredEntry(
+      entry.id,
+      pin: activePin,
+      decoyMode: _vaultDecoyActive,
+    );
+    _realVaultEntries = await _vaultEngine.loadEntries(
+      decoyMode: _vaultDecoyActive,
+      pin: activePin,
+    );
+    _safeNotify();
+  }
+
+  // Real SHA-256 Duplicate File Scanner (Zero Fake Results!)
+  Future<List<DuplicateFileGroup>> scanRealDuplicateFiles() async {
+    if (_isScanningDuplicates) return _duplicateGroups;
+    _isScanningDuplicates = true;
+    _safeNotify();
+
+    try {
+      final allFiles = <DeviceFileEntry>[];
+      for (final cat in ['photos', 'videos', 'audio', 'documents']) {
+        final items = await NativePlatformBridge.listMediaItems(
+          cat,
+          limit: 250,
+        );
+        allFiles.addAll(
+          items.where((f) => !f.isDirectory && f.sizeBytes > 0 && f.path.isNotEmpty),
+        );
+      }
+
+      // 1) Group by exact byte size (O(N) fast pre-filter — avoids hashing unique files).
+      final bySize = <int, List<DeviceFileEntry>>{};
+      for (final f in allFiles) {
+        bySize.putIfAbsent(f.sizeBytes, () => []).add(f);
+      }
+
+      // 2) Compute real streaming SHA-256 only for same-size candidates!
+      final byHash = <String, List<DeviceFileEntry>>{};
+      for (final entry in bySize.entries) {
+        if (entry.value.length < 2) continue;
+        for (final file in entry.value) {
+          final hash = await NativePlatformBridge.computeFileSha256(file.path);
+          if (hash == null || hash.isEmpty) continue;
+          byHash.putIfAbsent(hash, () => []).add(file);
+        }
+      }
+
+      final groups = <DuplicateFileGroup>[];
+      for (final entry in byHash.entries) {
+        if (entry.value.length >= 2) {
+          groups.add(
+            DuplicateFileGroup(
+              sha256: entry.key,
+              sizeBytes: entry.value.first.sizeBytes,
+              files: entry.value,
+            ),
+          );
+        }
+      }
+      groups.sort((a, b) => b.reclaimableBytes.compareTo(a.reclaimableBytes));
+      _duplicateGroups = groups;
+      return groups;
+    } finally {
+      _isScanningDuplicates = false;
+      _safeNotify();
+    }
+  }
+
+  void runSmartCommand(String command) {
+    if (command.trim().isEmpty) return;
+    _lastAiCommand = TurboAiEngine.parseSmartCommand(command);
+    if (_lastAiCommand!.enableHyperTurbo) {
+      _speedProfile = SpeedProfile.hyperTurbo;
+    }
+    notifyListeners();
+  }
+
+  // Real Smart Migration (Phone Clone) — Stages Real Files & Real Contacts VCF!
+  void setCloneRole({required bool isSender}) {
+    _isCloneSender = isSender;
+    notifyListeners();
+  }
+
+  void toggleCloneCategory(String id) {
+    _cloneCategories = _cloneCategories
+        .map((c) => c.id == id ? c.copyWith(selected: !c.selected) : c)
+        .toList();
+    notifyListeners();
+  }
+
+  int get totalSelectedMigrationItems {
+    var count = 0;
+    for (final c in _cloneCategories.where((e) => e.selected)) {
+      count += c.itemCount;
+    }
+    return count;
+  }
+
+  /// Collects REAL device files from every selected Smart Migration category
+  /// (Photos, Videos, Audio, Documents, Installed APKs, and real Contacts `.vcf`)
+  /// so they can be sent via TransferRadarScreen (Android) or IphoneBridgeScreen (iPhone)!
+  Future<List<DeviceFileEntry>> prepareRealSmartMigrationFiles({
+    int limitPerCategory = 200,
+  }) async {
+    if (_isPreparingMigration) return const [];
+    _isPreparingMigration = true;
+    _speedProfile = SpeedProfile.hyperTurbo;
+    _safeNotify();
+
+    try {
+      final selectedIds = _cloneCategories
+          .where((c) => c.selected)
+          .map((c) => c.id)
+          .toSet();
+      final result = <DeviceFileEntry>[];
+
+      if (selectedIds.contains('contacts')) {
+        final vcf = await NativePlatformBridge.exportContactsToVcf();
+        if (vcf.ok && vcf.path.isNotEmpty) {
+          result.add(
+            DeviceFileEntry(
+              name: vcf.path.split('/').last,
+              path: vcf.path,
+              sizeBytes: vcf.sizeBytes > 0 ? vcf.sizeBytes : 1024,
+              dateModifiedSec: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              mimeType: 'text/vcard',
+              folder: 'Contacts',
+              isDirectory: false,
+            ),
+          );
+        }
+      }
+
+      if (selectedIds.contains('photos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'photos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('videos')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'videos',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('audio')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'audio',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('docs')) {
+        result.addAll(
+          await NativePlatformBridge.listMediaItems(
+            'documents',
+            limit: limitPerCategory,
+          ),
+        );
+      }
+      if (selectedIds.contains('apps_apk')) {
+        final apps = await NativePlatformBridge.listInstalledApps();
+        result.addAll(apps.take(50));
+      }
+
+      return result.where((f) => !f.isDirectory && f.path.isNotEmpty).toList();
+    } finally {
+      _isPreparingMigration = false;
+      _safeNotify();
+    }
+  }
+
+  void setBurnMinutes(int mins) {
+    _defaultBurnMinutes = mins;
+    notifyListeners();
+  }
+
+  void setRemoteInternetEnabled(bool enabled) {
+    _remoteInternetEnabled = enabled;
+    if (enabled) {
+      regenerateRemoteCode();
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void regenerateRemoteCode() {
+    final a = 100 + _rng.nextInt(900);
+    final b = 100 + _rng.nextInt(900);
+    _remoteShareCode = '$a-$b';
+    notifyListeners();
+  }
+
+  void setPreserveExifDates(bool v) {
+    _preserveExifDates = v;
+    notifyListeners();
+  }
+
+  void setSkipDuplicates(bool v) {
+    _skipDuplicates = v;
+    notifyListeners();
+  }
+
+  void setZeroCorruptionCheck(bool v) {
+    _zeroCorruptionCheck = v;
+    notifyListeners();
+  }
+
+  void setAiAutoTuner(bool v) {
+    _aiAutoTunerEnabled = v;
+    notifyListeners();
+  }
+
+  void setAiSmartRedact(bool v) {
+    _aiSmartRedactEnabled = v;
+    notifyListeners();
+  }
+
+  void setAiSmartTranscode(bool _) {
+    // Do not expose an enabled state while no conversion implementation exists.
+    _aiSmartTranscodeEnabled = false;
+    notifyListeners();
+  }
+
+  void setAiSmartShrinkOptional(bool _) {
+    // No perceptual video shrink pipeline is currently implemented.
+    _aiSmartShrinkOptional = false;
+    notifyListeners();
+  }
+
+  void setTrustedAutoAccept(bool v) {
+    // Auto-accept is intentionally disabled until every receive path verifies
+    // a persistent cryptographic peer identity and its revocation state.
+    _trustedAutoAccept = false;
+    notifyListeners();
+  }
+
+  void clearBanner() {
+    _bannerMessage = null;
+    notifyListeners();
+  }
+
+  Future<void> startResilientUrlDownload(String rawUrl) async {
+    final url = rawUrl.trim();
+    if (url.isEmpty) return;
+    final id = 'dl_${url.hashCode.abs()}';
+
+    void upsert(ResilientDownloadTask task) {
+      final idx = _resilientDownloads.indexWhere((t) => t.id == task.id);
+      if (idx == -1) {
+        _resilientDownloads.insert(0, task);
+      } else {
+        _resilientDownloads[idx] = task;
+      }
+      _safeNotify();
+    }
+
+    await _downloadService.startDownload(
+      id: id,
+      url: url,
+      destinationDir: _destinationFolder,
+      onProgress: upsert,
+    );
+  }
+
+  void pauseResilientDownload(String id) {
+    _downloadService.pause(id);
+    _safeNotify();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _engine.dispose();
+    _vaultEngine.dispose();
+    super.dispose();
+  }
+}
+)
+        .hasMatch(payload.sessionToken);
+    if (!hasOneUseTicket && !hasLegacyToken) {
+      final message = s.t(
+        '❌ تذكرة الاقتران غير صالحة أو انتهت صلاحيتها. اعرض رمز QR الحالي على الجهاز الآخر.',
+        '❌ Pairing ticket is invalid or expired. Show the current QR code on the other device.',
       );
       return QrPairingOutcome(success: false, message: message);
     }
