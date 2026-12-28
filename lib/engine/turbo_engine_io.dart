@@ -613,7 +613,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
     required String senderName,
     required List<SessionManifestFile> files,
   }) async {
-    if (!LocalNetworkPolicy.isLocalTransferAddress(peer.ip)) return false;
+    if (!LocalNetworkPolicy.isLocalTransferAddress(peer.ip) ||
+        peer.sessionToken.isEmpty) return false;
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 6);
     try {
@@ -1462,7 +1463,15 @@ class _IoTurboEngine implements TurboEnginePlatform {
          (path == '/api/turbodrop/upload-chunk' && req.method == 'POST') ||
          (path == '/api/turbodrop/commit-upload' && req.method == 'POST'));
     if (isPairingProofRoute) {
-      if (!await _verifyPairingProof(req)) {
+      final hasPairingProof = req.headers.value('x-turbo-pairing-proof') != null;
+      if (hasPairingProof) {
+        if (!await _verifyPairingProof(req)) {
+          await _sendUnauthorized(req);
+          return;
+        }
+      } else if (!_isAuthorized(req)) {
+        // Backward-compatible Safari portal path: browser requests cannot
+        // attach custom pairing-proof headers and use the short-lived portal token.
         await _sendUnauthorized(req);
         return;
       }
@@ -2129,6 +2138,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final decoded = jsonDecode(body) as Map<String, dynamic>;
       final uploadId = _sanitizeName((decoded['uploadId'] ?? '').toString());
       final fileName = _sanitizeName((decoded['fileName'] ?? '').toString());
+      if (req.headers.value('x-turbo-secure-version') == '1' &&
+          req.headers.value('x-turbo-upload-id') != uploadId) {
+        req.response.statusCode = HttpStatus.badRequest;
+        await req.response.close();
+        return;
+      }
       if (uploadId.isEmpty || uploadId.length > 96 ||
           !RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(uploadId) ||
           fileName.isEmpty || fileName.length > 240) {
