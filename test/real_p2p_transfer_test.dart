@@ -496,6 +496,16 @@ void main() {
           final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map<String, dynamic>;
           final uploadId = body['uploadId'].toString();
           final clientPublicKey = base64Url.decode(body['publicKey'].toString());
+          final clientNonce = base64Url.decode(body['clientNonce'].toString());
+          final clientPublicKeyB64 = base64Url.encode(clientPublicKey);
+          final clientNonceB64 = base64Url.encode(clientNonce);
+          const psk = 'test-session-token';
+          final clientTranscript = 'TurboDrop/v1/handshake/client/$uploadId/$clientPublicKeyB64/$clientNonceB64';
+          final expectedClientProof = await TurboDropPairingCrypto.createTranscriptProof(
+            secretKey: SecretKey(utf8.encode(psk)),
+            transcript: clientTranscript,
+          );
+          expect(body['proof'], expectedClientProof);
           final ephemeral = await TurboDropPairingCrypto.createEphemeralKey();
           final salt = List<int>.generate(32, (i) => i + 1);
           secureSessions[uploadId] = await ephemeral.derivePeerSessionKey(
@@ -503,16 +513,31 @@ void main() {
             salt: salt,
             sessionContext: uploadId,
           );
+          final serverPublicKeyB64 = base64Url.encode(ephemeral.publicKey);
+          final saltB64 = base64Url.encode(salt);
+          final serverTranscript = 'TurboDrop/v1/handshake/server/$uploadId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64';
+          final serverProof = await TurboDropPairingCrypto.createTranscriptProof(
+            secretKey: SecretKey(utf8.encode(psk)),
+            transcript: serverTranscript,
+          );
           req.response.headers.contentType = ContentType.json;
           req.response.write(jsonEncode({
             'version': 1,
-            'publicKey': base64Url.encode(ephemeral.publicKey),
-            'salt': base64Url.encode(salt),
+            'publicKey': serverPublicKeyB64,
+            'salt': saltB64,
+            'serverProof': serverProof,
           }));
           await req.response.close();
           return;
         }
         if (req.uri.path == '/api/turbodrop/upload-status') {
+          final uploadId = req.uri.queryParameters['uploadId']!;
+          final detail = '${req.uri.queryParameters['totalBytes']}/${req.uri.queryParameters['totalChunks']}/${req.uri.queryParameters['chunkSize']}';
+          final expectedProof = await TurboDropPairingCrypto.createTranscriptProof(
+            secretKey: secureSessions[uploadId]!,
+            transcript: 'TurboDrop/v1/request/GET/api/turbodrop/upload-status/$uploadId/$detail',
+          );
+          expect(req.headers.value('x-turbo-session-proof'), expectedProof);
           req.response.headers.contentType = ContentType.json;
           req.response.write(jsonEncode({'ok': true, 'chunks': <String, String>{}}));
           await req.response.close();
@@ -526,6 +551,11 @@ void main() {
             expect(req.headers.value('x-turbo-secure-version'), '1');
             final uploadId = req.headers.value('x-turbo-upload-id')!;
             final chunkIndex = int.parse(req.headers.value('x-turbo-chunk-index')!);
+            final expectedProof = await TurboDropPairingCrypto.createTranscriptProof(
+              secretKey: secureSessions[uploadId]!,
+              transcript: 'TurboDrop/v1/request/POST/api/turbodrop/upload-chunk/$uploadId/$chunkIndex',
+            );
+            expect(req.headers.value('x-turbo-session-proof'), expectedProof);
             expect(wire.length, greaterThanOrEqualTo(28));
             final plaintext = await TurboDropPairingCrypto.decryptChunk(
               sessionKey: secureSessions[uploadId]!,
@@ -550,6 +580,12 @@ void main() {
           return;
         }
         if (req.uri.path == '/api/turbodrop/commit-upload') {
+          final uploadId = req.headers.value('x-turbo-upload-id')!;
+          final expectedProof = await TurboDropPairingCrypto.createTranscriptProof(
+            secretKey: secureSessions[uploadId]!,
+            transcript: 'TurboDrop/v1/request/POST/api/turbodrop/commit-upload/$uploadId/commit',
+          );
+          expect(req.headers.value('x-turbo-session-proof'), expectedProof);
           final body = jsonDecode(await utf8.decoder.bind(req).join())
               as Map<String, dynamic>;
           req.response.headers.contentType = ContentType.json;
@@ -694,19 +730,36 @@ void main() {
     const uploadId = 'secure_nonce_replay_test';
 
     final ephemeral = await TurboDropPairingCrypto.createEphemeralKey();
+    final clientNonce = List<int>.generate(32, (i) => i + 5);
+    final clientPublicKeyB64 = base64Url.encode(ephemeral.publicKey);
+    final clientNonceB64 = base64Url.encode(clientNonce);
+    final clientTranscript = 'TurboDrop/v1/handshake/client/$uploadId/$clientPublicKeyB64/$clientNonceB64';
+    final clientProof = await TurboDropPairingCrypto.createTranscriptProof(
+      secretKey: SecretKey(utf8.encode(status.sessionToken)),
+      transcript: clientTranscript,
+    );
     var request = await client.postUrl(Uri.parse('$base/api/turbodrop/secure-session'));
-    request.headers.set('X-Turbo-Token', status.sessionToken);
     request.headers.contentType = ContentType.json;
     request.write(jsonEncode({
       'uploadId': uploadId,
-      'publicKey': base64Url.encode(ephemeral.publicKey),
+      'publicKey': clientPublicKeyB64,
+      'clientNonce': clientNonceB64,
+      'proof': clientProof,
     }));
     var response = await request.close();
     expect(response.statusCode, HttpStatus.ok);
     final handshake = jsonDecode(await utf8.decoder.bind(response).join()) as Map<String, dynamic>;
+    final serverPublicKeyB64 = handshake['publicKey'] as String;
+    final saltB64 = handshake['salt'] as String;
+    final serverTranscript = 'TurboDrop/v1/handshake/server/$uploadId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64';
+    final expectedServerProof = await TurboDropPairingCrypto.createTranscriptProof(
+      secretKey: SecretKey(utf8.encode(status.sessionToken)),
+      transcript: serverTranscript,
+    );
+    expect(handshake['serverProof'], expectedServerProof);
     final sessionKey = await ephemeral.derivePeerSessionKey(
-      remotePublicKey: base64Url.decode(handshake['publicKey'] as String),
-      salt: base64Url.decode(handshake['salt'] as String),
+      remotePublicKey: base64Url.decode(serverPublicKeyB64),
+      salt: base64Url.decode(saltB64),
       sessionContext: uploadId,
     );
     final encrypted = await TurboDropPairingCrypto.encryptChunk(
@@ -725,9 +778,12 @@ void main() {
 
     Future<HttpClientResponse> postChunk(List<int> wire, int index) async {
       final req = await client.postUrl(Uri.parse('$base/api/turbodrop/upload-chunk'));
-      req.headers.set('X-Turbo-Token', status.sessionToken);
       req.headers.set('X-Turbo-Secure-Version', '1');
       req.headers.set('X-Turbo-Upload-Id', uploadId);
+      req.headers.set('X-Turbo-Session-Proof', await TurboDropPairingCrypto.createTranscriptProof(
+        secretKey: sessionKey,
+        transcript: 'TurboDrop/v1/request/POST/api/turbodrop/upload-chunk/$uploadId/$index',
+      ));
       req.headers.set('X-Turbo-Chunk-Index', '$index');
       req.headers.set('X-Turbo-Total-Chunks', '2');
       req.headers.set('X-Turbo-Total-Bytes', '2');
