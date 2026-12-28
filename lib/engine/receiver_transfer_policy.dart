@@ -6,8 +6,8 @@ class ReceiverStoragePolicy {
     required int totalBytes,
     required int verifiedStagedBytes,
   }) {
-    final remaining = (totalBytes - verifiedStagedBytes).clamp(0, totalBytes);
-    final reserve = (totalBytes ~/ 50).clamp(8 * 1024 * 1024, 64 * 1024 * 1024);
+    final remaining = (totalBytes - verifiedStagedBytes).clamp(0, totalBytes).toInt();
+    final reserve = (totalBytes ~/ 50).clamp(8 * 1024 * 1024, 64 * 1024 * 1024).toInt();
     return remaining + reserve;
   }
 
