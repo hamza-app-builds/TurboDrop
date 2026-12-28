@@ -173,13 +173,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libtesseract-dev libleptonica-dev libsecret-1-dev libsecret-1-0
+        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libtesseract-dev libleptonica-dev libsecret-1-dev libsecret-1-0 fonts-noto-core xvfb
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
       - name: Resolve Flutter dependencies
         run: flutter pub get
+      - name: Enable Linux desktop integration tests
+        run: flutter config --enable-linux-desktop
+      - name: Run bundled Arabic OCR inference and indexing test
+        run: xvfb-run -a flutter test integration_test/local_arabic_ocr_smoke_test.dart -d linux
       - name: Build Linux release bundle
         run: flutter build linux --release --dart-define=TURBODROP_EDITION=ultra
       - name: Package Linux release
