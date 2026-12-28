@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -38,6 +39,22 @@ class VaultRecovery {
   static const String _aad = 'TurboDropVault/recovery/v1';
 
   static final AesGcm _aesGcm = AesGcm.with256bits();
+
+  // Serialize recovery installs so concurrent imports cannot race the
+  // read-before-write guard and replace the first successfully installed key.
+  static Future<void> _importTail = Future<void>.value();
+
+  static Future<T> _withImportLock<T>(Future<T> Function() action) async {
+    final previous = _importTail;
+    final release = Completer<void>();
+    _importTail = release.future;
+    await previous;
+    try {
+      return await action();
+    } finally {
+      release.complete();
+    }
+  }
 
   static Future<String> exportMasterKey({
     required VaultMasterKeyStore keyStore,
@@ -145,23 +162,25 @@ class VaultRecovery {
     // Recovery is for an empty/new installation. Never replace a key that
     // already protects live TDV3 data: doing so would make that data
     // permanently unreadable. Re-importing the same export is idempotent.
-    final existingKey = await keyStore.readKey();
-    if (existingKey != null) {
-      if (existingKey.length != 32) {
-        throw const FormatException('Installed vault master key is invalid.');
+    await _withImportLock(() async {
+      final existingKey = await keyStore.readKey();
+      if (existingKey != null) {
+        if (existingKey.length != 32) {
+          throw const FormatException('Installed vault master key is invalid.');
+        }
+        var difference = 0;
+        for (var i = 0; i < 32; i++) {
+          difference |= existingKey[i] ^ masterKey[i];
+        }
+        if (difference != 0) {
+          throw StateError(
+            'A different vault master key is already installed; refusing to overwrite it.',
+          );
+        }
+        return;
       }
-      var difference = 0;
-      for (var i = 0; i < 32; i++) {
-        difference |= existingKey[i] ^ masterKey[i];
-      }
-      if (difference != 0) {
-        throw StateError(
-          'A different vault master key is already installed; refusing to overwrite it.',
-        );
-      }
-      return;
-    }
-    await keyStore.writeKey(Uint8List.fromList(masterKey));
+      await keyStore.writeKey(Uint8List.fromList(masterKey));
+    });
   }
 
   static void _requireStrongPassphrase(String passphrase) {

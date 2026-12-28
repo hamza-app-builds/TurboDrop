@@ -151,6 +151,48 @@ void main() {
     );
   });
 
+
+  test('concurrent recovery imports cannot overwrite the first installed key', () async {
+    final sourceA = InMemoryVaultMasterKeyStore();
+    final sourceB = InMemoryVaultMasterKeyStore();
+    final keyA = Uint8List.fromList(List.filled(32, 0x31));
+    final keyB = Uint8List.fromList(List.filled(32, 0x72));
+    await sourceA.writeKey(keyA);
+    await sourceB.writeKey(keyB);
+    const passphrase = 'correct horse battery staple';
+    final exportA = await VaultRecovery.exportMasterKey(
+      keyStore: sourceA,
+      passphrase: passphrase,
+    );
+    final exportB = await VaultRecovery.exportMasterKey(
+      keyStore: sourceB,
+      passphrase: passphrase,
+    );
+    final target = InMemoryVaultMasterKeyStore();
+
+    Future<Object?> attempt(String exported) async {
+      try {
+        await VaultRecovery.importMasterKey(
+          keyStore: target,
+          exported: exported,
+          passphrase: passphrase,
+        );
+        return null;
+      } catch (error) {
+        return error;
+      }
+    }
+
+    final outcomes = await Future.wait<Object?>([
+      attempt(exportA),
+      attempt(exportB),
+    ]);
+    expect(outcomes.where((result) => result == null), hasLength(1));
+    expect(outcomes.whereType<StateError>(), hasLength(1));
+    final installed = await target.readKey();
+    expect(installed, anyOf(equals(keyA), equals(keyB)));
+  });
+
   test('malformed recovery envelopes are rejected before key derivation', () async {
     final source = InMemoryVaultMasterKeyStore();
     await source.writeKey(Uint8List.fromList(List.filled(32, 0x4D)));
