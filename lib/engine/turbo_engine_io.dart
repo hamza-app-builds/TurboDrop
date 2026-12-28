@@ -661,7 +661,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
         speedMBps: 0,
         activeStreams: 0,
         isOutgoing: true,
-                isEncrypted: true,
         completed: false,
       ),
     );
@@ -670,6 +669,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       ..connectionTimeout = const Duration(seconds: 12)
       ..maxConnectionsPerHost = concurrency + 2;
 
+    var secureSessionEstablished = false;
     try {
       // Ask the receiver which chunks are already durably stored. This makes a
       // retry (including after an app restart on the sender) skip intact chunks.
@@ -697,7 +697,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
             speedMBps: 0,
             activeStreams: 0,
             isOutgoing: true,
-                isEncrypted: true,
             completed: true,
           ));
           return RealSendResult(
@@ -740,6 +739,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
         salt: base64Url.decode((secureSessionJson['salt'] ?? '').toString()),
         sessionContext: uploadId,
       );
+      secureSessionEstablished = true;
 
       for (var baseIdx = 0; baseIdx < totalChunks; baseIdx += concurrency) {
         // Real Pause / Resume check between batches!
@@ -754,7 +754,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
               speedMBps: 0,
               activeStreams: 0,
               isOutgoing: true,
-                isEncrypted: true,
+                isEncrypted: secureSessionEstablished,
               completed: false,
               paused: true,
             ),
@@ -861,7 +861,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
                 speedMBps: mbps,
                 activeStreams: batchCount,
                 isOutgoing: true,
-                isEncrypted: true,
+                isEncrypted: secureSessionEstablished,
                 completed: false,
               ),
             );
@@ -909,7 +909,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
             speedMBps: 0,
             activeStreams: 0,
             isOutgoing: true,
-                isEncrypted: true,
+                isEncrypted: secureSessionEstablished,
             completed: false,
             failed: true,
             errorMessage: msg,
@@ -932,7 +932,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           speedMBps: avgSpeed,
           activeStreams: 0,
           isOutgoing: true,
-                isEncrypted: true,
+                isEncrypted: secureSessionEstablished,
           completed: true,
         ),
       );
@@ -954,7 +954,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           speedMBps: 0,
           activeStreams: 0,
           isOutgoing: true,
-                isEncrypted: true,
+                isEncrypted: secureSessionEstablished,
           completed: false,
           failed: true,
           errorMessage: e.toString(),
