@@ -2943,6 +2943,7 @@ async function sendFromIphone(fileList){
             let ok=false;
             let lastError='';
             for(let attempt=1;attempt<=15;attempt++){
+              let retryAfterMs=0;
               try{
                 const r=await fetch('/api/turbodrop/upload-chunk?uploadId='+encodeURIComponent(uploadId)+'&chunk='+ci+'&crc32='+crc,{
                   method:'POST',
@@ -2961,8 +2962,12 @@ async function sendFromIphone(fileList){
                 });
                 if(r.ok){ok=true;break;}
                 lastError='HTTP '+r.status;
+                const retryAfter=Number(r.headers.get('Retry-After'));
+                if(r.status===429 && Number.isFinite(retryAfter) && retryAfter>0){
+                  retryAfterMs=Math.min(60000,Math.max(1000,retryAfter*1000));
+                }
               }catch(e){lastError=String(e);}
-              await new Promise(res=>setTimeout(res,Math.min(8000,250*Math.pow(2,Math.min(attempt-1,5)))));
+              await new Promise(res=>setTimeout(res,retryAfterMs||Math.min(8000,250*Math.pow(2,Math.min(attempt-1,5)))));
             }
             if(!ok)throw new Error('فشل إرسال الشريحة '+(ci+1)+': '+lastError);
             sentBatchBytes+=slice.length;
