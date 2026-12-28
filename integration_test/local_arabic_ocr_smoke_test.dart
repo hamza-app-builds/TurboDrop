@@ -19,7 +19,7 @@ void main() {
       final recorder = ui.PictureRecorder();
       final canvas = Canvas(
         recorder,
-        const Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+        Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
       );
       canvas.drawColor(Colors.white, BlendMode.src);
       final painter = TextPainter(
@@ -34,7 +34,7 @@ void main() {
         textDirection: TextDirection.rtl,
         textAlign: TextAlign.center,
       );
-      painter.layout(maxWidth: width - 80);
+      painter.layout(maxWidth: (width - 80).toDouble());
       painter.paint(canvas, const Offset(40, 60));
 
       final image = await recorder.endRecording().toImage(width, height);
