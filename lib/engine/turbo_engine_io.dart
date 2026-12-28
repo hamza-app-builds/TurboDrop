@@ -978,7 +978,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       commitReq.headers.set('X-Turbo-Secure-Version', '1');
       commitReq.headers.set('X-Turbo-Upload-Id', uploadId);
       final commitContext = [
-        rawFileName,
+        fileName,
         senderName,
         '$totalChunks',
         '$totalBytes',
@@ -2335,7 +2335,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final totalChunks = (decoded['totalChunks'] as num?)?.toInt() ?? 0;
       final expectedTotalBytes = (decoded['totalBytes'] as num?)?.toInt();
       final commitContext = [
-        fileName,
+        rawFileName,
         senderName,
         '$totalChunks',
         '${expectedTotalBytes ?? ''}',
