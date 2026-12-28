@@ -103,7 +103,11 @@ class ActiveTransferSession {
 }
 
 class AppController extends ChangeNotifier {
-  AppController({bool autoStartServer = true}) {
+  AppController({
+    bool autoStartServer = true,
+    VaultMasterKeyStore? vaultKeyStore,
+  }) {
+    _vaultEngine = VaultEngine(keyStore: vaultKeyStore);
     _edition = TurboDropEdition.fromEnv();
     _aiPacks = buildInitialAiPacks(_edition);
     _initDefaults();
@@ -117,7 +121,7 @@ class AppController extends ChangeNotifier {
 
   final TurboEngine _engine = TurboEngine();
   final DownloadService _downloadService = DownloadService();
-  final VaultEngine _vaultEngine = VaultEngine();
+  late final VaultEngine _vaultEngine;
   final List<ResilientDownloadTask> _resilientDownloads = [];
   final Random _rng = Random();
   bool _disposed = false;
