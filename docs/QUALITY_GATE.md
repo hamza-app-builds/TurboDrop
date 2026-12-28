@@ -6,6 +6,7 @@ Baseline: `be203855c3125bd777d4b00a573bdeeca686459a`
 - [ ] No open Critical defects.
 - [ ] No open High security/privacy defects.
 - [ ] Every defect in `docs/DEFECT_REGISTER.md` has a stable ID and root-cause disposition.
+- [ ] GitHub branch protection/ruleset enforces required CI checks and review before merge (currently observed disabled on the hardening branch).
 - [ ] Every fixed defect has a regression test and linked fix commit.
 - [ ] Flutter analyze and full automated test suite pass.
 - [ ] Android Lite and Ultra universal + arm64 APKs build.
@@ -29,6 +30,13 @@ Baseline: `be203855c3125bd777d4b00a573bdeeca686459a`
 6. Never close an issue based on visual presence of a button or a mocked result.
 7. Repeated discoveries reuse the original defect ID; do not create duplicate issues.
 8. Every final report must show OPEN / PARTIAL / CLOSED counts and list every remaining limitation.
+
+## Latest verified CI snapshot (2026-12-28)
+- Run: https://github.com/hamza-app-builds/TurboDrop/actions/runs/52201234152
+- Commit: `a6a0c1e130c86e43fb5b163cd671ed27c022342c`.
+- Result: completed / success. Analyze & Test, Web, Windows, Linux, and Android Lite/Ultra APK build/signature-structure verification jobs passed; publishing was skipped.
+- GitHub Actions artifacts for this run were present and unexpired when inspected; artifact expiry is 2027-03-28. These are temporary run artifacts, not permanent release links.
+- Branch API inspection: `protected=false`; protection enabled=false; required checks enforcement=off. TD-030 remains PARTIAL.
 
 ## Baseline CI snapshot (2026-12-28)
 - Run: https://github.com/hamza-app-builds/TurboDrop/actions/runs/52188561115
