@@ -738,6 +738,18 @@ void main() {
       secretKey: SecretKey(utf8.encode(status.sessionToken)),
       transcript: clientTranscript,
     );
+    final rejectedRequest = await client.postUrl(Uri.parse('$base/api/turbodrop/secure-session'));
+    rejectedRequest.headers.contentType = ContentType.json;
+    rejectedRequest.write(jsonEncode({
+      'uploadId': uploadId,
+      'publicKey': clientPublicKeyB64,
+      'clientNonce': clientNonceB64,
+      'proof': 'invalid-proof',
+    }));
+    final rejectedResponse = await rejectedRequest.close();
+    expect(rejectedResponse.statusCode, HttpStatus.unauthorized);
+    await rejectedResponse.drain<void>();
+
     var request = await client.postUrl(Uri.parse('$base/api/turbodrop/secure-session'));
     request.headers.contentType = ContentType.json;
     request.write(jsonEncode({
@@ -775,6 +787,14 @@ void main() {
     ];
     final tampered = List<int>.from(validWire);
     tampered[tampered.length - 1] ^= 0x01;
+
+    final noProofRequest = await client.postUrl(Uri.parse('$base/api/turbodrop/upload-chunk'));
+    noProofRequest.headers.set('X-Turbo-Secure-Version', '1');
+    noProofRequest.headers.set('X-Turbo-Upload-Id', uploadId);
+    noProofRequest.headers.set('X-Turbo-Chunk-Index', '0');
+    final noProofResponse = await noProofRequest.close();
+    expect(noProofResponse.statusCode, HttpStatus.unauthorized);
+    await noProofResponse.drain<void>();
 
     Future<HttpClientResponse> postChunk(List<int> wire, int index) async {
       final req = await client.postUrl(Uri.parse('$base/api/turbodrop/upload-chunk'));
