@@ -84,7 +84,7 @@ void main() {
     );
     expect(result.applicationLanes, 8);
   });
-  test('measured low battery reduces automatic concurrent lane pressure', () {
+  test('measured low battery caps manual concurrent lane pressure', () {
     final result = TransferPolicy.decide(
       priority: TransferPriority.transferFirst,
       selection: TransferLaneSelection.lanes20,
