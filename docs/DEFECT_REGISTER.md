@@ -4,6 +4,17 @@ Branch: `codex/turbodrop-v3.1.3-comprehensive-hardening`
 Baseline commit: `be203855c3125bd777d4b00a573bdeeca686459a`
 Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked fix commit, a regression test, passing CI evidence, and device validation where applicable.
 
+## Latest verified state — 2026-12-28 (Run #507)
+
+- Target head: `828cfe307abd7fac9057757c7da4929917299221` on `codex/turbodrop-v3.1.3-comprehensive-hardening`.
+- PR #2 run #507 (`52273270202`, pull_request) completed with `success` on this exact head. Analyze & Test passed, including 132 regression tests; Web, Linux, Windows, Android Lite and Android Ultra builds passed; APK signatures matched the decoded release keystore; all platform artifacts and APK SHA-256 records were uploaded.
+- Push run #506 (`52273265313`) was also observed running on the same head; the completed PR run #507 is the acceptance evidence recorded here.
+- TD-003 implementation slice is now present: generated QR payloads contain a 60-second one-use ticket rather than `sessionToken`; native clients redeem it once, Safari receives an HttpOnly same-origin cookie, and the app rotates the displayed ticket every 45 seconds. Replay, expiry, QR payload, Safari cookie, and real P2P ticket-redemption tests passed in Run #507.
+- TD-003 remains PARTIAL, not CLOSED: ticket redemption still exchanges a bearer credential over HTTP, is not bound to a verified device identity, and is therefore vulnerable to an on-path attacker racing/intercepting the ticket. The legacy parser still accepts old `tok` QR payloads for compatibility; new QR generation does not emit them.
+- PR #2 remains Draft (407 commits, mergeable) and PR #1 remains separately open/Draft (210 commits). PR #1's unique vault seek/burn integration test was copied into PR #2; PR #1 itself was not merged. No public release or branch deletion occurred.
+- Register status after the TD-003 partial update: 15 OPEN, 21 PARTIAL, 0 CLOSED across 36 existing IDs. No defect is CLOSED on this evidence because physical-device acceptance is still missing.
+
+
 ## Latest CI evidence — 2026-12-28
 - Runs #313 (52245963065) and #314 (52245968585) both failed at `flutter analyze`; `flutter test` and all platform builds were skipped. The actionable diagnostics were a test type mismatch in `test/pairing_crypto_test.dart:106` and a flow-control lint in `lib/engine/turbo_engine_io.dart:938`.
 - Fix commits: `1c1b626e0a09346eb56984d71fdb1ef2c956fece` corrects the test peer type; `7ecc7c67e37da5d2a7d06a1d08410f4318c6b242` adds the required flow-control block.
@@ -55,11 +66,12 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 
 ### TD-003 — QR pairing embeds the session token in a URL query
 - Severity: HIGH
-- Evidence: `lib/core/qr_payload.dart` builds `http://<ip>:<port>/ios?token=...`; QR payload also carries the session token.
-- Audit update (2026-12-28): the Safari URL puts the active session token in the query string; `_isAuthorized` accepts that query token only for `/ios` (API routes reject query tokens), but the token remains reusable until the session token rotates. The custom `turbodrop://pair` QR also serializes `tok` directly. No one-time ticket, server-side redemption/consumption, QR-token expiry, or browser bootstrap exchange was found. The token is also retained as the peer session credential for authenticated API requests. This is therefore a real credential-exposure/replay surface, not only a cosmetic URL concern.
-- Required fix: short-lived, single-use pairing ticket; exchange for a session credential over authenticated encrypted channel; redact logs/history/referrers; bind ticket to peer/session and expire/revoke it.
-- Acceptance: ticket replay, expiry, history/referrer/log leakage, and wrong-peer tests.
-- Status: [ ] OPEN
+- Original evidence: the previous QR serialized `tok` and the Safari URL carried the reusable session token in its query string.
+- Implementation slice (head `828cfe3`, CI Run #507): `TurboQrPayload.encode()` emits a random 256-bit `ticket` and no `tok`; the ticket authority enforces one-use consumption and a 60-second expiry. The native client exchanges it at `/api/turbodrop/pairing/redeem`; Safari redeems it on `/ios?ticket=...`, receives an HttpOnly same-origin cookie, and the portal removes the query from browser history. New QR tickets rotate every 45 seconds. Regression tests cover ticket expiry/replay, native redemption, Safari cookie authorization, QR token absence, and a real P2P QR pull.
+- Security limits: redemption returns the internal session token over ordinary HTTP and the ticket is a bearer secret, not a verified peer identity. A local-network MITM can intercept/race the exchange; there is no TLS/pinned transport or cryptographic identity binding on this endpoint. The parser still accepts legacy `tok` QR payloads for backward compatibility, but no new QR is generated with a session token.
+- Required fix: move ticket redemption to an authenticated encrypted channel; bind the ticket to a verified peer/session; complete TLS/pinning and history/log/referrer review; remove legacy-token acceptance after a controlled migration.
+- Acceptance achieved in CI #507: one-use redemption, replay rejection, 60-second expiry, native P2P ticket flow, Safari HttpOnly cookie flow, and generated-QR absence of `tok`. Physical-device and MITM packet-capture tests remain outstanding.
+- Status: [~] PARTIAL — new QR generation and one-use redemption are implemented and CI-tested; HTTP bearer exposure and identity binding remain open.
 
 ### TD-004 — No proven persistent trusted-peer identity and secure key storage
 - Severity: HIGH
