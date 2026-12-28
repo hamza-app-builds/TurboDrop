@@ -1316,7 +1316,12 @@ class MainActivity : FlutterFragmentActivity() {
             val obbDir = File(Environment.getExternalStorageDirectory(), "Android/obb/$packageName")
             val obbFiles = obbDir.listFiles()?.filter { it.isFile }?.sortedBy { it.name } ?: emptyList()
             val versionInfo = packageManager.getPackageInfo(packageName, 0)
-            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) versionInfo.longVersionCode else @Suppress("DEPRECATION") versionInfo.versionCode.toLong()
+            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                versionInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                versionInfo.versionCode.toLong()
+            }
             val exports = File(cacheDir, "app_exports").apply { mkdirs() }
             output = File(exports, "${packageName}_${System.currentTimeMillis()}.tdapp")
             ZipOutputStream(output.outputStream().buffered()).use { zip ->
@@ -1384,8 +1389,15 @@ class MainActivity : FlutterFragmentActivity() {
                     }
                     if (name == "manifest.json") {
                         val bytes = ByteArrayOutputStream()
-                        zip.copyTo(bytes)
-                        if (bytes.size() > 1024 * 1024) throw IllegalStateException("Bundle manifest too large")
+                        val buffer = ByteArray(4096)
+                        while (true) {
+                            val count = zip.read(buffer)
+                            if (count < 0) break
+                            if (bytes.size() + count > 1024 * 1024) {
+                                throw IllegalStateException("Bundle manifest too large")
+                            }
+                            bytes.write(buffer, 0, count)
+                        }
                         manifest = JSONObject(bytes.toString("UTF-8"))
                     } else {
                         val destination = File(temp, name)
