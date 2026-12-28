@@ -14,5 +14,6 @@ void main() {
     );
     // Contact export is a read-only vCard operation and still needs this.
     expect(xml, contains('android.permission.READ_CONTACTS'));
+    expect(xml, isNot(contains('requestLegacyExternalStorage')));
   });
 }
