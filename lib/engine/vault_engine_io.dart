@@ -8,7 +8,6 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'vault_engine.dart';
 import 'vault_engine_stub.dart';
-import 'vault_master_key_store.dart';
 
 VaultEngineDelegate createVaultEngineDelegate({VaultMasterKeyStore? keyStore}) =>
     _IoVaultEngine(keyStore: keyStore);
