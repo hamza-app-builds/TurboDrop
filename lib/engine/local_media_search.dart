@@ -60,10 +60,13 @@ class LocalMediaSearchIndex {
     switch (sort) {
       case LocalMediaSort.relevance:
         results.sort((a, b) => b.score.compareTo(a.score));
+        break;
       case LocalMediaSort.newest:
         results.sort((a, b) => b.document.createdAt.compareTo(a.document.createdAt));
+        break;
       case LocalMediaSort.oldest:
         results.sort((a, b) => a.document.createdAt.compareTo(b.document.createdAt));
+        break;
     }
     return List.unmodifiable(results);
   }
