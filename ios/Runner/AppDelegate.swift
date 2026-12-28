@@ -44,6 +44,40 @@ import UIKit
           "hasStoragePermission": true
         ])
 
+      case "getDeviceTelemetry":
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        let batteryLevel = UIDevice.current.batteryLevel
+        let batteryPercent: Any = batteryLevel >= 0
+          ? Int((batteryLevel * 100).rounded())
+          : NSNull()
+        let thermalState = ProcessInfo.processInfo.thermalState
+        let thermalPressure: Double
+        let thermalLabel: String
+        switch thermalState {
+        case .nominal:
+          thermalPressure = 0.0
+          thermalLabel = "nominal"
+        case .fair:
+          thermalPressure = 0.25
+          thermalLabel = "fair"
+        case .serious:
+          thermalPressure = 0.7
+          thermalLabel = "serious"
+        case .critical:
+          thermalPressure = 1.0
+          thermalLabel = "critical"
+        @unknown default:
+          thermalPressure = 0.0
+          thermalLabel = "unavailable"
+        }
+        result([
+          "batteryPercent": batteryPercent,
+          // iOS does not expose battery temperature through a public API.
+          "batteryTemperatureC": NSNull(),
+          "thermalPressure": thermalPressure,
+          "thermalState": thermalLabel
+        ])
+
       case "getHardwareReadiness":
         // Conservative until native Network.framework discovery and permission
         // reporting are implemented. Never report a radio, hotspot, or permission
