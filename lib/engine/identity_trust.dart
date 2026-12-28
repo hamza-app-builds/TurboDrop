@@ -24,14 +24,18 @@ class DeviceIdentity {
   static final Ed25519 _ed = Ed25519();
 
   static Future<DeviceIdentity> fromKeyPair(KeyPair pair) async {
-    final pub = await pair.extractPublicKey();
-    if (pub.bytes.length != 32) {
+    final extracted = await pair.extractPublicKey();
+    if (extracted is! SimplePublicKey) {
+      throw StateError('Ed25519 provider returned an unsupported public key.');
+    }
+    final publicBytes = extracted.bytes;
+    if (publicBytes.length != 32) {
       throw ArgumentError('Identity public key must be 32 bytes.');
     }
     return DeviceIdentity._(
       pair,
-      List<int>.unmodifiable(pub.bytes),
-      await fingerprintOf(pub.bytes),
+      List<int>.unmodifiable(publicBytes),
+      await fingerprintOf(publicBytes),
     );
   }
 
@@ -137,25 +141,26 @@ class PairingBootstrap {
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('Corrupt pairing QR.');
     }
+    final decodedMap = decoded as Map<String, dynamic>;
     List<int> bytes(String key) {
-      final v = decoded[key];
+      final v = decodedMap[key];
       if (v is! String) throw const FormatException('Corrupt pairing QR.');
       return base64Url.decode(v);
     }
 
-    final capsRaw = decoded['caps'];
+    final capsRaw = decodedMap['caps'];
     if (capsRaw is! List || capsRaw.any((c) => c is! String)) {
       throw const FormatException('Corrupt pairing QR.');
     }
     final boot = PairingBootstrap(
       identityPublicKey: bytes('id'),
       ephemeralPublicKey: bytes('eph'),
-      ticket: decoded['ticket'] is String ? decoded['ticket'] as String : '',
-      host: decoded['host'] is String ? decoded['host'] as String : '',
-      port: decoded['port'] is int ? decoded['port'] as int : 0,
+      ticket: decodedMap['ticket'] is String ? decodedMap['ticket'] as String : '',
+      host: decodedMap['host'] is String ? decodedMap['host'] as String : '',
+      port: decodedMap['port'] is int ? decodedMap['port'] as int : 0,
       capabilities: List<String>.from(capsRaw),
       expiresAt: DateTime.fromMillisecondsSinceEpoch(
-        decoded['exp'] is int ? decoded['exp'] as int : 0,
+        decodedMap['exp'] is int ? decodedMap['exp'] as int : 0,
         isUtc: true,
       ),
     );
