@@ -76,6 +76,25 @@ void main() {
     expect(r.findings.map((f) => f.code), contains('identity_missing'));
   });
 
+  test('OBB version must match the base APK version', () {
+    final r = ApkPackageVerifier.verify(
+      kind: PackageKind.xapk,
+      parts: [
+        base(version: 120),
+        const PackagePart(
+          fileName: 'main.119.com.game.big.obb',
+          role: PartRole.obbMain,
+          sizeBytes: 2000000,
+          obbVersion: 119,
+        ),
+      ],
+    );
+    expect(r.verdict, PackageVerdict.block);
+    expect(r.findings.map((f) => f.code),
+        contains('obb_base_version_mismatch'));
+    expect(r.installOrder, isEmpty);
+  });
+
   test('OBB for another package blocks', () {
     final r = ApkPackageVerifier.verify(
       kind: PackageKind.xapk,

@@ -188,6 +188,9 @@ class ApkPackageVerifier {
       final v = int.tryParse(m.group(2)!);
       if (v == null || v <= 0 || (p.obbVersion != null && p.obbVersion != v)) {
         block('obb_version', 'إصدار OBB غير متسق: ${p.fileName}.');
+      } else if (base?.versionCode != null && v != base!.versionCode) {
+        block('obb_base_version_mismatch',
+            'إصدار OBB لا يطابق إصدار التطبيق الأساسي: ${p.fileName}.');
       }
     }
 
