@@ -82,7 +82,8 @@ class VaultRecovery {
     final nonce = base64Decode((json['nonce'] ?? '').toString());
     final cipherText = base64Decode((json['cipherText'] ?? '').toString());
     final mac = base64Decode((json['mac'] ?? '').toString());
-    if (salt.length != 16 || nonce.length != 12 || mac.length != 16) {
+    if (salt.length != 16 || nonce.length != 12 || mac.length != 16 ||
+        cipherText.length != 32) {
       throw const FormatException('Recovery export fields are invalid.');
     }
     final wrappingKey = await TurboVaultCipher.deriveKey(
@@ -104,6 +105,26 @@ class VaultRecovery {
     }
     if (masterKey.length != 32) {
       throw const FormatException('Recovered key has an invalid length.');
+    }
+
+    // Recovery is for an empty/new installation. Never replace a key that
+    // already protects live TDV3 data: doing so would make that data
+    // permanently unreadable. Re-importing the same export is idempotent.
+    final existingKey = await keyStore.readKey();
+    if (existingKey != null) {
+      if (existingKey.length != 32) {
+        throw const FormatException('Installed vault master key is invalid.');
+      }
+      var difference = 0;
+      for (var i = 0; i < 32; i++) {
+        difference |= existingKey[i] ^ masterKey[i];
+      }
+      if (difference != 0) {
+        throw StateError(
+          'A different vault master key is already installed; refusing to overwrite it.',
+        );
+      }
+      return;
     }
     await keyStore.writeKey(Uint8List.fromList(masterKey));
   }
@@ -134,7 +155,10 @@ class PlatformVaultMasterKeyStore implements VaultMasterKeyStore {
     final encoded = await _storage.read(key: _storageKey);
     if (encoded == null) return null;
     final key = base64Decode(encoded);
-    return key.length == 32 ? Uint8List.fromList(key) : null;
+    if (key.length != 32) {
+      throw const FormatException('Stored vault master key has invalid length.');
+    }
+    return Uint8List.fromList(key);
   }
 
   @override
