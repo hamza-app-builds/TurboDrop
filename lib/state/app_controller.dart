@@ -1556,6 +1556,11 @@ class AppController extends ChangeNotifier {
       );
 
       succeeded = results.fold<int>(0, (sum, value) => sum + value);
+    } catch (error) {
+      for (final item in sessionItems) {
+        setItemFailed(item.id, error.toString());
+      }
+      succeeded = 0;
     } finally {
       try {
         await _engine.setSharedSendQueue(const []);
@@ -1667,33 +1672,72 @@ class AppController extends ChangeNotifier {
     }
     liveFeed.beginOutgoing(peer.id, sendable);
 
-    await _engine.setSharedSendQueue(sendable.map((f) => f.path).toList());
+    Future<void> cleanupOutgoingResources() async {
+      liveFeed.endOutgoing(peer.id);
+      try {
+        await _engine.setSharedSendQueue(const []);
+      } finally {
+        // Disconnect only the client-side process binding. This does not stop
+        // the LocalOnlyHotspot reservation owned by this device.
+        await NativePlatformBridge.disconnectFromHotspot();
+      }
+    }
 
-    // Push full file list manifest to Receiver so Receiver opens TransferSessionScreen immediately!
-    final manifestAccepted = await _engine.notifySessionStart(
-      peer: peer,
-      sessionId:
-          _activeSession?.sessionId ??
-          'sess_${DateTime.now().millisecondsSinceEpoch}',
-      senderName: _deviceName,
-      files: sendable
-          .map(
-            (f) => SessionManifestFile(
-              fileName: f.name,
-              sizeBytes: f.sizeBytes,
-              category: f.folder.isNotEmpty ? f.folder : 'File',
-              localPath: f.path,
-            ),
-          )
-          .toList(),
-    );
+    late final bool manifestAccepted;
+    try {
+      await _engine.setSharedSendQueue(
+        sendable.map((f) => f.path).toList(),
+      );
+      // Push the manifest before the first payload byte is sent.
+      manifestAccepted = await _engine.notifySessionStart(
+        peer: peer,
+        sessionId:
+            _activeSession?.sessionId ??
+            'sess_${DateTime.now().millisecondsSinceEpoch}',
+        senderName: _deviceName,
+        files: sendable
+            .map(
+              (f) => SessionManifestFile(
+                fileName: f.name,
+                sizeBytes: f.sizeBytes,
+                category: f.folder.isNotEmpty ? f.folder : 'File',
+                localPath: f.path,
+              ),
+            )
+            .toList(),
+      );
+    } catch (error) {
+      preSendCoordinator.failPeer(peer.id, 'فشل تجهيز جلسة الإرسال');
+      try {
+        await cleanupOutgoingResources();
+      } catch (_) {
+        // Preserve the original setup failure after attempting both cleanup
+        // operations; the UI still receives the setup error below.
+      }
+      final message = s.t(
+        'تعذّر تجهيز اتصال الإرسال: $error',
+        'Unable to prepare the outgoing session: $error',
+      );
+      if (_activeSession != null) {
+        _activeSession!
+          ..isConnecting = false
+          ..hasError = true
+          ..errorMessage = message
+          ..stageMessage = message;
+      }
+      _bannerMessage = message;
+      _safeNotify();
+      return 0;
+    }
     if (!manifestAccepted) {
       preSendCoordinator.failPeer(peer.id, 'لم يؤكد المستقبل قائمة الملفات');
-      liveFeed.endOutgoing(peer.id);
-      await _engine.setSharedSendQueue(const []);
-      // The manifest was not accepted: this is a terminal session failure.
-      // Release the process-level Wi-Fi binding even when no file was sent.
-      await NativePlatformBridge.disconnectFromHotspot();
+      try {
+        await cleanupOutgoingResources();
+      } catch (_) {
+        // A failed manifest remains a failed transfer even if cleanup reports
+        // an additional platform error.
+      }
+      // The manifest was not accepted: no payload bytes were sent.
       const messageAr = 'تعذّر تأكيد قائمة الملفات على الجهاز المستقبل. لم يبدأ النقل؛ أعد الاقتران وحاول مرة أخرى.';
       const messageEn = 'The receiving device did not acknowledge the file manifest. Transfer was not started; pair again and retry.';
       if (_activeSession != null) {
@@ -1739,10 +1783,9 @@ class AppController extends ChangeNotifier {
         }
       }
     } finally {
-      // Success, per-file failure, or an exception all terminate this
-      // outgoing session through the same idempotent native cleanup path.
-      liveFeed.endOutgoing(peer.id);
-      await NativePlatformBridge.disconnectFromHotspot();
+      // Success, per-file failure, or an exception all clear the shared queue
+      // and release only the client-side Wi-Fi binding.
+      await cleanupOutgoingResources();
     }
     if (succeeded == sendable.length) {
       final total = liveFeed.outgoingTotal(peer.id);
