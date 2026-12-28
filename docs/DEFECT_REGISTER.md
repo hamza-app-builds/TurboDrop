@@ -4,6 +4,12 @@ Branch: `codex/turbodrop-v3.1.3-comprehensive-hardening`
 Baseline commit: `be203855c3125bd777d4b00a573bdeeca686459a`
 Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked fix commit, a regression test, passing CI evidence, and device validation where applicable.
 
+## Latest CI evidence — 2026-12-28
+- Runs #313 (52245963065) and #314 (52245968585) both failed at `flutter analyze`; `flutter test` and all platform builds were skipped. The actionable diagnostics were a test type mismatch in `test/pairing_crypto_test.dart:106` and a flow-control lint in `lib/engine/turbo_engine_io.dart:938`.
+- Fix commits: `1c1b626e0a09346eb56984d71fdb1ef2c956fece` corrects the test peer type; `7ecc7c67e37da5d2a7d06a1d08410f4318c6b242` adds the required flow-control block.
+- Runs #315 (52247176510, push) and #316 (52247182971, pull_request) were observed in progress after those fixes. No passing result has yet been recorded; affected defects remain OPEN/PARTIAL and none are CLOSED on this evidence.
+- Transport audit at the same head confirms ordinary native chunk upload and iPhone browser upload still send raw chunk bytes over HTTP. `/api/turbodrop/info` currently returns only app/version/device/platform/readiness/queue count/lane limit/bridge readiness; no session token is present in its response. This is source inspection, not a packet-capture acceptance test.
+
 ## Status legend
 - [ ] OPEN — confirmed gap or risk; fix/validation required.
 - [~] IN PROGRESS / PARTIAL — some code exists, but end-to-end acceptance is not proven.
