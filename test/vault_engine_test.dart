@@ -48,8 +48,16 @@ void main() {
     final fullResponse = await fullRequest.close();
     expect(fullResponse.statusCode, HttpStatus.ok);
     await fullResponse.drain<void>();
-    await Future<void>.delayed(const Duration(milliseconds: 2200));
-    expect(await engine.loadEntries(decoyMode: false, pin: '7319'), isEmpty);
+    // The delayed shred includes asynchronous file overwrite + encrypted
+    // index persistence; poll its durable postcondition instead of racing it
+    // with a fixed 2.2-second sleep on slower CI runners.
+    final burnDeadline = DateTime.now().add(const Duration(seconds: 6));
+    var remaining = await engine.loadEntries(decoyMode: false, pin: '7319');
+    while (remaining.isNotEmpty && DateTime.now().isBefore(burnDeadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      remaining = await engine.loadEntries(decoyMode: false, pin: '7319');
+    }
+    expect(remaining, isEmpty);
   });
 
 
