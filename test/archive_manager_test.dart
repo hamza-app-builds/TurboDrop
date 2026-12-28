@@ -139,10 +139,14 @@ void main() {
       // never writes outside the selected destination, not that every
       // canonicalizable hostile spelling must throw.
       final output = Directory(p.join(root.path, 'out_$index'));
-      await ArchiveManagerService.extractArchive(
-        archivePath: archivePath,
-        destinationDirectory: output.path,
-      );
+      try {
+        await ArchiveManagerService.extractArchive(
+          archivePath: archivePath,
+          destinationDirectory: output.path,
+        );
+      } on FormatException {
+        // Rejecting a hostile entry is also a valid safe outcome.
+      }
       expect(await output.exists(), isTrue);
       final resolvedOutput = await output.resolveSymbolicLinks();
       final extractedFiles = await output
