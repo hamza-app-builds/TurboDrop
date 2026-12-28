@@ -25,10 +25,19 @@ class PairingTicketAuthority {
   final Random _random;
   final Map<String, _IssuedTicket> _issued = {};
 
-  /// Issues a cryptographically unpredictable bearer ticket bound to the
-  /// expected, already-established peer identity.
+  /// Issues a ticket bound to an already-authenticated peer identity.
   String issue({required String expectedPeerIdentity}) {
     _validateIdentity(expectedPeerIdentity);
+    return _issue(expectedPeerIdentity);
+  }
+
+  /// Issues a one-use 60-second bootstrap ticket for QR exchange.
+  ///
+  /// This is a short-lived bearer credential, not peer authentication. The
+  /// caller must authenticate the peer separately before granting trust.
+  String issueBootstrap() => _issue(null);
+
+  String _issue(String? expectedPeerIdentity) {
     _purgeExpired();
     final bytes = List<int>.generate(32, (_) => _random.nextInt(256));
     final ticket = base64Url.encode(bytes).replaceAll('=', '');
@@ -39,16 +48,22 @@ class PairingTicketAuthority {
     return ticket;
   }
 
-  /// Consumes a ticket once for the expected authenticated peer.
-  ///
-  /// A wrong identity does not consume the ticket, preventing an unauthenticated
-  /// party from trivially burning another device's pending pairing.
+  /// Consumes a ticket once for an already-authenticated peer.
   bool consume({
     required String ticket,
     required String authenticatedPeerIdentity,
   }) {
-    if (ticket.isEmpty || ticket.length > 128) return false;
     _validateIdentity(authenticatedPeerIdentity);
+    return _consume(ticket, authenticatedPeerIdentity);
+  }
+
+  /// Consumes a QR bootstrap ticket exactly once. It does not authenticate
+  /// the remote identity and must only be used to exchange a short-lived
+  /// bootstrap secret; never treat this as a trusted-peer decision.
+  bool consumeBootstrap(String ticket) => _consume(ticket, null);
+
+  bool _consume(String ticket, String? authenticatedPeerIdentity) {
+    if (ticket.isEmpty || ticket.length > 128) return false;
     final issued = _issued[ticket];
     if (issued == null) return false;
     if (!_clock().isBefore(issued.expiresAt)) {
@@ -61,6 +76,9 @@ class PairingTicketAuthority {
     _issued.remove(ticket);
     return true;
   }
+
+  /// Invalidates all pending tickets, for example when a newer QR is issued.
+  void clear() => _issued.clear();
 
   int get pendingCount {
     _purgeExpired();
@@ -85,6 +103,6 @@ class _IssuedTicket {
     required this.expiresAt,
   });
 
-  final String expectedPeerIdentity;
+  final String? expectedPeerIdentity;
   final DateTime expiresAt;
 }
