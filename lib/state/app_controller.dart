@@ -928,6 +928,7 @@ class AppController extends ChangeNotifier {
             id: '${sessionId}_${f.name}',
             fileName: f.name,
             peerName: peerName,
+            peerId: peer?.id ?? '',
             totalBytes: f.sizeBytes,
             transferredBytes: 0,
             speedMBps: 0,
