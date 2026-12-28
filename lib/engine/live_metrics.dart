@@ -233,8 +233,8 @@ class LiveMetricsTracker {
     final smoothed = _smoothed ?? 0;
     if (remaining > 0 && smoothed > 0) {
       final seconds = remaining / (smoothed * 1024 * 1024);
-      if (seconds.isFinite && seconds >= 1 && seconds <= 604800) {
-        eta = seconds.ceil();
+      if (seconds.isFinite && seconds > 0 && seconds <= 604800) {
+        eta = seconds.ceil().clamp(1, 604800);
       }
     } else if (remaining <= 0 && last.totalBytes > 0) {
       eta = 0;
