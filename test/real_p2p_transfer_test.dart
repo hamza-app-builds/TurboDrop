@@ -47,6 +47,33 @@ void main() {
       );
       await engine.setSharedSendQueue([stagedFile.path]);
       expect(status.sessionToken.length, greaterThanOrEqualTo(16));
+      expect(status.pairingTicket.length, greaterThanOrEqualTo(32));
+      expect(status.url, contains('ticket='));
+      expect(status.url, isNot(contains('token=')));
+
+      // Native QR redemption exchanges the short-lived ticket exactly once.
+      final redeemedToken = await engine.redeemPairingTicket(
+        '127.0.0.1',
+        port: status.port,
+        ticket: status.pairingTicket,
+      );
+      expect(redeemedToken, status.sessionToken);
+      expect(
+        await engine.redeemPairingTicket(
+          '127.0.0.1',
+          port: status.port,
+          ticket: status.pairingTicket,
+        ),
+        isNull,
+      );
+
+      // Issue a separate short-lived ticket for the Safari portal flow.
+      final portalStatus = await engine.startLocalServer(
+        deviceName: 'Hardened Android',
+        destinationFolder: secretDownloadDir.path,
+        speedProfile: SpeedProfile.hyperTurbo,
+        preferredPort: status.port,
+      );
 
       final client = HttpClient();
       addTearDown(() => client.close(force: true));
@@ -187,12 +214,16 @@ void main() {
         await response.drain<void>();
       }
 
-      // 7. Authenticated /ios?token=... serves Apple-style Arabic iPhone Bridge!
+      // 7. Safari consumes a one-use ticket, receives an HttpOnly cookie,
+      // and never receives a session token in the URL or HTML source.
       req = await client.getUrl(
-        Uri.parse('$base/ios?token=${status.sessionToken}'),
+        Uri.parse('$base/ios?ticket=${portalStatus.pairingTicket}'),
       );
       res = await req.close();
       expect(res.statusCode, HttpStatus.ok);
+      final setCookie = res.headers.value(HttpHeaders.setCookie) ?? '';
+      expect(setCookie, contains('td_session='));
+      final sessionCookie = setCookie.split(';').first;
       final iosHtml = await utf8.decoder.bind(res).join();
       expect(iosHtml.contains('TurboDrop'), isTrue);
       expect(iosHtml.contains('iPhone'), isTrue);
@@ -200,6 +231,26 @@ void main() {
       expect(iosHtml.contains('/api/turbodrop/upload-status'), isTrue);
       expect(iosHtml.contains('Promise.allSettled'), isTrue);
       expect(iosHtml.contains('expectedCrc32'), isTrue);
+      expect(iosHtml.contains(status.sessionToken), isFalse);
+      expect(iosHtml.contains('const TOKEN'), isFalse);
+      expect(iosHtml.contains("'X-Turbo-Token':TOKEN"), isFalse);
+
+      // The HttpOnly cookie authorizes same-origin portal API calls.
+      req = await client.getUrl(Uri.parse('$base/api/turbodrop/files'));
+      req.headers.set(HttpHeaders.cookieHeader, sessionCookie);
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.ok);
+      await res.drain<void>();
+
+      // A second browser without the cookie cannot replay the consumed ticket.
+      final replayClient = HttpClient();
+      addTearDown(() => replayClient.close(force: true));
+      req = await replayClient.getUrl(
+        Uri.parse('$base/ios?ticket=${portalStatus.pairingTicket}'),
+      );
+      res = await req.close();
+      expect(res.statusCode, HttpStatus.unauthorized);
+      await res.drain<void>();
 
       // Authenticated upload endpoint rejects a chunk larger than its hard cap.
       req = await client.postUrl(
