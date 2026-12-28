@@ -1983,6 +1983,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
         }
       }
 
+      if (secureDownload) {
+        req.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        await req.response.close();
+        return;
+      }
+
       // Full download (e.g. iPhone Safari 1-tap download) — pure disk-to-socket stream!
       req.response.statusCode = HttpStatus.ok;
       req.response.headers.contentLength = totalLen;
