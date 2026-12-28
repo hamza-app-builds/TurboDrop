@@ -2373,13 +2373,13 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setAiSmartTranscode(bool v) {
+  void setAiSmartTranscode(bool _) {
     // Do not expose an enabled state while no conversion implementation exists.
     _aiSmartTranscodeEnabled = false;
     notifyListeners();
   }
 
-  void setAiSmartShrinkOptional(bool v) {
+  void setAiSmartShrinkOptional(bool _) {
     // No perceptual video shrink pipeline is currently implemented.
     _aiSmartShrinkOptional = false;
     notifyListeners();
