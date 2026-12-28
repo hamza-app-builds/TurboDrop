@@ -139,6 +139,9 @@ class MultiRecipientChunkCoordinator {
     if (!_expectedPeerIds.contains(task.peerId)) {
       throw StateError('Chunk task belongs to an unregistered recipient.');
     }
+    if (_failedPeers.contains(task.peerId) || _completedPeers.contains(task.peerId)) {
+      throw StateError('Recipient is no longer accepting chunk work.');
+    }
     final key = _key(task);
     if (_actions.containsKey(key)) {
       throw StateError('Duplicate recipient chunk task: $key');
