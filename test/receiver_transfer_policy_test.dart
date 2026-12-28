@@ -8,7 +8,7 @@ void main() {
         totalBytes: 100 * 1024 * 1024,
         verifiedStagedBytes: 0,
       );
-      expect(required, 102 * 1024 * 1024);
+      expect(required, 108 * 1024 * 1024);
       expect(
         ReceiverStoragePolicy.hasEnoughSpace(
           availableBytes: required - 1,
@@ -32,7 +32,7 @@ void main() {
         totalBytes: 100 * 1024 * 1024,
         verifiedStagedBytes: 40 * 1024 * 1024,
       );
-      expect(required, 62 * 1024 * 1024);
+      expect(required, 68 * 1024 * 1024);
     });
 
     test('does not let unverified staged bytes satisfy the reserve', () {
