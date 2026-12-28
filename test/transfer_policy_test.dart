@@ -84,4 +84,32 @@ void main() {
     );
     expect(result.applicationLanes, 8);
   });
+  test('measured low battery reduces automatic concurrent lane pressure', () {
+    final result = TransferPolicy.decide(
+      priority: TransferPriority.transferFirst,
+      selection: TransferLaneSelection.lanes20,
+      network: const TransferNetworkSnapshot(
+        peerMaxStreams: 20,
+        estimatedMbps: 900,
+        batteryPercent: 8,
+      ),
+      profileMaxStreams: 24,
+    );
+    expect(result.applicationLanes, 2);
+  });
+
+  test('battery telemetry is included in the policy explanation', () {
+    final result = TransferPolicy.decide(
+      priority: TransferPriority.transferFirst,
+      selection: TransferLaneSelection.automatic,
+      network: const TransferNetworkSnapshot(
+        peerMaxStreams: 20,
+        estimatedMbps: 900,
+        batteryPercent: 18,
+      ),
+      profileMaxStreams: 24,
+    );
+    expect(result.applicationLanes, lessThanOrEqualTo(4));
+    expect(result.reason, contains('live'));
+  });
 }
