@@ -220,6 +220,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Status: [~] PARTIAL — CI signer-to-keystore comparison and APK checksums implemented; clean CI proof and comparison with a previously approved release certificate remain outstanding.
 
 ### TD-028 — APK artifacts exist, but no public/direct release was published
+- Release safety hardening (2026-12-28): tag pushes may build artifacts but the publish job now requires a manual workflow dispatch on a tag with the explicit boolean approval input enabled. Automatic tag-triggered publishing is blocked by the workflow condition. A public release has not been created.
 - Severity: MEDIUM
 - Evidence: run 52188561115 produced Lite and Ultra APK artifacts; publish job was skipped because run was not a tag release. Artifacts expire on 2027-03-27.
 - Required fix: after owner approval only, provide durable private/direct distribution or an approved GitHub release; verify APK download, checksum and signer. Do not auto-publish.
@@ -227,6 +228,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Status: [ ] OPEN
 
 ### TD-029 — CI workflow maintainability and diagnostics need restoration
+- Workflow hardening (2026-12-28): Windows, Linux, and Web packaging now emit SHA-256 checksum files alongside their artifacts, and previously anonymous dependency/build steps receive descriptive names. A clean full CI run is still required.
 - Severity: MEDIUM
 - Evidence: current workflow runs correctly, but several steps are anonymous and prior descriptive labels/diagnostic steps were lost in the rewrite.
 - Mitigation: restored descriptive names for analysis, tests, Linux/Web build and packaging steps. The remaining platform steps and artifact checksum/diagnostic coverage still need review.

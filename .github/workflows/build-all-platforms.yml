@@ -7,6 +7,12 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish a tagged release only after explicit owner approval"
+        required: true
+        default: false
+        type: boolean
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -52,7 +58,8 @@ jobs:
         with:
           channel: stable
           cache: true
-      - run: flutter pub get
+      - name: Resolve Flutter dependencies
+        run: flutter pub get
       - name: Decode Permanent Official Release Keystore
         env:
           KEYSTORE_B64: ${{ secrets.TURBODROP_KEYSTORE_B64 }}
@@ -140,15 +147,22 @@ jobs:
         with:
           channel: stable
           cache: true
-      - run: flutter pub get
-      - run: flutter build windows --release --dart-define=TURBODROP_EDITION=ultra
+      - name: Resolve Flutter dependencies
+        run: flutter pub get
+      - name: Build Windows release bundle
+        run: flutter build windows --release --dart-define=TURBODROP_EDITION=ultra
       - name: Package Windows Release
         shell: pwsh
         run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath TurboDrop-Windows-x64.zip
+      - name: Generate Windows SHA-256 checksum
+        shell: pwsh
+        run: Get-FileHash TurboDrop-Windows-x64.zip -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $($_.Path | Split-Path -Leaf)" } | Out-File -Encoding ascii TurboDrop-Windows-SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: TurboDrop-Windows-x64
-          path: TurboDrop-Windows-x64.zip
+          path: |
+            TurboDrop-Windows-x64.zip
+            TurboDrop-Windows-SHA256SUMS.txt
 
   build-linux:
     name: Linux PC Build
@@ -162,15 +176,20 @@ jobs:
         with:
           channel: stable
           cache: true
-      - run: flutter pub get
+      - name: Resolve Flutter dependencies
+        run: flutter pub get
       - name: Build Linux release bundle
         run: flutter build linux --release --dart-define=TURBODROP_EDITION=ultra
       - name: Package Linux release
         run: tar -czf TurboDrop-Linux-x64.tar.gz -C build/linux/x64/release/bundle .
+      - name: Generate Linux SHA-256 checksum
+        run: sha256sum TurboDrop-Linux-x64.tar.gz | tee TurboDrop-Linux-SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: TurboDrop-Linux-x64
-          path: TurboDrop-Linux-x64.tar.gz
+          path: |
+            TurboDrop-Linux-x64.tar.gz
+            TurboDrop-Linux-SHA256SUMS.txt
 
   build-web:
     name: Web Drop Companion Build
@@ -182,18 +201,25 @@ jobs:
         with:
           channel: stable
           cache: true
-      - run: flutter pub get
+      - name: Resolve Flutter dependencies
+        run: flutter pub get
       - name: Build Web companion
         run: flutter build web --release --dart-define=TURBODROP_EDITION=ultra
       - name: Package Web companion
         run: tar -czf TurboDrop-Web.tar.gz -C build/web .
+      - name: Generate Web SHA-256 checksum
+        run: sha256sum TurboDrop-Web.tar.gz | tee TurboDrop-Web-SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: TurboDrop-Web
-          path: TurboDrop-Web.tar.gz
+          path: |
+            TurboDrop-Web.tar.gz
+            TurboDrop-Web-SHA256SUMS.txt
 
   publish-direct-release:
-    if: startsWith(github.ref, 'refs/tags/')
+    # A tag push may build artifacts, but never publishes automatically.
+    # Publishing requires a manual dispatch on a tag with explicit approval.
+    if: startsWith(github.ref, 'refs/tags/') && github.event_name == 'workflow_dispatch' && inputs.publish_release == true
     permissions:
       contents: write
     name: Publish Direct APK & PC Download Links (${{ github.ref_name }})
