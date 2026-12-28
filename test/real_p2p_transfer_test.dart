@@ -946,10 +946,18 @@ void main() {
       isTrue,
       reason: results.map((result) => result.errorMessage ?? 'no error detail').join(' | '),
     );
-    expect(progress.where((event) => event.isOutgoing).map((event) => event.peerId).toSet(),
-        {peerA.id, peerB.id});
-    expect(progress.where((event) => event.isOutgoing).every((event) => event.isEncrypted),
-        isTrue);
+    // The initial progress event is emitted before the authenticated secure
+    // session handshake and therefore must not claim that payload is encrypted.
+    // Assert encryption only for events that report actual transferred bytes.
+    final payloadProgress = progress
+        .where((event) => event.isOutgoing && event.transferredBytes > 0)
+        .toList(growable: false);
+    expect(
+      payloadProgress.map((event) => event.peerId).toSet(),
+      {peerA.id, peerB.id},
+    );
+    expect(payloadProgress, isNotEmpty);
+    expect(payloadProgress.every((event) => event.isEncrypted), isTrue);
     expect(await File('${targetA.path}/multi.bin').readAsBytes(), bytes);
     expect(await File('${targetB.path}/multi.bin').readAsBytes(), bytes);
     expect(coordinator.pendingCount, 0);
