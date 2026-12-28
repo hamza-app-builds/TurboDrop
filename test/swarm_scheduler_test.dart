@@ -22,12 +22,16 @@ void main() {
 
   test('completed downloader becomes a source', () {
     final s = threePeers();
+    // Keep block 3 as B's only missing block so the assertion measures
+    // the newly completed source rather than selecting rarer block 4/5.
+    s.peer('b')!.have.addAll({4, 5});
     final a = s.nextAssignment('c')!;
     expect(s.completeBlock('c', a.block, hashVerified: true), isTrue);
     expect(s.availability(a.block), 2);
     // B can now fetch block 3 from seed or c.
     final forB = s.nextAssignment('b')!;
     expect(forB.block, 3);
+    expect(forB.fromPeerId, 'c');
   });
 
   test('unverified block is rejected and returns to pool', () {
