@@ -122,7 +122,8 @@ class AppController extends ChangeNotifier {
   }
 
   AppLang _lang = AppLang.ar;
-  TurboThemeId _themeId = TurboThemeId.turboNeon;
+  TurboThemeId _themeId = TurboThemeId.turboNight;
+  bool _themeDark = true;
   late TurboDropEdition _edition;
   SpeedProfile _speedProfile = SpeedProfile.hyperTurbo;
   TransferPriority _transferPriority = TransferPriority.balanced;
@@ -245,7 +246,10 @@ class AppController extends ChangeNotifier {
   AppLang get lang => _lang;
   S get s => S(_lang);
   TurboThemeId get themeId => _themeId;
-  TurboThemeSpec get themeSpec => TurboThemes.byId(_themeId);
+  bool get isDarkTheme => _themeDark;
+  TurboThemeSpec get themeSpec => TurboThemes.byId(
+    _themeId, brightness: _themeDark ? Brightness.dark : Brightness.light,
+  );
   TurboDropEdition get edition => _edition;
   SpeedProfile get speedProfile => _speedProfile;
   TransferPriority get transferPriority => _transferPriority;
@@ -435,6 +439,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _initAsync() async {
+    await _loadThemePreferences();
     await _loadTransferPreferences();
     if (_disposed) return;
     _capabilities = await NativePlatformBridge.loadCapabilities();
@@ -1645,9 +1650,43 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  static const String _themeIdPreferenceKey = 'turbodrop.theme_id.v2';
+  static const String _themeModePreferenceKey = 'turbodrop.theme_dark.v2';
+
   void setTheme(TurboThemeId id) {
     _themeId = id;
+    _persistThemePreferences();
     notifyListeners();
+  }
+
+  void setThemeBrightness(bool dark) {
+    _themeDark = dark;
+    _persistThemePreferences();
+    notifyListeners();
+  }
+
+  Future<void> _persistThemePreferences() async {
+    try {
+      final preferences = SharedPreferencesAsync();
+      await preferences.setString(_themeIdPreferenceKey, _themeId.name);
+      await preferences.setBool(_themeModePreferenceKey, _themeDark);
+    } catch (_) {
+      // Theme selection still applies in memory if preferences are unavailable.
+    }
+  }
+
+  Future<void> _loadThemePreferences() async {
+    try {
+      final preferences = SharedPreferencesAsync();
+      final savedId = await preferences.getString(_themeIdPreferenceKey);
+      final savedDark = await preferences.getBool(_themeModePreferenceKey);
+      final match = TurboThemeId.values.where((value) => value.name == savedId);
+      if (match.isNotEmpty) _themeId = match.first;
+      if (savedDark != null) _themeDark = savedDark;
+      _safeNotify();
+    } catch (_) {
+      // Keep safe defaults on unsupported or corrupt preference stores.
+    }
   }
 
   void switchEditionPreview(TurboDropEdition next) {

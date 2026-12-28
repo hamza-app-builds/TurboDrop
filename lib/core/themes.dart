@@ -1,72 +1,42 @@
 import 'package:material_ui/material_ui.dart';
 
-enum TurboThemeId {
-  turboNeon,
-  amoledBlack,
-  arcticMinimal,
-  emeraldRoyale,
-  solarVelocity,
-}
+enum TurboThemeId { turboNight, nileSands, hamzaRocket, crystalGlass, focus }
 
 class TurboThemeSpec {
   const TurboThemeSpec({
-    required this.id,
-    required this.nameAr,
-    required this.nameEn,
-    required this.subtitleAr,
-    required this.subtitleEn,
-    required this.brightness,
-    required this.background,
-    required this.surface,
-    required this.surfaceElevated,
-    required this.primary,
-    required this.secondary,
-    required this.accent,
-    required this.textPrimary,
-    required this.textSecondary,
-    required this.border,
-    required this.danger,
-    required this.success,
+    required this.id, required this.nameAr, required this.nameEn,
+    required this.subtitleAr, required this.subtitleEn,
+    required this.brightness, required this.background, required this.surface,
+    required this.surfaceElevated, required this.primary, required this.secondary,
+    required this.accent, required this.textPrimary, required this.textSecondary,
+    required this.border, required this.danger, required this.success,
+    this.glass = false, this.focus = false, this.rocket = false,
   });
 
   final TurboThemeId id;
-  final String nameAr;
-  final String nameEn;
-  final String subtitleAr;
-  final String subtitleEn;
+  final String nameAr, nameEn, subtitleAr, subtitleEn;
   final Brightness brightness;
-  final Color background;
-  final Color surface;
-  final Color surfaceElevated;
-  final Color primary;
-  final Color secondary;
-  final Color accent;
-  final Color textPrimary;
-  final Color textSecondary;
-  final Color border;
-  final Color danger;
-  final Color success;
+  final Color background, surface, surfaceElevated, primary, secondary, accent;
+  final Color textPrimary, textSecondary, border, danger, success;
+  final bool glass, focus, rocket;
 
   LinearGradient get heroGradient => LinearGradient(
     colors: [primary, secondary],
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
+    begin: Alignment.topLeft, end: Alignment.bottomRight,
   );
 
   ThemeData toThemeData() {
-    final isDark = brightness == Brightness.dark;
+    final dark = brightness == Brightness.dark;
+    final fg = dark ? const Color(0xFF071018) : Colors.white;
+    final radius = focus ? 12.0 : 18.0;
+    final base = focus ? 17.0 : 14.0;
     final scheme = ColorScheme(
       brightness: brightness,
-      primary: primary,
-      onPrimary: isDark ? const Color(0xFF041016) : Colors.white,
-      secondary: secondary,
-      onSecondary: Colors.white,
-      error: danger,
-      onError: Colors.white,
-      surface: surface,
-      onSurface: textPrimary,
+      primary: primary, onPrimary: fg,
+      secondary: secondary, onSecondary: dark ? const Color(0xFF071018) : Colors.white,
+      error: danger, onError: Colors.white,
+      surface: surface, onSurface: textPrimary,
     );
-
     return ThemeData(
       useMaterial3: true,
       brightness: brightness,
@@ -74,184 +44,146 @@ class TurboThemeSpec {
       scaffoldBackgroundColor: background,
       cardColor: surface,
       dividerColor: border,
+      visualDensity: focus ? VisualDensity.standard : VisualDensity.compact,
       appBarTheme: AppBarTheme(
-        backgroundColor: background,
-        foregroundColor: textPrimary,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        centerTitle: false,
+        backgroundColor: background, foregroundColor: textPrimary,
+        elevation: 0, scrolledUnderElevation: 0, centerTitle: false,
+      ),
+      cardTheme: CardThemeData(
+        color: glass ? surface.withValues(alpha: 0.88) : surface,
+        elevation: glass ? 0 : 1,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radius),
+          side: BorderSide(color: border, width: glass ? 1.2 : 0.8),
+        ),
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: surface,
         indicatorColor: primary.withValues(alpha: 0.18),
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
-          return TextStyle(
-            fontSize: 11,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? primary : textSecondary,
-          );
+          return TextStyle(fontSize: focus ? 13 : 11,
+            fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+            color: selected ? primary : textSecondary);
         }),
         iconTheme: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
-          return IconThemeData(
-            color: selected ? primary : textSecondary,
-            size: 22,
-          );
+          return IconThemeData(color: selected ? primary : textSecondary,
+            size: focus ? 26 : 22);
         }),
       ),
       inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: surfaceElevated,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: border),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: border),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: primary, width: 1.6),
-        ),
+        filled: true, fillColor: surfaceElevated,
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(radius),
+          borderSide: BorderSide(color: border)),
+        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(radius),
+          borderSide: BorderSide(color: border)),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(radius),
+          borderSide: BorderSide(color: primary, width: 1.8)),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          backgroundColor: primary,
-          foregroundColor: isDark ? const Color(0xFF041016) : Colors.white,
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
-          textStyle: const TextStyle(fontWeight: FontWeight.w700),
+          minimumSize: Size(0, focus ? 54 : 44),
+          backgroundColor: primary, foregroundColor: fg,
+          padding: EdgeInsets.symmetric(horizontal: 20, vertical: focus ? 18 : 14),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius)),
+          textStyle: TextStyle(fontWeight: FontWeight.w800, fontSize: base),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          foregroundColor: textPrimary,
-          side: BorderSide(color: border),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
+          minimumSize: Size(0, focus ? 52 : 42),
+          foregroundColor: textPrimary, side: BorderSide(color: border),
+          padding: EdgeInsets.symmetric(horizontal: 18, vertical: focus ? 16 : 12),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius)),
         ),
       ),
       textTheme: TextTheme(
-        headlineMedium: TextStyle(
-          color: textPrimary,
-          fontWeight: FontWeight.w800,
-          letterSpacing: -0.4,
-        ),
-        titleLarge: TextStyle(color: textPrimary, fontWeight: FontWeight.w700),
-        titleMedium: TextStyle(color: textPrimary, fontWeight: FontWeight.w700),
-        bodyLarge: TextStyle(color: textPrimary),
-        bodyMedium: TextStyle(color: textSecondary),
-        labelSmall: TextStyle(color: textSecondary),
+        headlineMedium: TextStyle(color: textPrimary, fontSize: focus ? 30 : 28,
+          fontWeight: FontWeight.w900, letterSpacing: -0.4),
+        titleLarge: TextStyle(color: textPrimary, fontSize: focus ? 23 : 20, fontWeight: FontWeight.w800),
+        titleMedium: TextStyle(color: textPrimary, fontSize: focus ? 19 : 16, fontWeight: FontWeight.w700),
+        bodyLarge: TextStyle(color: textPrimary, fontSize: base),
+        bodyMedium: TextStyle(color: textSecondary, fontSize: focus ? 16 : 14),
+        labelSmall: TextStyle(color: textSecondary, fontSize: focus ? 13 : 11),
       ),
     );
   }
 }
 
 class TurboThemes {
-  static const List<TurboThemeSpec> all = [
-    TurboThemeSpec(
-      id: TurboThemeId.turboNeon,
-      nameAr: 'نيون التربو',
-      nameEn: 'Turbo Neon',
-      subtitleAr: 'أزرق كهربائي وسيان بطابع السرعة الفائقة',
-      subtitleEn: 'Electric cyan & deep space speed aesthetic',
-      brightness: Brightness.dark,
-      background: Color(0xFF060B18),
-      surface: Color(0xFF0E172C),
-      surfaceElevated: Color(0xFF15223E),
-      primary: Color(0xFF00F0FF),
-      secondary: Color(0xFF3B82F6),
-      accent: Color(0xFFA855F7),
-      textPrimary: Color(0xFFF3F7FF),
-      textSecondary: Color(0xFF94A3C8),
-      border: Color(0xFF1E3258),
-      danger: Color(0xFFFF4D6D),
-      success: Color(0xFF10E89A),
-    ),
-    TurboThemeSpec(
-      id: TurboThemeId.amoledBlack,
-      nameAr: 'أسود AMOLED خالص',
-      nameEn: 'AMOLED Pitch Black',
-      subtitleAr: 'أسود نقي 100% لتوفير البطارية والأناقة',
-      subtitleEn: 'Pure #000000 OLED black for battery efficiency',
-      brightness: Brightness.dark,
-      background: Color(0xFF000000),
-      surface: Color(0xFF0B0D12),
-      surfaceElevated: Color(0xFF141821),
-      primary: Color(0xFF22D3EE),
-      secondary: Color(0xFF0EA5E9),
-      accent: Color(0xFF34D399),
-      textPrimary: Color(0xFFFFFFFF),
-      textSecondary: Color(0xFF8C96A8),
-      border: Color(0xFF1F2633),
-      danger: Color(0xFFF43F5E),
-      success: Color(0xFF22C55E),
-    ),
-    TurboThemeSpec(
-      id: TurboThemeId.arcticMinimal,
-      nameAr: 'أبيض زجاجي فاخر',
-      nameEn: 'Arctic Minimal',
-      subtitleAr: 'تصميم فاتح نظيف وبسيط فائق الوضوح',
-      subtitleEn: 'Ultra-clean porcelain & frosted glass precision',
-      brightness: Brightness.light,
-      background: Color(0xFFF2F6FC),
-      surface: Color(0xFFFFFFFF),
-      surfaceElevated: Color(0xFFE9F0FA),
-      primary: Color(0xFF0066FF),
-      secondary: Color(0xFF0EA5E9),
-      accent: Color(0xFF6366F1),
-      textPrimary: Color(0xFF0F172A),
-      textSecondary: Color(0xFF52627A),
-      border: Color(0xFFD5E0F0),
-      danger: Color(0xFFDC2626),
-      success: Color(0xFF059669),
-    ),
-    TurboThemeSpec(
-      id: TurboThemeId.emeraldRoyale,
-      nameAr: 'زمردي فخم',
-      nameEn: 'Emerald Royale',
-      subtitleAr: 'أخضر زمردي داكن مع لمسات ذهبية راقية',
-      subtitleEn: 'Deep emerald velvet with champagne gold highlights',
-      brightness: Brightness.dark,
-      background: Color(0xFF05110D),
-      surface: Color(0xFF0B1F18),
-      surfaceElevated: Color(0xFF132E24),
-      primary: Color(0xFF10B981),
-      secondary: Color(0xFFF59E0B),
-      accent: Color(0xFF34D399),
-      textPrimary: Color(0xFFECFDF5),
-      textSecondary: Color(0xFF8EB8A7),
-      border: Color(0xFF1D4436),
-      danger: Color(0xFFFB7185),
-      success: Color(0xFF34D399),
-    ),
-    TurboThemeSpec(
-      id: TurboThemeId.solarVelocity,
-      nameAr: 'شفق السرعة',
-      nameEn: 'Solar Velocity',
-      subtitleAr: 'تدرجات برتقالي وأرجواني جريئة مليئة بالطاقة',
-      subtitleEn: 'High-energy sunset orange & magenta gradients',
-      brightness: Brightness.dark,
-      background: Color(0xFF110814),
-      surface: Color(0xFF1D0F24),
-      surfaceElevated: Color(0xFF2B1736),
-      primary: Color(0xFFFF6B2B),
-      secondary: Color(0xFFD946EF),
-      accent: Color(0xFFFACC15),
-      textPrimary: Color(0xFFFFF7F0),
-      textSecondary: Color(0xFFC4A2CE),
-      border: Color(0xFF3F214F),
-      danger: Color(0xFFFF3B5C),
-      success: Color(0xFF2DD4BF),
-    ),
-  ];
+  static const List<TurboThemeId> ids = TurboThemeId.values;
+  static List<TurboThemeSpec> get all => ids
+      .map((id) => byId(id, brightness: Brightness.dark)).toList(growable: false);
 
-  static TurboThemeSpec byId(TurboThemeId id) =>
-      all.firstWhere((t) => t.id == id, orElse: () => all.first);
+  static TurboThemeSpec byId(TurboThemeId id, {Brightness brightness = Brightness.dark}) {
+    final dark = brightness == Brightness.dark;
+    switch (id) {
+      case TurboThemeId.turboNight:
+        return TurboThemeSpec(id:id, nameAr:'توربو ليلي', nameEn:'Turbo Night',
+          subtitleAr:'أسود عميق ونيون سماوي وقنوات مضيئة', subtitleEn:'Deep black, cyan neon and glowing transfer lanes',
+          brightness:brightness, background:dark?const Color(0xFF05090D):const Color(0xFFF2FAFC),
+          surface:dark?const Color(0xFF0C151B):const Color(0xFFFFFFFF),
+          surfaceElevated:dark?const Color(0xFF14242D):const Color(0xFFE3F4F8),
+          primary:dark?const Color(0xFF00E5FF):const Color(0xFF007F91),
+          secondary:dark?const Color(0xFF00A8CC):const Color(0xFF00A0B8),
+          accent:const Color(0xFF8BFAFF),
+          textPrimary:dark?const Color(0xFFF1FCFF):const Color(0xFF102A32),
+          textSecondary:dark?const Color(0xFF9AB8C0):const Color(0xFF526E76),
+          border:dark?const Color(0xFF1D3B46):const Color(0xFFB9DDE4),
+          danger:const Color(0xFFFF526B),success:const Color(0xFF18C995));
+      case TurboThemeId.nileSands:
+        return TurboThemeSpec(id:id,nameAr:'رمال النيل',nameEn:'Nile Sands',
+          subtitleAr:'ذهبي رملي وأخضر نيل هادئ وبطاقات دافئة',subtitleEn:'Warm sand gold and calm Nile green',
+          brightness:brightness,background:dark?const Color(0xFF17160F):const Color(0xFFFAF5E9),
+          surface:dark?const Color(0xFF242319):const Color(0xFFFFFCF4),
+          surfaceElevated:dark?const Color(0xFF333021):const Color(0xFFF0E5CC),
+          primary:dark?const Color(0xFFD9B45B):const Color(0xFF98702A),
+          secondary:dark?const Color(0xFF58A88C):const Color(0xFF287A60),
+          accent:const Color(0xFFE7C77A),
+          textPrimary:dark?const Color(0xFFF8F0D9):const Color(0xFF332D1F),
+          textSecondary:dark?const Color(0xFFC0B48F):const Color(0xFF74694F),
+          border:dark?const Color(0xFF51472D):const Color(0xFFE1D3B5),
+          danger:const Color(0xFFC94A43),success:const Color(0xFF36866A));
+      case TurboThemeId.hamzaRocket:
+        return TurboThemeSpec(id:id,nameAr:'صاروخ حمزة',nameEn:'Hamza Rocket',
+          subtitleAr:'كحلي وبرتقالي ناري ومراحل إقلاع',subtitleEn:'Navy, flame orange and launch-stage energy',
+          brightness:brightness,background:dark?const Color(0xFF081326):const Color(0xFFF0F5FC),
+          surface:dark?const Color(0xFF10213A):const Color(0xFFFFFFFF),
+          surfaceElevated:dark?const Color(0xFF193252):const Color(0xFFE4ECF8),
+          primary:dark?const Color(0xFFFF762E):const Color(0xFFD94C0C),
+          secondary:dark?const Color(0xFF3B82F6):const Color(0xFF245EB4),
+          accent:const Color(0xFFFFB347),
+          textPrimary:dark?const Color(0xFFF3F7FF):const Color(0xFF14233B),
+          textSecondary:dark?const Color(0xFFA6B8D2):const Color(0xFF5C6D85),
+          border:dark?const Color(0xFF294568):const Color(0xFFC8D5E8),
+          danger:const Color(0xFFFF4B4B),success:const Color(0xFF24C78B),rocket:true);
+      case TurboThemeId.crystalGlass:
+        return TurboThemeSpec(id:id,nameAr:'زجاج كريستال',nameEn:'Crystal Glass',
+          subtitleAr:'طبقات شفافة وحواف مضيئة وألوان حسب نوع الملف',subtitleEn:'Translucent glass surfaces and luminous edges',
+          brightness:brightness,background:dark?const Color(0xFF101725):const Color(0xFFEAF2FA),
+          surface:dark?const Color(0xCC25364A):const Color(0xDDFEFFFF),
+          surfaceElevated:dark?const Color(0xDD30465C):const Color(0xCCFFFFFF),
+          primary:dark?const Color(0xFF77D7FF):const Color(0xFF1879B9),
+          secondary:dark?const Color(0xFFB69CFF):const Color(0xFF7654BD),
+          accent:const Color(0xFF65E7D2),
+          textPrimary:dark?const Color(0xFFF5FAFF):const Color(0xFF172B40),
+          textSecondary:dark?const Color(0xFFB8C9DA):const Color(0xFF5B7188),
+          border:dark?const Color(0x668EDBFF):const Color(0x887AAFD2),
+          danger:const Color(0xFFFF6685),success:const Color(0xFF35CDA8),glass:true);
+      case TurboThemeId.focus:
+        return TurboThemeSpec(id:id,nameAr:'وضع التركيز',nameEn:'Focus',
+          subtitleAr:'أبيض وأسود بسيط وأزرار كبيرة وتباين عالٍ',subtitleEn:'Minimal monochrome, large controls and high contrast',
+          brightness:brightness,background:dark?const Color(0xFF000000):const Color(0xFFFFFFFF),
+          surface:dark?const Color(0xFF111111):const Color(0xFFF5F5F5),
+          surfaceElevated:dark?const Color(0xFF202020):const Color(0xFFEAEAEA),
+          primary:dark?const Color(0xFFFFFFFF):const Color(0xFF000000),
+          secondary:dark?const Color(0xFFBDBDBD):const Color(0xFF333333),
+          accent:dark?const Color(0xFFFFFFFF):const Color(0xFF000000),
+          textPrimary:dark?const Color(0xFFFFFFFF):const Color(0xFF000000),
+          textSecondary:dark?const Color(0xFFE0E0E0):const Color(0xFF333333),
+          border:dark?const Color(0xFF777777):const Color(0xFF777777),
+          danger:const Color(0xFFB00020),success:dark?const Color(0xFFB7F7C8):const Color(0xFF176B32),focus:true);
+    }
+  }
 }
