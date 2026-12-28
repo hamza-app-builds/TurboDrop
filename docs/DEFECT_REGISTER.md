@@ -310,4 +310,5 @@ These IDs are additive. Preserve TD-001 through TD-030 unchanged; do not infer o
 - Required behavior: optional compression levels, preview of expected output size and estimated duration, and per-file measured ratio before sending.
 - Required fix: type-aware codecs with lossless default; never recompress already-compressed media without explicit lossy consent; bounded CPU/RAM/temp storage; cancellation and original preservation.
 - Acceptance: representative document/image/audio/video/archive corpus; report original/compressed bytes, ratio, wall time, CPU/RAM and quality/integrity; verify round-trip hashes for lossless modes and clear warnings for lossy modes.
-- Status: [ ] OPEN — current heuristics are not evidence of a working universal compression pipeline.
+- Implementation slice: `lib/engine/smart_compression.dart` adds measured lossless GZip preview for generic bytes, preserves originals when output is not smaller, bypasses known pre-compressed formats, validates levels, and estimates transfer time only when a link rate is supplied. Tests cover byte-exact round-trip and measured size. This is not universal multimedia transcoding or a corpus-wide best-compression guarantee.
+- Status: [~] PARTIAL — lossless generic compression primitive and tests added; media codecs, broad corpus benchmarks, UI preview and device performance remain open.
