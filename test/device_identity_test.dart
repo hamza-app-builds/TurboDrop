@@ -20,7 +20,7 @@ void main() {
       expect(second.deviceId, first.deviceId);
       expect(second.fingerprint, first.fingerprint);
       expect(second.publicKey, first.publicKey);
-      expect(storage.values, contains(DeviceIdentityStore.storageKey));
+      expect(storage.values.containsKey(DeviceIdentityStore.storageKey), isTrue);
     });
 
     test('signatures verify and reject transcript substitution', () async {
@@ -65,7 +65,7 @@ void main() {
       final store = DeviceIdentityStore(storage: storage, random: Random(7));
       final first = await store.loadOrCreate();
       await store.forgetIdentity();
-      expect(storage.values, isNot(contains(DeviceIdentityStore.storageKey)));
+      expect(storage.values.containsKey(DeviceIdentityStore.storageKey), isFalse);
 
       final replacement = await DeviceIdentityStore(
         storage: storage,
