@@ -56,6 +56,21 @@ class DeviceStorageOverview {
       totalBytes <= 0 ? 0.0 : (usedBytes / totalBytes).clamp(0.0, 1.0);
 }
 
+class DeviceTelemetrySnapshot {
+  const DeviceTelemetrySnapshot({
+    required this.batteryPercent,
+    required this.batteryTemperatureC,
+    required this.thermalPressure,
+    required this.thermalState,
+  });
+
+  final int? batteryPercent;
+  final double? batteryTemperatureC;
+  /// Platform-reported normalized thermal pressure: 0 cool, 1 critical.
+  final double thermalPressure;
+  final String thermalState;
+}
+
 class DeviceFileEntry {
   const DeviceFileEntry({
     required this.name,
@@ -684,6 +699,27 @@ class NativePlatformBridge {
       } catch (_) {}
     }
     return null;
+  }
+
+  static Future<DeviceTelemetrySnapshot?> loadDeviceTelemetry() async {
+    if (kIsWeb) return null;
+    try {
+      final map = await _channel.invokeMapMethod<String, dynamic>(
+        'getDeviceTelemetry',
+      );
+      if (map == null) return null;
+      final battery = map['batteryPercent'] as num?;
+      final temperature = map['batteryTemperatureC'] as num?;
+      final thermal = map['thermalPressure'] as num?;
+      return DeviceTelemetrySnapshot(
+        batteryPercent: battery?.toInt(),
+        batteryTemperatureC: temperature?.toDouble(),
+        thermalPressure: (thermal?.toDouble() ?? 0).clamp(0, 1).toDouble(),
+        thermalState: (map['thermalState'] ?? 'unavailable').toString(),
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<String?> scanQrCode({
