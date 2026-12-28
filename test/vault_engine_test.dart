@@ -254,6 +254,138 @@ void main() {
     },
   );
 
+  test('legacy TDV2 vault entries and index are streamed, authenticated, and migrated to TDV3', () async {
+    final tempDir = await Directory.systemTemp.createTemp('td_vault_migrate_v2');
+    addTearDown(() async {
+      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+    });
+    final vaultDir = Directory(tempDir.path + '/vault');
+    await vaultDir.create(recursive: true);
+    const pin = '2468';
+    final payload = Uint8List.fromList(
+      List<int>.generate(420 * 1024, (i) => (i * 7 + 11) & 0xFF),
+    );
+    final legacyEntry = VaultEntry(
+      id: 'legacy_entry',
+      fileName: 'legacy-video.mp4',
+      originalPath: 'legacy://video',
+      sizeBytes: payload.length,
+      addedAtIso: DateTime.utc(2025).toIso8601String(),
+      mediaKind: VaultMediaKind.video,
+      nonceHex: 'legacy',
+      isDecoy: false,
+    );
+    final legacyBlob = await TurboVaultCipher.encryptBytes(
+      plainBytes: payload,
+      pin: pin,
+    );
+    final legacyIndex = await TurboVaultCipher.encryptBytes(
+      plainBytes: Uint8List.fromList(
+        utf8.encode(jsonEncode([legacyEntry.toJson()])),
+      ),
+      pin: pin,
+    );
+    final blobFile = File(vaultDir.path + '/legacy_entry.tdv');
+    final indexFile = File(vaultDir.path + '/vault_main_index.tdv2');
+    await blobFile.writeAsBytes(legacyBlob, flush: true);
+    await indexFile.writeAsBytes(legacyIndex, flush: true);
+
+    final keyStore = InMemoryVaultMasterKeyStore();
+    final engine = VaultEngine(keyStore: keyStore);
+    addTearDown(engine.dispose);
+    await engine.initialize(rootDir: vaultDir.path, pin: pin);
+    final entries = await engine.loadEntries(decoyMode: false, pin: pin);
+    expect(entries.map((entry) => entry.id), ['legacy_entry']);
+
+    final migratedBlob = await blobFile.readAsBytes();
+    final migratedIndex = await indexFile.readAsBytes();
+    expect(utf8.decode(migratedBlob.sublist(0, 4)), 'TDV3');
+    expect(utf8.decode(migratedIndex.sublist(0, 4)), 'TDV3');
+    final deviceKey = await keyStore.readKey();
+    expect(deviceKey, hasLength(32));
+    expect(
+      await TurboVaultCipher.decryptBytes(
+        containerBytes: migratedBlob,
+        pin: pin,
+        deviceKey: deviceKey,
+      ),
+      equals(payload),
+    );
+    final migratedIndexPlain = await TurboVaultCipher.decryptBytes(
+      containerBytes: migratedIndex,
+      pin: pin,
+      deviceKey: deviceKey,
+    );
+    expect(
+      (jsonDecode(utf8.decode(migratedIndexPlain)) as List).single['id'],
+      'legacy_entry',
+    );
+
+    final restarted = VaultEngine(keyStore: keyStore);
+    addTearDown(restarted.dispose);
+    await restarted.initialize(rootDir: vaultDir.path, pin: pin);
+    expect(
+      (await restarted.loadEntries(decoyMode: false, pin: pin)).single.id,
+      'legacy_entry',
+    );
+    expect(
+      await restarted.decryptBytesInMemory(entry: entries.single, pin: pin),
+      equals(payload),
+    );
+  });
+
+  test('truncated legacy TDV2 entry is preserved and migration fails closed', () async {
+    final tempDir = await Directory.systemTemp.createTemp('td_vault_migrate_truncated');
+    addTearDown(() async {
+      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+    });
+    final vaultDir = Directory(tempDir.path + '/vault');
+    await vaultDir.create(recursive: true);
+    const pin = '8642';
+    final payload = Uint8List.fromList(List<int>.generate(1024, (i) => i & 0xFF));
+    final legacyEntry = VaultEntry(
+      id: 'truncated_entry',
+      fileName: 'legacy.bin',
+      originalPath: 'legacy://binary',
+      sizeBytes: payload.length,
+      addedAtIso: DateTime.utc(2025).toIso8601String(),
+      mediaKind: VaultMediaKind.document,
+      nonceHex: 'legacy',
+      isDecoy: false,
+    );
+    final completeBlob = await TurboVaultCipher.encryptBytes(
+      plainBytes: payload,
+      pin: pin,
+    );
+    final truncatedBlob = Uint8List.fromList(
+      completeBlob.sublist(0, TurboVaultCipher.headerLength),
+    );
+    final blobFile = File(vaultDir.path + '/truncated_entry.tdv');
+    await blobFile.writeAsBytes(truncatedBlob, flush: true);
+    final indexBytes = await TurboVaultCipher.encryptBytes(
+      plainBytes: Uint8List.fromList(
+        utf8.encode(jsonEncode([legacyEntry.toJson()])),
+      ),
+      pin: pin,
+    );
+    await File(vaultDir.path + '/vault_main_index.tdv2')
+        .writeAsBytes(indexBytes, flush: true);
+
+    final engine = VaultEngine(keyStore: InMemoryVaultMasterKeyStore());
+    addTearDown(engine.dispose);
+    await engine.initialize(rootDir: vaultDir.path, pin: pin);
+    await expectLater(
+      () => engine.loadEntries(decoyMode: false, pin: pin),
+      throwsA(isA<FormatException>()),
+    );
+    expect(await blobFile.readAsBytes(), equals(truncatedBlob));
+    final leftovers = await vaultDir
+        .list(followLinks: false)
+        .where((entity) => entity.path.endsWith('.tmp'))
+        .toList();
+    expect(leftovers, isEmpty);
+  });
+
   test('biometric prompt alone cannot unlock a PIN-derived vault key', () async {
     final controller = AppController(
       autoStartServer: false,
