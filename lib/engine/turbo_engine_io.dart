@@ -667,9 +667,17 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 12)
-      // Keep a little headroom beyond the negotiated lanes for status,
-      // secure-session bootstrap, and commit requests without starving lanes.
       ..maxConnectionsPerHost = max(32, concurrency * 2 + 2);
+    // Dart's per-client pool can bottleneck parallel uploads on some runtimes.
+    // Give each negotiated lane its own one-connection pool, then reuse that
+    // lane connection for subsequent batches.
+    final laneClients = List<HttpClient>.generate(
+      concurrency,
+      (_) => HttpClient()
+        ..connectionTimeout = const Duration(seconds: 12)
+        ..maxConnectionsPerHost = 1,
+      growable: false,
+    );
 
     var secureSessionEstablished = false;
     try {
@@ -810,7 +818,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
                   'http://${peer.ip}:${peer.port}/api/turbodrop/upload-chunk'
                   '?uploadId=$uploadId&chunk=$chunkIdx&crc32=$crc',
                 );
-                final req = await client.postUrl(uri);
+                final req = await laneClients[offsetIdx].postUrl(uri);
                 if (peer.sessionToken.isNotEmpty) {
                   req.headers.set('X-Turbo-Token', peer.sessionToken);
                 }
@@ -970,6 +978,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
       return RealSendResult(success: false, errorMessage: e.toString());
     } finally {
       _pausedTransfers.remove(uploadId);
+      for (final laneClient in laneClients) {
+        laneClient.close(force: true);
+      }
       client.close(force: true);
     }
   }
