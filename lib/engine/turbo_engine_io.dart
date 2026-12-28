@@ -667,7 +667,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 12)
-      ..maxConnectionsPerHost = concurrency + 2;
+      // Keep a little headroom beyond the negotiated lanes for status,
+      // secure-session bootstrap, and commit requests without starving lanes.
+      ..maxConnectionsPerHost = max(32, concurrency * 2 + 2);
 
     var secureSessionEstablished = false;
     try {
