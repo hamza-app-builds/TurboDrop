@@ -36,6 +36,7 @@ class TransferNetworkSnapshot {
     this.roundTripMs,
     this.packetLossPercent,
     this.thermalPressure = 0,
+    this.batteryPercent,
     this.internetBusy = false,
   });
 
@@ -45,6 +46,8 @@ class TransferNetworkSnapshot {
   final double? packetLossPercent;
   /// 0 = cool, 1 = severe thermal pressure.
   final double thermalPressure;
+  /// Measured device battery percentage; null when the platform does not expose it.
+  final int? batteryPercent;
   /// True only when the user/device has an actual signal that other traffic
   /// is active. Do not infer this from a single speed estimate.
   final bool internetBusy;
@@ -86,6 +89,7 @@ class TransferPolicy {
     final loss = (network.packetLossPercent ?? 0).clamp(0, 100).toDouble();
     final rtt = network.roundTripMs;
     final thermal = network.thermalPressure.clamp(0, 1).toDouble();
+    final battery = network.batteryPercent?.clamp(0, 100);
 
     // Back off quickly on congestion/heat. These are app-level limits only.
     if (loss >= 5 || (rtt != null && rtt >= 250)) {
@@ -94,6 +98,12 @@ class TransferPolicy {
       priorityCap = priorityCap < 4 ? priorityCap : 4;
     } else if (thermal >= 0.6) {
       priorityCap = priorityCap < 6 ? priorityCap : 6;
+    }
+
+    if (battery != null && battery <= 10) {
+      priorityCap = priorityCap < 2 ? priorityCap : 2;
+    } else if (battery != null && battery <= 20) {
+      priorityCap = priorityCap < 4 ? priorityCap : 4;
     }
 
     if (priority == TransferPriority.internetFirst && network.internetBusy) {
@@ -115,6 +125,7 @@ class TransferPolicy {
     final hasLiveTelemetry = network.roundTripMs != null ||
         network.packetLossPercent != null ||
         network.thermalPressure > 0 ||
+        network.batteryPercent != null ||
         network.internetBusy;
     final telemetryNote = hasLiveTelemetry
         ? 'available live telemetry was applied'
