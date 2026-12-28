@@ -177,7 +177,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Acceptance: Android/iOS migration matrix and tests per category.
 - Status: [ ] OPEN
 
-### TD-024 — Trusted auto-accept defaults to true and must be audited
+### TD-024 — Trusted auto-accept is not backed by verified peer identity
 - Severity: HIGH
 - Evidence (rechecked 2026-12-28): `lib/state/app_controller.dart` initializes `_trustedAutoAccept = false`; `setTrustedAutoAccept` unconditionally keeps it false. The prior statement that it defaults to true was stale. Full enforcement at every receive/approval entry point has not been proven.
 - Mitigation: default is fail-closed; setter refuses to enable auto-accept; settings switch is disabled and explains the security limitation.
@@ -224,10 +224,10 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 
 ### TD-030 — No single enforced quality gate / permanent defect ledger existed
 - Severity: HIGH (process)
-- Evidence: `docs/DEFECT_REGISTER.md` was absent when checked on the working branch.
-- Required fix: maintain this register and `docs/QUALITY_GATE.md` in the branch; every issue gets root cause, files, severity, fix commit, test, CI run and device evidence. Reopened issues retain their original IDs.
+- Evidence: `docs/DEFECT_REGISTER.md` and `docs/QUALITY_GATE.md` now exist on the hardening branch, but there is not yet an automated or mandatory PR checklist that blocks closure without evidence.
+- Required fix: maintain both documents; every issue gets root cause, files, severity, fix commit, test, CI run and device evidence. Reopened issues retain their original IDs.
 - Acceptance: PR checklist blocks closure without evidence; no duplicate rediscovery and no "complete" claim while critical/high issues remain open.
-- Status: [~] IN PROGRESS — this register is being established
+- Status: [~] PARTIAL — permanent register and quality-gate documents are committed; enforced PR closure gate remains open.
 
 ## Previously reported fixes — track them, do not rediscover as new issues
 These are not declared closed until their tests and evidence are attached to the final branch:
