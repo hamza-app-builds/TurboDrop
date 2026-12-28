@@ -219,6 +219,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
       final plain = await TurboVaultCipher.decryptBytes(
         containerBytes: enc,
         pin: pin,
+        deviceKey: _vaultMasterKey,
       );
       final raw = jsonDecode(utf8.decode(plain)) as List<dynamic>;
       for (final item in raw) {
@@ -241,7 +242,11 @@ class _IoVaultEngine implements VaultEngineDelegate {
     final plain = Uint8List.fromList(
       utf8.encode(jsonEncode(_entries.map((e) => e.toJson()).toList())),
     );
-    final enc = await TurboVaultCipher.encryptBytes(plainBytes: plain, pin: pin);
+    final enc = await TurboVaultCipher.encryptBytes(
+      plainBytes: plain,
+      pin: pin,
+      deviceKey: _vaultMasterKey,
+    );
     await _indexFile(decoyMode).writeAsBytes(enc, flush: true);
   }
 
@@ -293,8 +298,13 @@ class _IoVaultEngine implements VaultEngineDelegate {
       final headerBytes = await raf.read(TurboVaultCipher.headerLength);
       final meta = TurboVaultCipher.parseHeader(headerBytes);
       final totalLen = meta.plainLength;
+      final fileSecret = TurboVaultCipher.vaultSecret(
+        pin: _activePin,
+        formatVersion: meta.formatVersion,
+        deviceKey: _vaultMasterKey,
+      );
       final fileKey = await TurboVaultCipher.deriveKey(
-        secret: _activePin,
+        secret: fileSecret,
         salt: meta.salt,
       );
 
@@ -436,7 +446,15 @@ class _IoVaultEngine implements VaultEngineDelegate {
     final baseNonce8 = TurboVaultCipher.randomBytes(
       TurboVaultCipher.baseNonceLength,
     );
-    final fileKey = await TurboVaultCipher.deriveKey(secret: pin, salt: salt);
+    final fileSecret = TurboVaultCipher.vaultSecret(
+      pin: pin,
+      formatVersion: 3,
+      deviceKey: _vaultMasterKey,
+    );
+    final fileKey = await TurboVaultCipher.deriveKey(
+      secret: fileSecret,
+      salt: salt,
+    );
     final dst = _entryFile(id);
     final totalSize = await src.length();
 
@@ -449,6 +467,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
           salt: salt,
           baseNonce8: baseNonce8,
           plainLength: totalSize,
+          formatVersion: 3,
         ),
       );
       if (totalSize == 0) {
@@ -515,6 +534,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
     final enc = await TurboVaultCipher.encryptBytes(
       plainBytes: plainBytes,
       pin: pin,
+      deviceKey: _vaultMasterKey,
     );
     await _entryFile(id).writeAsBytes(enc, flush: true);
 
@@ -547,6 +567,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
       return await TurboVaultCipher.decryptBytes(
         containerBytes: enc,
         pin: pin,
+        deviceKey: _vaultMasterKey,
       );
     } catch (_) {
       return null;
@@ -601,8 +622,13 @@ class _IoVaultEngine implements VaultEngineDelegate {
     try {
       final headerBytes = await raf.read(TurboVaultCipher.headerLength);
       final meta = TurboVaultCipher.parseHeader(headerBytes);
+      final fileSecret = TurboVaultCipher.vaultSecret(
+        pin: pin,
+        formatVersion: meta.formatVersion,
+        deviceKey: _vaultMasterKey,
+      );
       final fileKey = await TurboVaultCipher.deriveKey(
-        secret: pin,
+        secret: fileSecret,
         salt: meta.salt,
       );
 
