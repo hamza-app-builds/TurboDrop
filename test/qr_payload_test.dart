@@ -10,7 +10,7 @@ void main() {
       deviceName: 'Receiver',
       role: 'receive',
       speedProfile: SpeedProfile.turboStandard,
-      sessionToken: 'receiver-session-token',
+      pairingTicket: 'receiver-one-use-ticket',
     );
     const sender = TurboQrPayload(
       ip: '192.168.1.21',
@@ -18,7 +18,7 @@ void main() {
       deviceName: 'Sender',
       role: 'send',
       speedProfile: SpeedProfile.hyperTurbo,
-      sessionToken: 'sender-session-token',
+      pairingTicket: 'sender-one-use-ticket',
     );
 
     final parsedReceiver = TurboQrPayload.tryParse(receiver.encode());
@@ -27,10 +27,13 @@ void main() {
     expect(parsedReceiver?.isSenderQr, isFalse);
     expect(parsedReceiver?.ip, receiver.ip);
     expect(parsedReceiver?.port, receiver.port);
-    expect(parsedReceiver?.sessionToken, receiver.sessionToken);
+    expect(parsedReceiver?.pairingTicket, receiver.pairingTicket);
+    expect(receiver.encode(), isNot(contains('tok=')));
+    expect(receiver.encode(), contains('ticket='));
     expect(parsedSender?.isSenderQr, isTrue);
     expect(parsedSender?.ip, sender.ip);
-    expect(parsedSender?.sessionToken, sender.sessionToken);
+    expect(parsedSender?.pairingTicket, sender.pairingTicket);
+    expect(sender.encode(), isNot(contains('tok=')));
   });
 
   test('rejects invalid role, IPv4 address, and port', () {
