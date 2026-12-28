@@ -68,6 +68,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
       await dir.create(recursive: true);
     }
     _rootDir = dir;
+    await _recoverVaultMigrationArtifacts(dir);
 
     // Fail closed if secure storage is unavailable. Never fall back to a PIN-only
     // key for TDV3 data or silently replace a missing device master key.
@@ -202,7 +203,9 @@ class _IoVaultEngine implements VaultEngineDelegate {
     }
   }
 
-  /// Loads and decrypts the AES-256-GCM encrypted index for [decoyMode].
+  /// Loads the encrypted index and upgrades legacy TDV2 entries in place.
+  /// Each blob is streamed through bounded 256 KB buffers and replaced only
+  /// after every destination chunk has been re-authenticated.
   Future<void> _loadEncryptedIndex({
     required String pin,
     required bool decoyMode,
@@ -213,22 +216,245 @@ class _IoVaultEngine implements VaultEngineDelegate {
     if (_rootDir == null) return;
     final idxFile = _indexFile(decoyMode);
     if (!await idxFile.exists()) return;
+
+    late Uint8List encryptedIndex;
+    late Uint8List plainIndex;
+    late List<dynamic> rawEntries;
+    late int indexVersion;
     try {
-      final enc = await idxFile.readAsBytes();
-      final plain = await TurboVaultCipher.decryptBytes(
-        containerBytes: enc,
+      encryptedIndex = await idxFile.readAsBytes();
+      indexVersion = TurboVaultCipher.parseHeader(encryptedIndex).formatVersion;
+      plainIndex = await TurboVaultCipher.decryptBytes(
+        containerBytes: encryptedIndex,
         pin: pin,
         deviceKey: _vaultMasterKey,
       );
-      final raw = jsonDecode(utf8.decode(plain)) as List<dynamic>;
-      for (final item in raw) {
-        if (item is Map<String, dynamic>) {
-          _entries.add(VaultEntry.fromJson(item));
-        }
+      rawEntries = jsonDecode(utf8.decode(plainIndex)) as List<dynamic>;
+    } catch (_) {
+      // Wrong PIN or corrupt index: do not expose partially decoded metadata.
+      _entries.clear();
+      return;
+    }
+
+    for (final item in rawEntries) {
+      if (item is Map<String, dynamic>) {
+        _entries.add(VaultEntry.fromJson(item));
+      }
+    }
+
+    var migratedAnyEntry = false;
+    try {
+      for (final entry in List<VaultEntry>.from(_entries)) {
+        final migrated = await _migrateLegacyEntryToTdv3(
+          entry: entry,
+          pin: pin,
+        );
+        migratedAnyEntry = migratedAnyEntry || migrated;
+      }
+      // The index is rewritten only after all existing legacy blobs were
+      // migrated. If interrupted, a mixed TDV2/TDV3 set remains readable.
+      if (migratedAnyEntry || indexVersion == 2) {
+        await _saveEncryptedIndex(pin: pin, decoyMode: decoyMode);
       }
     } catch (_) {
-      // Wrong PIN or corrupted index -> refuse silently without leaking metadata!
       _entries.clear();
+      rethrow;
+    }
+  }
+
+  Future<void> _recoverVaultMigrationArtifacts(Directory dir) async {
+    await for (final entity in dir.list(followLinks: false)) {
+      if (entity is! File) continue;
+      final name = entity.uri.pathSegments.isEmpty
+          ? entity.path
+          : entity.uri.pathSegments.last;
+      if (name.endsWith('.tdv2-backup')) {
+        final targetPath = entity.path.substring(
+          0,
+          entity.path.length - '.tdv2-backup'.length,
+        );
+        final target = File(targetPath);
+        if (!await target.exists()) {
+          await entity.rename(targetPath);
+          continue;
+        }
+        final targetRaf = await target.open();
+        late int targetVersion;
+        try {
+          targetVersion = TurboVaultCipher.parseHeader(
+            await targetRaf.read(TurboVaultCipher.headerLength),
+          ).formatVersion;
+        } finally {
+          await targetRaf.close();
+        }
+        if (targetVersion != 2 && targetVersion != 3) {
+          throw StateError('Vault migration recovery found an unknown target format.');
+        }
+        // If the target is valid TDV2, the original never moved; if it is TDV3,
+        // the replacement completed. In either case the backup is redundant.
+        await entity.delete();
+      } else if (name.contains('.tdv3-migration-') && name.endsWith('.tmp')) {
+        await entity.delete();
+      }
+    }
+  }
+
+  Future<void> _replaceVaultFileAtomically({
+    required File temporary,
+    required File target,
+  }) async {
+    final backup = File(target.path + '.tdv2-backup');
+    if (await backup.exists()) {
+      throw StateError('Unrecovered vault migration backup exists.');
+    }
+    final hadTarget = await target.exists();
+    if (hadTarget) await target.rename(backup.path);
+    try {
+      await temporary.rename(target.path);
+    } catch (_) {
+      if (hadTarget && await backup.exists() && !await target.exists()) {
+        await backup.rename(target.path);
+      }
+      rethrow;
+    }
+    if (hadTarget && await backup.exists()) {
+      await backup.delete();
+    }
+  }
+
+  bool _sameVaultBytes(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    var difference = 0;
+    for (var i = 0; i < a.length; i++) {
+      difference |= a[i] ^ b[i];
+    }
+    return difference == 0;
+  }
+
+  Future<bool> _migrateLegacyEntryToTdv3({
+    required VaultEntry entry,
+    required String pin,
+  }) async {
+    if (_rootDir == null) return false;
+    final deviceKey = _vaultMasterKey;
+    if (deviceKey == null || deviceKey.length != 32) {
+      throw StateError('Cannot migrate TDV2 without the platform vault master key.');
+    }
+    final source = _entryFile(entry.id);
+    if (!await source.exists()) return false;
+
+    final sourceRaf = await source.open();
+    final headerBytes = await sourceRaf.read(TurboVaultCipher.headerLength);
+    final metadata = TurboVaultCipher.parseHeader(headerBytes);
+    if (metadata.formatVersion == 3) {
+      await sourceRaf.close();
+      return false;
+    }
+
+    final chunkCount = metadata.plainLength == 0
+        ? 1
+        : (metadata.plainLength + TurboVaultCipher.plainChunkSize - 1) ~/
+            TurboVaultCipher.plainChunkSize;
+    final expectedLength = TurboVaultCipher.headerLength +
+        metadata.plainLength +
+        chunkCount * TurboVaultCipher.macLength;
+    if (await sourceRaf.length() != expectedLength) {
+      await sourceRaf.close();
+      throw const FormatException('Legacy TDV2 vault entry is truncated or has trailing bytes.');
+    }
+
+    final oldKey = await TurboVaultCipher.deriveKey(
+      secret: TurboVaultCipher.vaultSecret(
+        pin: pin,
+        formatVersion: 2,
+      ),
+      salt: metadata.salt,
+    );
+    final newSalt = TurboVaultCipher.randomBytes(TurboVaultCipher.saltLength);
+    final newNonce = TurboVaultCipher.randomBytes(TurboVaultCipher.baseNonceLength);
+    final newKey = await TurboVaultCipher.deriveKey(
+      secret: TurboVaultCipher.vaultSecret(
+        pin: pin,
+        formatVersion: 3,
+        deviceKey: deviceKey,
+      ),
+      salt: newSalt,
+    );
+    final temporary = File(
+      source.path + '.tdv3-migration-' + _randomHex(8) + '.tmp',
+    );
+    final sink = temporary.openWrite(mode: FileMode.write);
+    try {
+      sink.add(
+        TurboVaultCipher.buildHeader(
+          salt: newSalt,
+          baseNonce8: newNonce,
+          plainLength: metadata.plainLength,
+          formatVersion: 3,
+        ),
+      );
+      var plainRead = 0;
+      var chunkIndex = 0;
+      do {
+        final expectedPlain = metadata.plainLength == 0
+            ? 0
+            : min(
+                TurboVaultCipher.plainChunkSize,
+                metadata.plainLength - plainRead,
+              );
+        final encryptedOld = await sourceRaf.read(
+          expectedPlain + TurboVaultCipher.macLength,
+        );
+        if (encryptedOld.length != expectedPlain + TurboVaultCipher.macLength) {
+          throw const FormatException('Legacy TDV2 vault chunk is truncated.');
+        }
+        final plain = await TurboVaultCipher.decryptChunk(
+          encChunkWithMac: encryptedOld,
+          key: oldKey,
+          baseNonce8: metadata.baseNonce8,
+          chunkIndex: chunkIndex,
+        );
+        if (plain.length != expectedPlain) {
+          throw const FormatException('Legacy TDV2 vault chunk length mismatch.');
+        }
+        final encryptedNew = await TurboVaultCipher.encryptChunk(
+          plainChunk: plain,
+          key: newKey,
+          baseNonce8: newNonce,
+          chunkIndex: chunkIndex,
+        );
+        final verifiedPlain = await TurboVaultCipher.decryptChunk(
+          encChunkWithMac: encryptedNew,
+          key: newKey,
+          baseNonce8: newNonce,
+          chunkIndex: chunkIndex,
+        );
+        if (!_sameVaultBytes(plain, verifiedPlain)) {
+          throw StateError('TDV3 migration verification failed.');
+        }
+        sink.add(encryptedNew);
+        plainRead += plain.length;
+        chunkIndex++;
+      } while (plainRead < metadata.plainLength);
+      await sink.flush();
+      await sink.close();
+      await sourceRaf.close();
+      await _replaceVaultFileAtomically(
+        temporary: temporary,
+        target: source,
+      );
+      return true;
+    } catch (_) {
+      try {
+        await sink.close();
+      } catch (_) {}
+      if (await temporary.exists()) {
+        try {
+          await temporary.delete();
+        } catch (_) {}
+      }
+      await sourceRaf.close();
+      rethrow;
     }
   }
 
@@ -246,7 +472,10 @@ class _IoVaultEngine implements VaultEngineDelegate {
       pin: pin,
       deviceKey: _vaultMasterKey,
     );
-    await _indexFile(decoyMode).writeAsBytes(enc, flush: true);
+    final target = _indexFile(decoyMode);
+    final temporary = File(target.path + '.tdv3-migration-' + _randomHex(8) + '.tmp');
+    await temporary.writeAsBytes(enc, flush: true);
+    await _replaceVaultFileAtomically(temporary: temporary, target: target);
   }
 
   String _randomHex(int bytes) => List.generate(
