@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:cryptography/cryptography.dart';
 
@@ -167,6 +168,54 @@ class ArchiveIntegrity {
     return ArchiveManifest(
       fileName: fileName,
       totalBytes: bytes.length,
+      blockSize: blockSize,
+      blockHashesHex: hashes,
+      merkleRootHex: await merkleRootHex(hashes),
+    );
+  }
+
+  /// Builds the same position-bound Merkle manifest while keeping only one
+  /// block in memory. The returned manifest stores hashes (O(block count)),
+  /// not file contents. The caller can reopen/seek the source for each send.
+  Future<ArchiveManifest> buildManifestFromFile({
+    required File file,
+    required String fileName,
+    int blockSize = defaultBlockSize,
+  }) async {
+    if (fileName.isEmpty ||
+        fileName.contains('/') ||
+        fileName.contains(r'\\')) {
+      throw ArgumentError.value(fileName, 'fileName', 'plain file name only');
+    }
+    if (blockSize <= 0 || blockSize > maxBlockSize) {
+      throw ArgumentError.value(blockSize, 'blockSize', 'out of range');
+    }
+    final length = await file.length();
+    if (length < 0) throw StateError('negative file length');
+    final count = length == 0 ? 0 : ((length + blockSize - 1) ~/ blockSize);
+    if (count > maxBlocks) throw ArgumentError('archive has too many blocks');
+    final hashes = <String>[];
+    final handle = await file.open(mode: FileMode.read);
+    try {
+      for (var index = 0; index < count; index++) {
+        final block = await handle.read(blockSize);
+        final expected = index + 1 == count
+            ? length - index * blockSize
+            : blockSize;
+        if (block.length != expected) {
+          throw FileSystemException('source file changed while hashing', file.path);
+        }
+        hashes.add(await leafHashHex(index, block));
+      }
+      if (await handle.read(1) case final extra when extra.isNotEmpty) {
+        throw FileSystemException('source file grew while hashing', file.path);
+      }
+    } finally {
+      await handle.close();
+    }
+    return ArchiveManifest(
+      fileName: fileName,
+      totalBytes: length,
       blockSize: blockSize,
       blockHashesHex: hashes,
       merkleRootHex: await merkleRootHex(hashes),

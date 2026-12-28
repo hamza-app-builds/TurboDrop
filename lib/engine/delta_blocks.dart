@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:cryptography/cryptography.dart';
 
@@ -162,6 +163,37 @@ class DeltaBlocks {
       contentHashes.add(await contentHashHex(block));
     }
     return DeltaManifest(archive: archive, contentHashesHex: contentHashes);
+  }
+
+  /// File-backed manifest builder. Reads and hashes one block at a time;
+  /// memory use is bounded by blockSize plus the O(block count) hash list.
+  Future<DeltaManifest> buildManifestFromFile({
+    required File file,
+    required String fileName,
+    int blockSize = ArchiveIntegrity.defaultBlockSize,
+  }) async {
+    final archive = await integrity.buildManifestFromFile(
+      file: file,
+      fileName: fileName,
+      blockSize: blockSize,
+    );
+    final handle = await file.open(mode: FileMode.read);
+    final hashes = <String>[];
+    try {
+      for (var index = 0; index < archive.blockCount; index++) {
+        final block = await handle.read(archive.blockLength(index));
+        if (block.length != archive.blockLength(index)) {
+          throw FileSystemException('source file changed while hashing', file.path);
+        }
+        hashes.add(await contentHashHex(block));
+      }
+      if ((await handle.read(1)).isNotEmpty) {
+        throw FileSystemException('source file grew while hashing', file.path);
+      }
+    } finally {
+      await handle.close();
+    }
+    return DeltaManifest(archive: archive, contentHashesHex: hashes);
   }
 
   Future<String> contentHashHex(List<int> block) async {
