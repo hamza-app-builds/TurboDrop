@@ -1566,7 +1566,13 @@ class _IoTurboEngine implements TurboEnginePlatform {
          (path == '/api/turbodrop/commit-upload' && req.method == 'POST') ||
          (path == '/api/turbodrop/secure-session-close' && req.method == 'POST'));
     if (isPairingProofRoute) {
-      final hasPairingProof = req.headers.value('x-turbo-pairing-proof') != null;
+      // Download HEAD/GET use method-specific proof headers; recognize them as
+      // pairing proofs instead of falling back to the legacy bearer-token path.
+      final hasPairingProof =
+          req.headers.value('x-turbo-pairing-proof') != null ||
+          (path == '/api/turbodrop/download' &&
+              (req.headers.value('x-turbo-head-proof') != null ||
+                  req.headers.value('x-turbo-get-proof') != null));
       if (hasPairingProof) {
         if (!await _verifyPairingProof(req)) {
           await _sendUnauthorized(req);
