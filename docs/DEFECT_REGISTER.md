@@ -296,7 +296,8 @@ These IDs are additive. Preserve TD-001 through TD-030 unchanged; do not infer o
 - Required behavior: integrated file browsing and management, storage visualization, duplicate detection, and auditable undoable operations.
 - Required fix: scoped permission handling; safe transactional move/copy/rename/delete-to-trash; content-hash duplicate detection; storage map with inaccessible areas explicitly marked; durable operation journal and conflict handling.
 - Acceptance: low-storage, permission revocation, symlink/path traversal, duplicate collision, process-death rollback/recovery, undo expiry and large-directory performance tests on Android devices.
-- Status: [ ] OPEN — specification recorded; current reader/archive features do not establish a full file manager.
+- Implementation slice: `lib/engine/file_operation_journal.dart` adds a root-scoped, durable rename journal with collision checks, path containment, symlink resolution and undo that refuses to overwrite a newly occupied original path. Tests cover persistence across reopen, undo, traversal, collision and conflict handling. Storage map, duplicate scanning, copy/delete-to-trash, bulk operations and UI remain unimplemented.
+- Status: [~] PARTIAL — safe reversible rename foundation and tests added; full file manager and device acceptance remain open.
 
 ### TD-038 — Biometric/PIN protected send-and-receive vault with media isolation
 - Severity: CRITICAL
