@@ -19,6 +19,20 @@ import 'vault_engine.dart';
 /// the passphrase can restore the key, so the UI must warn the user to
 /// store them separately. Short passphrases are rejected.
 class VaultRecovery {
+
+  /// Prevents recovery import from changing an active main or decoy session.
+  /// Import is only permitted while the vault is locked on a new installation.
+  static void requireImportAllowed({
+    required bool vaultUnlocked,
+    required bool decoyActive,
+  }) {
+    if (vaultUnlocked || decoyActive) {
+      throw StateError(
+        'Lock the vault before importing a recovery key.',
+      );
+    }
+  }
+
   static const int pbkdf2Iterations = 210000;
   static const int minPassphraseLength = 12;
   static const String _aad = 'TurboDropVault/recovery/v1';
