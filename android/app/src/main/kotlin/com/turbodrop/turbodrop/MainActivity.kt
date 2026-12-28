@@ -1215,8 +1215,9 @@ class MainActivity : FlutterFragmentActivity() {
             "${MediaStore.Files.FileColumns.MIME_TYPE} IN ('application/pdf','application/msword','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.ms-excel','text/plain','application/zip')"
         )
         val appsCount = try {
-            packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
-                .count { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 }
+            queryVisibleLaunchableApps().count {
+                (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0
+            }
         } catch (_: Throwable) {
             0
         }
@@ -1536,11 +1537,23 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    /**
+     * Package visibility is limited to apps with a launcher activity. This
+     * supports the user-facing "send installed app" picker without requesting
+     * QUERY_ALL_PACKAGES or enumerating unrelated/private packages.
+     */
+    private fun queryVisibleLaunchableApps(): List<ApplicationInfo> {
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return packageManager.queryIntentActivities(launcherIntent, 0)
+            .mapNotNull { it.activityInfo?.applicationInfo }
+            .distinctBy { it.packageName }
+    }
+
     private fun queryInstalledUserApps(): List<Map<String, Any>> {
         val list = mutableListOf<Map<String, Any>>()
         try {
             val pm = packageManager
-            val packages = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            val packages = queryVisibleLaunchableApps()
             val obbRoot = File(Environment.getExternalStorageDirectory(), "Android/obb")
             for (app in packages) {
                 if ((app.flags and ApplicationInfo.FLAG_SYSTEM) != 0) continue

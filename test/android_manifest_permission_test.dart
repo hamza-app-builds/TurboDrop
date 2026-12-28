@@ -15,6 +15,11 @@ void main() {
     // Contact export is a read-only vCard operation and still needs this.
     expect(xml, contains('android.permission.READ_CONTACTS'));
     expect(xml, isNot(contains('requestLegacyExternalStorage')));
+    // Installed-app transfer only enumerates launcher-visible apps; never
+    // request global package visibility.
+    expect(xml, isNot(contains('android.permission.QUERY_ALL_PACKAGES')));
+    expect(xml, contains('android.intent.action.MAIN'));
+    expect(xml, contains('android.intent.category.LAUNCHER'));
     // flutter_secure_storage uses Keystore-wrapped encrypted preferences;
     // Android backup must not copy ciphertext without its device-bound key.
     expect(xml, contains('android:allowBackup="false"'));
