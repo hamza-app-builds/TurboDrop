@@ -7,6 +7,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:turbodrop/engine/pairing_crypto.dart';
 import 'package:turbodrop/core/models.dart';
 import 'package:turbodrop/core/qr_payload.dart';
+import 'package:turbodrop/engine/multi_recipient_scheduler.dart';
 import 'package:turbodrop/engine/turbo_engine.dart';
 
 void main() {
@@ -828,6 +829,123 @@ void main() {
     final saved = File('${targetDir.path}/pull.bin');
     expect(await saved.exists(), isTrue);
     expect(await saved.readAsBytes(), sourceBytes);
+  });
+
+  test('multi-recipient scheduler sends encrypted chunks to independent peers', () async {
+    final root = await Directory.systemTemp.createTemp('td_multi_peer');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final sourceDir = Directory('${root.path}/source')..createSync();
+    final targetA = Directory('${root.path}/target-a')..createSync();
+    final targetB = Directory('${root.path}/target-b')..createSync();
+    final source = File('${sourceDir.path}/multi.bin');
+    final bytes = List<int>.generate(3 * 1024 * 1024 + 29, (i) => (i * 19) & 0xff);
+    await source.writeAsBytes(bytes);
+
+    final receiverA = TurboEngine();
+    final receiverB = TurboEngine();
+    final sender = TurboEngine();
+    addTearDown(receiverA.dispose);
+    addTearDown(receiverB.dispose);
+    addTearDown(sender.dispose);
+    final statusA = await receiverA.startLocalServer(
+      deviceName: 'Multi A',
+      destinationFolder: targetA.path,
+      speedProfile: SpeedProfile.turboStandard,
+      preferredPort: 0,
+    );
+    final statusB = await receiverB.startLocalServer(
+      deviceName: 'Multi B',
+      destinationFolder: targetB.path,
+      speedProfile: SpeedProfile.turboStandard,
+      preferredPort: 0,
+    );
+    final peerA = PeerDevice(
+      id: 'multi-peer-A',
+      name: 'Multi A',
+      platform: DevicePlatformKind.android,
+      ip: '127.0.0.1',
+      port: statusA.port,
+      protocolLabel: 'TurboDrop',
+      linkBand: 'LAN',
+      estimatedMbps: 500,
+      sessionToken: statusA.sessionToken,
+      maxParallelStreams: 12,
+    );
+    final peerB = PeerDevice(
+      id: 'multi-peer-B',
+      name: 'Multi B',
+      platform: DevicePlatformKind.android,
+      ip: '127.0.0.1',
+      port: statusB.port,
+      protocolLabel: 'TurboDrop',
+      linkBand: 'LAN',
+      estimatedMbps: 500,
+      sessionToken: statusB.sessionToken,
+      maxParallelStreams: 12,
+    );
+    for (final entry in [
+      (peerA, 'session-peer-A'),
+      (peerB, 'session-peer-B'),
+    ]) {
+      final accepted = await sender.notifySessionStart(
+        peer: entry.$1,
+        sessionId: entry.$2,
+        senderName: 'Multi Sender',
+        files: [
+          SessionManifestFile(
+            fileName: 'multi.bin',
+            sizeBytes: bytes.length,
+            category: 'File',
+          ),
+        ],
+      );
+      expect(accepted, isTrue);
+    }
+
+    final coordinator = MultiRecipientChunkCoordinator(
+      expectedPeerIds: {peerA.id, peerB.id},
+      maxConcurrentChunks: 4,
+    );
+    final progress = <RealTransferProgress>[];
+    final results = await Future.wait([
+      sender.sendRealFileToPeer(
+        peer: peerA,
+        filePath: source.path,
+        fileName: 'multi.bin',
+        senderName: 'Multi Sender',
+        speedProfile: SpeedProfile.turboStandard,
+        maxParallelStreams: 4,
+        transferIdOverride: 'multi_batch_peerA_file0',
+        schedulerSessionId: 'session-peer-A',
+        scheduleChunk: coordinator.schedule,
+        onProgress: progress.add,
+      ),
+      sender.sendRealFileToPeer(
+        peer: peerB,
+        filePath: source.path,
+        fileName: 'multi.bin',
+        senderName: 'Multi Sender',
+        speedProfile: SpeedProfile.turboStandard,
+        maxParallelStreams: 4,
+        transferIdOverride: 'multi_batch_peerB_file0',
+        schedulerSessionId: 'session-peer-B',
+        scheduleChunk: coordinator.schedule,
+        onProgress: progress.add,
+      ),
+    ]);
+    coordinator.markPeerComplete(peerA.id);
+    coordinator.markPeerComplete(peerB.id);
+
+    expect(results.every((result) => result.success), isTrue);
+    expect(progress.where((event) => event.isOutgoing).map((event) => event.peerId).toSet(),
+        {peerA.id, peerB.id});
+    expect(progress.where((event) => event.isOutgoing).every((event) => event.isEncrypted),
+        isTrue);
+    expect(await File('${targetA.path}/multi.bin').readAsBytes(), bytes);
+    expect(await File('${targetB.path}/multi.bin').readAsBytes(), bytes);
+    expect(coordinator.pendingCount, 0);
   });
 
   test('secure upload rejects AEAD tampering and cross-index nonce replay', () async {
