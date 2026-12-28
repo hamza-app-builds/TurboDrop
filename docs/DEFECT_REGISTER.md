@@ -227,10 +227,10 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 
 ### TD-030 — No single enforced quality gate / permanent defect ledger existed
 - Severity: HIGH (process)
-- Evidence: `docs/DEFECT_REGISTER.md`, `docs/QUALITY_GATE.md` and `.github/pull_request_template.md` now exist on the hardening branch. GitHub branch-protection enforcement is not verified and cannot be inferred from the presence of a template.
+- Evidence: `docs/DEFECT_REGISTER.md`, `docs/QUALITY_GATE.md` and `.github/pull_request_template.md` exist on the hardening branch. Direct GitHub branch API inspection on 2026-12-28 returned `protected=false`, `protection.enabled=false`, and required status checks enforcement `off` with no contexts. Repository-level enforcement is therefore confirmed absent on this branch, not merely unverified.
 - Required fix: maintain both documents; every issue gets root cause, files, severity, fix commit, test, CI run and device evidence. Reopened issues retain their original IDs.
 - Acceptance: repository rules require the checklist/review and block closure without evidence; no duplicate rediscovery and no "complete" claim while critical/high issues remain open.
-- Status: [~] PARTIAL — permanent register, quality-gate document and PR checklist template are committed; repository-level required-review/branch-protection enforcement remains unverified.
+- Status: [~] PARTIAL — permanent register, quality-gate document and PR checklist template are committed; branch protection and required checks are confirmed disabled. Enabling repository rules requires repository administration access and remains outstanding.
 
 ## Previously reported fixes — track them, do not rediscover as new issues
 These are not declared closed until their tests and evidence are attached to the final branch:
