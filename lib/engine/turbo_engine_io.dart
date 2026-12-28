@@ -275,7 +275,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
       mode: CompatMode.turboDropNative,
     );
 
-    _pairingTicketAuthority.clear();
     final pairingTicket = _pairingTicketAuthority.issueBootstrap();
     return WebDropStatus(
       isRunning: true,
@@ -2765,7 +2764,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
 </div>
 
 <script>
-const TOKEN = '';
+
 try{history.replaceState(null,'',location.pathname);}catch(_){}
 const CHUNK_SIZE = 1024 * 1024;
 const MAX_STREAMS = 20;
@@ -2819,7 +2818,7 @@ async function sendFromIphone(fileList){
       const statusUrl='/api/turbodrop/upload-status?'+new URLSearchParams({
         uploadId:uploadId,totalBytes:String(file.size),totalChunks:String(totalChunks),chunkSize:String(CHUNK_SIZE)
       }).toString();
-      const sr=await fetch(statusUrl,{headers:{'X-Turbo-Token':TOKEN}});
+      const sr=await fetch(statusUrl,{headers:{}});
       if(!sr.ok)throw new Error('تعذر استعادة حالة النقل ('+sr.status+')');
       const statusJson=await sr.json();
       if(statusJson.completed===true && statusJson.fileName===safeFileName(file.name) &&
@@ -2880,7 +2879,7 @@ async function sendFromIphone(fileList){
 
       const cr=await fetch('/api/turbodrop/commit-upload',{
         method:'POST',
-        headers:{'Content-Type':'application/json','X-Turbo-Token':TOKEN},
+        headers:{'Content-Type':'application/json'},
         body:JSON.stringify({
           uploadId:uploadId,fileName:file.name,senderName:'🍎 iPhone',
           totalChunks:totalChunks,totalBytes:file.size,
@@ -2903,7 +2902,7 @@ async function sendFromIphone(fileList){
 async function downloadSharedFile(name){
   const grantResponse=await fetch('/api/turbodrop/download-ticket',{
     method:'POST',
-    headers:{'Content-Type':'application/json','X-Turbo-Token':TOKEN},
+    headers:{'Content-Type':'application/json',},
     body:JSON.stringify({name:name})
   });
   if(!grantResponse.ok)throw new Error('تعذر إنشاء رابط تنزيل آمن');
@@ -5189,7 +5188,7 @@ async function sendFromIphone(fileList){
                 const r=await fetch('/api/turbodrop/upload-chunk?uploadId='+encodeURIComponent(uploadId)+'&chunk='+ci+'&crc32='+crc,{
                   method:'POST',
                   headers:{
-                    'X-Turbo-Token':TOKEN,
+                    
                     'X-Turbo-Upload-Id':uploadId,
                     'X-Turbo-Chunk-Index':String(ci),
                     'X-Turbo-Total-Chunks':String(totalChunks),
