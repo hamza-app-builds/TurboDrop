@@ -18,6 +18,16 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - PR #2 remains Draft and targets `main`. PR #1 is also open/Draft on the separate `multi-recipient-ui-engine-v2` branch; it changes overlapping pairing, QR, engine, vault, Android/iOS, OCR/face, and workflow files. Its changes are not presumed present in PR #2 and must be reviewed/compared before selective integration. No PR was merged.
 - Current register status at this update: 19 OPEN, 17 PARTIAL, 0 CLOSED across the 36 existing IDs (TD-001..TD-030 and TD-035..TD-040). No status was changed by this CI evidence update.
 
+## Latest CI and implementation evidence — 2026-12-28
+
+- Current target head at this review: `b02998752dda65d11cc677657e1cddfa833530cb`.
+- PR run #470 (`52270208469`) completed successfully on this exact head. Analyze & Test passed, including static analysis, five-theme acceptance tests, the complete regression suite, the UDP QoS loopback tests, persistent peer-trust/signature tests, the authenticated X25519 transcript tests, and the bundled Arabic OCR asset test.
+- Platform jobs passed: Web companion, Linux, Windows, and Android Lite + Ultra (Universal + arm64). APK signature verification against the decoded release keystore passed and SHA-256 records were generated. All platform artifacts were uploaded.
+- The optional direct-publication job was skipped. No public release, direct-download publication, PR merge, or branch deletion occurred.
+- GitHub Actions use `actions/checkout@v7`, `actions/setup-java@v6`, and `actions/upload-artifact@v7`; the completed Analyze/Web/Linux logs checked for this run contained no Node 20, `punycode`, or `url.parse()` deprecation warnings.
+- PR #2 remains Draft (386 commits at review). PR #1 remains open/Draft (210 commits) on `codex/turbodrop-v3.1-hardening`; its last run #191 passed. Comparing its head with the target found one unique commit/file delta in `test/vault_engine_test.dart`, now copied into PR #2 by commit `23ec464`. The PR itself was not merged; it remains separate for review.
+- This CI proves builds and automated tests, not physical two-device acceptance, iOS device behavior, packet capture, or zero cellular-data usage.
+
 ## Status legend
 - [ ] OPEN — confirmed gap or risk; fix/validation required.
 - [~] IN PROGRESS / PARTIAL — some code exists, but end-to-end acceptance is not proven.
@@ -30,8 +40,10 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Severity: CRITICAL
 - Evidence: Current product contract/PR description explicitly lists authenticated E2E transport encryption as still required. AES-GCM in the private Vault does not encrypt ordinary file transfers.
 - Required fix: authenticated key exchange with peer identity binding; derive session keys; AEAD per chunk with unique nonces and authenticated metadata; replay/session binding; fail closed; documented threat model.
+- Implementation slice (CI #470): durable Ed25519 identity storage, persistent peer allow-list with revocation, identity-signed transcript binding both X25519 ephemeral keys/session/challenge, HKDF session-key derivation, and tests for tampering, wrong signer and revoked peers. Existing native upload/download chunk AEAD tests also pass.
+- Still open: these new identity/trust/handshake primitives are not yet wired into the actual network handshake and all transfer paths; session/file/chunk AAD audit, downgrade handling, Web Drop/Safari, and real packet-capture proof remain outstanding.
 - Acceptance: adversarial tests for tampering, replay, wrong peer, downgrade, nonce uniqueness, reconnect, and packet capture proving payload confidentiality.
-- Status: [ ] OPEN
+- Status: [~] PARTIAL — encrypted native transfer paths and identity-bound handshake primitives are tested; end-to-end integration and adversarial device/packet-capture proof remain open.
 
 ### TD-002 — Android cleartext HTTP is globally enabled
 - Severity: CRITICAL
@@ -52,10 +64,12 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 ### TD-004 — No proven persistent trusted-peer identity and secure key storage
 - Severity: HIGH
 - Evidence: PR explicitly lists persistent trusted-peer identity, Android Keystore/iOS Keychain storage, expiry, revocation and QR-free reconnect as remaining work.
-- Mitigation: removed the UI action that marked a peer trusted using only an in-memory boolean; the UI now clearly states secure trust is unavailable. This prevents the visual toggle from implying cryptographic trust.
-- Required fix: cryptographic peer identity, explicit first-use verification, secure platform key storage, expiry/revocation, reset/reinstall behavior, QR-free reconnect only after verified trust.
+- Mitigation: removed the UI action that marked a peer trusted using only an in-memory boolean.
+- Implementation slice (CI #470): Ed25519 device identity seed is persisted through the platform secure-storage adapter; a persistent peer allow-list stores public keys/fingerprints, explicit trust timestamps and revocation timestamps. Reload, signature verification, tampered transcript and revoked-peer tests pass.
+- Still open: the Ed25519 signing key is currently loaded into process memory for signing; hardware non-exportable key generation, first-use fingerprint confirmation UI, trust lifecycle integration into live transport, reinstall/reset semantics and real-device Keystore/Keychain validation remain outstanding.
+- Required fix: complete cryptographic peer identity, explicit first-use verification, hardware-backed key storage, expiry/revocation, reset/reinstall behavior, QR-free reconnect only after verified trust.
 - Acceptance: cross-restart/reinstall/expiry/revocation and impersonation tests on Android/iOS.
-- Status: [~] PARTIAL — misleading trust toggle removed; cryptographic identity, persistence, revocation and device tests remain open.
+- Status: [~] PARTIAL — persistent identity and trust/revocation primitives pass CI; hardware-backed identity and live connection integration remain open.
 
 ### TD-005 — Android manifest requests broad/high-risk permissions
 - Severity: HIGH
@@ -100,10 +114,11 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 ### TD-010 — Adaptive QoS policy does not receive live network/thermal telemetry
 - Severity: HIGH
 - Evidence: policy accepts RTT, packet loss and thermal inputs, but controller currently supplies peer capability and estimated link rate only; docs say live telemetry is not yet wired.
-- Correctness hardening (2026-12-28): policy diagnostics now explicitly state when live RTT, packet-loss, thermal, and internet-contention telemetry is unavailable, rather than implying those signals were measured or applied. This is a reporting fix only; the controller still does not supply those measurements.
-- Required fix: feed measured RTT/loss/retry/throughput/thermal/battery and internet-contention signals; conservative fallback when unavailable; never claim zero impact.
-- Acceptance: controlled congestion tests with concurrent internet video/download and measured p50/p95 RTT, throughput, loss, heat and battery.
-- Status: [ ] OPEN
+- Implementation slice (CI #470): UDP echo probes now measure real request/reply RTT and probe-response loss on the LAN discovery socket; Android exposes battery percentage, battery temperature and thermal status, while iOS exposes battery percentage and thermal state (public iOS APIs do not expose battery temperature). The controller collects these signals before a QR-started transfer and feeds them into lane policy; low battery, high RTT/loss and thermal pressure cap concurrency. Loopback UDP and policy tests pass.
+- Still open: no real wireless congestion test, p50/p95 throughput comparison, sustained heat/battery run, internet-contention measurement, or two-device data-usage proof. A zero-response UDP probe is treated as unavailable rather than falsely labeled 100% network packet loss.
+- Required fix: add measured retry/throughput and internet-contention signals; conservative fallback when unavailable; never claim zero impact.
+- Acceptance: controlled congestion tests with concurrent internet video/download and measured p50/p95 RTT, throughput, loss, heat and battery on physical devices.
+- Status: [~] PARTIAL — live UDP RTT/probe-loss and platform battery/thermal telemetry are wired into lane policy and tested in CI; real-device and congestion validation remain open.
 
 ### TD-011 — Web Drop/Safari transfer concurrency is separate from lane preferences
 - Severity: MEDIUM
@@ -190,10 +205,12 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 
 ### TD-022 — Arabic OCR is platform-limited and not integrated into scanned-PDF indexing
 - Severity: MEDIUM
-- Evidence: OCR implementation explicitly supports Android/iOS only, image input up to 20 MiB; docs say it is not integrated into document reader/scanned-PDF indexing.
+- Evidence: OCR implementation explicitly supports Android/iOS only, image input up to 20 MiB; it is not integrated into document reader/scanned-PDF indexing.
+- Model evidence (CI #470): official Tesseract Arabic LSTM `ara.traineddata` from `tesseract-ocr/tessdata_fast`, pinned upstream commit `87416418657359cb625c412a48b6e1d6d41c29bd`, Apache-2.0 license, is bundled. A Flutter asset-bundle test loads the 1,432,056-byte model asset.
+- Still open: no native Tesseract engine load/accuracy/latency corpus run on real Android/iOS devices; no scanned-PDF indexing. No face detector/embedding, Whisper, MobileCLIP or Arabic semantic embedding model weights are bundled; see `docs/LOCAL_MODEL_INVENTORY.md`.
 - Required fix: clear capability labels; add PDF OCR/indexing only if implemented and supported; handle RTL/layout/confidence and large files.
-- Acceptance: Arabic fixtures, mixed Arabic/English, rotated/low-quality scans, PDF pages and offline verification.
-- Status: [ ] OPEN
+- Acceptance: Arabic fixtures, mixed Arabic/English, rotated/low-quality scans, PDF pages and offline verification with CER/WER and device latency/RAM metrics.
+- Status: [~] PARTIAL — a named, licensed Arabic OCR model is bundled and asset-loaded in CI; native accuracy/performance and PDF integration remain open.
 
 ### TD-023 — Phone migration cannot copy all private app/message data
 - Severity: MEDIUM
@@ -209,7 +226,15 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Mitigation: default is fail-closed; setter refuses to enable auto-accept; settings switch is disabled and explains the security limitation.
 - Required fix: implement cryptographic peer identity, secure key persistence, expiry/revocation and bind every receive path to verified identity; otherwise keep the feature unavailable.
 - Acceptance: untrusted peer, spoofed name/IP, expired trust, revoked trust, process restart and device tests.
-- Status: [~] PARTIAL — fail-closed controller, regression tests, disabled auto-accept UI and removal of the in-memory trust toggle are committed; receive-path audit, persistent identity/revocation and device tests remain open.
+- Additional evidence (CI #470): persistent Ed25519 peer trust/revocation and signed X25519 transcript primitives now have passing tests. They are not yet invoked by the receive authorization path; bearer session-token authorization remains the active transport gate.
+- Status: [~] PARTIAL — fail-closed controller, receive-route bearer checks, persistent trust primitives and disabled auto-accept UI are committed; cryptographic identity enforcement on the live receive path and device tests remain open.
+
+## External device-validation blockers — not closure evidence
+
+- No physical Android devices, iPhone/iPad, test router/hotspot, SIM data counter, or packet-capture interface is attached to the current GitHub Actions execution. CI UDP QoS tests use loopback only; they do not represent Wi-Fi airtime, cellular routing, radio loss, or two-device behavior.
+- The workflow currently builds Android, Web, Linux and Windows. It does not run an iOS/macOS device build or iOS Keychain/Safari integration test. iOS native telemetry source has been added but has not been compiled/run on a signed iOS device in this execution.
+- Therefore, the following cannot honestly be marked accepted here: two-device TCP/UDP transfer, pcap proof of encrypted payloads, zero cellular bytes while transferring, Wi-Fi-only route enforcement under interface changes, thermal/battery behavior under sustained load, Android target API 36 device lifecycle, iOS Safari/Keychain behavior, and native OCR accuracy/latency.
+- Required external evidence: attach two supported Android devices and one iOS device; run the acceptance matrix in `docs/ENGINEERING_MAP_40_RECONSTRUCTED.md`; capture both interfaces and OS cellular byte counters before/after; record device model/OS/build SHA, RTT/loss p50/p95, throughput, battery/thermal snapshots, and iOS logs. These are blockers, not passes.
 
 ## Platform, release and quality process
 
