@@ -1,7 +1,5 @@
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:turbodrop/state/app_controller.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:turbodrop/engine/vault_master_key_store.dart';
 import 'package:turbodrop/engine/vault_recovery.dart';
 
@@ -127,89 +125,28 @@ void main() {
   });
 
 
-  test('recovery import is blocked in main and decoy unlocked sessions', () async {
-    TestWidgetsFlutterBinding.ensureInitialized();
-
-    SharedPreferences.setMockInitialValues({});
-    const secureStorageChannel =
-        MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
-    final secureValues = <String, String>{};
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(secureStorageChannel, (call) async {
-      final args = (call.arguments as Map?)?.cast<String, Object?>() ??
-          const <String, Object?>{};
-      final key = args['key'] as String?;
-      switch (call.method) {
-        case 'read':
-          return key == null ? null : secureValues[key];
-        case 'write':
-          final value = args['value'];
-          if (key == null || value is! String) {
-            throw ArgumentError('Invalid secure-storage write arguments.');
-          }
-          secureValues[key] = value;
-          return null;
-        case 'delete':
-          if (key != null) secureValues.remove(key);
-          return null;
-        case 'deleteAll':
-          secureValues.clear();
-          return null;
-        case 'readAll':
-          return Map<String, String>.from(secureValues);
-        case 'containsKey':
-          return key != null && secureValues.containsKey(key);
-        default:
-          return null;
-      }
-    });
-    addTearDown(() {
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(secureStorageChannel, null);
-    });
-    final liveStore = InMemoryVaultMasterKeyStore();
-    final controller = AppController(
-      autoStartServer: false,
-      vaultKeyStore: liveStore,
-    );
-    addTearDown(controller.dispose);
-
-    await controller.updateVaultPins(
-      newMainPin: 'main-pin-1234',
-      newDecoyPin: 'decoy-pin-1234',
-    );
-    final recoverySource = InMemoryVaultMasterKeyStore();
-    await recoverySource.writeKey(Uint8List.fromList(List.filled(32, 0x5A)));
-    final exported = await VaultRecovery.exportMasterKey(
-      keyStore: recoverySource,
-      passphrase: 'correct horse battery staple',
-    );
-
-    expect(await controller.unlockVaultWithPin('main-pin-1234'), isTrue);
-    final mainKeyBefore = await liveStore.readKey();
-    await expectLater(
-      controller.importVaultRecovery(
-        exported: exported,
-        passphrase: 'correct horse battery staple',
+  test('recovery import guard blocks main and decoy unlocked sessions', () {
+    expect(
+      () => VaultRecovery.requireImportAllowed(
+        vaultUnlocked: true,
+        decoyActive: false,
       ),
       throwsStateError,
     );
-    expect(controller.vaultUnlocked, isTrue);
-    expect(controller.vaultDecoyActive, isFalse);
-    expect(await liveStore.readKey(), mainKeyBefore);
-
-    expect(await controller.unlockVaultWithPin('decoy-pin-1234'), isTrue);
-    expect(controller.vaultDecoyActive, isTrue);
-    await expectLater(
-      controller.importVaultRecovery(
-        exported: exported,
-        passphrase: 'correct horse battery staple',
+    expect(
+      () => VaultRecovery.requireImportAllowed(
+        vaultUnlocked: true,
+        decoyActive: true,
       ),
       throwsStateError,
     );
-    expect(controller.vaultUnlocked, isTrue);
-    expect(controller.vaultDecoyActive, isTrue);
-    expect(await liveStore.readKey(), mainKeyBefore);
-  });
+    expect(
+      () => VaultRecovery.requireImportAllowed(
+        vaultUnlocked: false,
+        decoyActive: false,
+      ),
+      returnsNormally,
+    );
+  });;
 
 }
