@@ -115,9 +115,18 @@ class ArchiveManagerService {
         await _ensureSafeDirectory(root, p.dirname(outputPath));
 
         final outputFile = File(outputPath);
+        var actualEntryBytesWritten = 0;
         final sink = outputFile.openWrite();
         try {
           await for (final chunk in archive.openRead(entry)) {
+            // Enforce the per-entry limit against bytes actually decompressed,
+            // not only the archive's declared uncompressed-size metadata.
+            actualEntryBytesWritten += chunk.length;
+            if (actualEntryBytesWritten > _maxEntryBytes) {
+              throw FormatException(
+                'تم إيقاف استخراج الملف لتجاوز حد 512 MB: ${entry.path}',
+              );
+            }
             actualBytesWritten += chunk.length;
             if (actualBytesWritten > _maxTotalExtractBytes) {
               throw const FormatException(

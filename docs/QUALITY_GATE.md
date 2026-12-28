@@ -73,3 +73,6 @@ The archive test suite now includes absolute POSIX, drive-qualified Windows, and
 
 ## QoS telemetry honesty guard (2026-12-28)
 The transfer policy now reports whether live RTT, packet-loss, thermal, and internet-contention signals were actually supplied. When absent, it explicitly says no telemetry-based backoff was applied. This prevents a policy explanation from overstating measurements; it does not close TD-010 or replace wiring real telemetry and controlled congestion benchmarks.
+
+## Archive decompression runtime bounds (2026-12-28)
+Extraction now enforces the 512 MB per-entry ceiling using bytes actually emitted by the decompressor, in addition to checking declared entry sizes and the 2 GB aggregate output cap. This closes a metadata-underreporting gap in the runtime guard. Keep TD-021 partial until adversarial archive fixtures and CI pass; zip-bomb, encrypted/corrupt and low-storage coverage remains required.
