@@ -88,9 +88,6 @@ class VaultRecovery {
         'cipherText': base64Encode(box.cipherText),
         'mac': base64Encode(box.mac.bytes),
       })));
-    }
-  
-  
     } finally {
       masterKey.fillRange(0, masterKey.length, 0);
     }
@@ -166,36 +163,33 @@ class VaultRecovery {
       if (masterKey.length != 32) {
         throw const FormatException('Recovered key has an invalid length.');
       }
-
       // Recovery is for an empty/new installation. Never replace a key that
-      // already protects live TDV3 data: doing so would make that data
-      // permanently unreadable. Re-importing the same export is idempotent.
+      // already protects live TDV3 data. Re-importing the same export is idempotent.
       await _withImportLock(() async {
         final existingKey = await keyStore.readKey();
         if (existingKey != null) {
           try {
-          if (existingKey.length != 32) {
-            throw const FormatException('Installed vault master key is invalid.');
-          }
-          var difference = 0;
-          for (var i = 0; i < 32; i++) {
-            difference |= existingKey[i] ^ masterKey[i];
-          }
-          if (difference != 0) {
-            throw StateError(
-              'A different vault master key is already installed; refusing to overwrite it.',
-            );
-          }
-          return;
+            if (existingKey.length != 32) {
+              throw const FormatException(
+                'Installed vault master key is invalid.',
+              );
+            }
+            var difference = 0;
+            for (var i = 0; i < 32; i++) {
+              difference |= existingKey[i] ^ masterKey[i];
+            }
+            if (difference != 0) {
+              throw StateError(
+                'A different vault master key is already installed; refusing to overwrite it.',
+              );
+            }
+            return;
           } finally {
             existingKey.fillRange(0, existingKey.length, 0);
           }
         }
         await keyStore.writeKey(Uint8List.fromList(masterKey));
       });
-    }
-  
-  
     } finally {
       masterKey.fillRange(0, masterKey.length, 0);
     }
