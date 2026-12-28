@@ -25,7 +25,7 @@ void main() {
 
   test('AEAD chunk round-trip authenticates transfer and chunk context', () async {
     final sender = await TurboDropPairingCrypto.createEphemeralKey();
-    final receiver = await TurboDropCryptoTestPeer.create(sender.publicKey);
+    final receiver = await TurboDropCryptoTestPeer.create();
     final sessionKey = await receiver.deriveFor(sender);
     final payload = List<int>.generate(64 * 1024, (i) => (i * 37) & 0xff);
 
@@ -102,7 +102,7 @@ void main() {
 
   test('each encrypted chunk receives a fresh 96-bit nonce', () async {
     final a = await TurboDropCryptoTestPeer.newPeer();
-    final b = await TurboDropCryptoTestPeer.create(a.publicKey);
+    final b = await TurboDropCryptoTestPeer.create();
     final key = await b.deriveFor(a);
     final first = await TurboDropPairingCrypto.encryptChunk(
       sessionKey: key,
@@ -155,7 +155,7 @@ class TurboDropCryptoTestPeer {
         await TurboDropPairingCrypto.createEphemeralKey(),
       );
 
-  static Future<TurboDropCryptoTestPeer> create(List<int> remotePublicKey) async =>
+  static Future<TurboDropCryptoTestPeer> create() async =>
       newPeer();
 
   Future<SecretKey> deriveFor(TurboDropEphemeralKey peer) async =>
