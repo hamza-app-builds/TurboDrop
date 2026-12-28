@@ -28,14 +28,14 @@ class AppBundleTransferPolicy {
   static bool isAppBundleName(String fileName) =>
       fileName.toLowerCase().endsWith('.tdapp');
 
-  static bool isVerifiedIdentity({
-    required bool nativeVerificationPassed,
+  static bool hasConsistentBundleIdentity({
+    required bool nativeIntegrityCheckPassed,
     required String packageName,
     required String signerSha256,
     required int apkCount,
     required int obbCount,
   }) {
-    return nativeVerificationPassed &&
+    return nativeIntegrityCheckPassed &&
         RegExp(r'^[A-Za-z][A-Za-z0-9_]*([.][A-Za-z][A-Za-z0-9_]*)+$')
             .hasMatch(packageName) &&
         RegExp(r'^[a-fA-F0-9]{64}(,[a-fA-F0-9]{64})*$')
@@ -46,9 +46,9 @@ class AppBundleTransferPolicy {
 
   static bool mayRouteToVault({
     required bool isAppBundle,
-    required bool signatureVerified,
+    required bool bundleIntegrityVerified,
   }) =>
-      !isAppBundle || signatureVerified;
+      !isAppBundle || bundleIntegrityVerified;
 }
 
 enum ReceiverConnectionStage {

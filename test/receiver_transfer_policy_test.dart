@@ -82,10 +82,10 @@ void main() {
       expect(AppBundleTransferPolicy.isAppBundleName('org.demo.app.apk'), isFalse);
     });
 
-    test('trust requires native verification, package identity and signer digest', () {
+    test('bundle integrity requires native verification, package identity and signer digest consistency', () {
       expect(
-        AppBundleTransferPolicy.isVerifiedIdentity(
-          nativeVerificationPassed: true,
+        AppBundleTransferPolicy.hasConsistentBundleIdentity(
+          nativeIntegrityCheckPassed: true,
           packageName: 'org.example.reader',
           signerSha256: signer,
           apkCount: 3,
@@ -94,8 +94,8 @@ void main() {
         isTrue,
       );
       expect(
-        AppBundleTransferPolicy.isVerifiedIdentity(
-          nativeVerificationPassed: false,
+        AppBundleTransferPolicy.hasConsistentBundleIdentity(
+          nativeIntegrityCheckPassed: false,
           packageName: 'org.example.reader',
           signerSha256: signer,
           apkCount: 3,
@@ -104,8 +104,8 @@ void main() {
         isFalse,
       );
       expect(
-        AppBundleTransferPolicy.isVerifiedIdentity(
-          nativeVerificationPassed: true,
+        AppBundleTransferPolicy.hasConsistentBundleIdentity(
+          nativeIntegrityCheckPassed: true,
           packageName: '../malicious',
           signerSha256: signer,
           apkCount: 1,
@@ -114,8 +114,8 @@ void main() {
         isFalse,
       );
       expect(
-        AppBundleTransferPolicy.isVerifiedIdentity(
-          nativeVerificationPassed: true,
+        AppBundleTransferPolicy.hasConsistentBundleIdentity(
+          nativeIntegrityCheckPassed: true,
           packageName: 'org.example.reader',
           signerSha256: 'not-a-digest',
           apkCount: 1,
@@ -125,25 +125,25 @@ void main() {
       );
     });
 
-    test('unverified app bundles are never routed directly to the vault', () {
+    test('app bundles require an integrity check before vault routing', () {
       expect(
         AppBundleTransferPolicy.mayRouteToVault(
           isAppBundle: true,
-          signatureVerified: false,
+          bundleIntegrityVerified: false,
         ),
         isFalse,
       );
       expect(
         AppBundleTransferPolicy.mayRouteToVault(
           isAppBundle: true,
-          signatureVerified: true,
+          bundleIntegrityVerified: true,
         ),
         isTrue,
       );
       expect(
         AppBundleTransferPolicy.mayRouteToVault(
           isAppBundle: false,
-          signatureVerified: false,
+          bundleIntegrityVerified: false,
         ),
         isTrue,
       );

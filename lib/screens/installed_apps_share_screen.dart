@@ -168,8 +168,8 @@ class _InstalledAppsShareScreenState extends State<InstalledAppsShareScreen> {
                     ),
                     child: Text(
                       s.t(
-                        'اختر التطبيقات التي تريد إرسالها. سيجمع TurboDrop ملف APK الأساسي وكل ملفات split APK وبيانات OBB المتاحة في حزمة واحدة، ويضيف بصمة شهادة التوقيع ليتحقق منها المستقبل قبل اعتبار الحزمة موثوقة.',
-                        'Choose apps to send. TurboDrop bundles the base APK, available split APKs and OBB data, then the receiver checks the APK signing certificate before trusting the bundle.',
+                        'اختر التطبيقات التي تريد إرسالها. سيجمع TurboDrop ملف APK الأساسي وكل ملفات split APK وبيانات OBB المتاحة في حزمة واحدة، وويفحص المستقبل سلامة توقيع APK وتطابق بصمات الأجزاء داخل الحزمة. هذا لا يثبت هوية الناشر أو موثوقيته بمفرده؛ تحقّق من المصدر قبل التثبيت.',
+                        'Choose apps to send. TurboDrop bundles the base APK, available split APKs and OBB data, and the receiver checks APK signature integrity and signer consistency across bundle parts. This does not independently establish publisher identity or trust; verify the source before installing.',
                       ),
                       style: TextStyle(
                         color: theme.textSecondary,
