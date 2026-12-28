@@ -41,10 +41,10 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 
 ### TD-005 — Android manifest requests broad/high-risk permissions
 - Severity: HIGH
-- Evidence: Manifest includes MANAGE_EXTERNAL_STORAGE, READ/WRITE_CONTACTS, QUERY_ALL_PACKAGES, REQUEST_INSTALL_PACKAGES, legacy storage and broad media permissions.
+- Evidence: Manifest includes MANAGE_EXTERNAL_STORAGE, READ_CONTACTS, QUERY_ALL_PACKAGES, REQUEST_INSTALL_PACKAGES, legacy storage and broad media permissions. `WRITE_CONTACTS` was confirmed unused in the native contact-export implementation and removed; `READ_CONTACTS` remains required for read-only VCF export. Package visibility and APK install flows are used by the migration/invite features, so their declarations were retained pending a full feature-level audit.
 - Required fix: least-privilege audit; remove unused permissions; use Storage Access Framework/Photo Picker/scoped APIs; request each permission just in time with a clear feature reason.
 - Acceptance: merged-manifest audit and per-feature permission tests on supported Android versions.
-- Status: [ ] OPEN
+- Status: [~] PARTIAL — unused WRITE_CONTACTS permission removed with a regression test; remaining broad permissions still require feature-by-feature audit and merged-manifest/device validation.
 
 ### TD-006 — Vault key protection is not tied to Android Keystore/iOS Keychain
 - Severity: HIGH
