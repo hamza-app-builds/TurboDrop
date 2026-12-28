@@ -240,7 +240,7 @@ class LibraryMediaCoordinator {
     MusicPlayer? musicPlayer,
     FolderSyncPlanner? syncPlanner,
     SyncChangeLog? syncChangeLog,
-    List<ConverterCapability>? converterCapabilities,
+    List<ConverterCapability>? this._converterCapabilities,
   })  : faceLearner = faceLearner ?? AdaptiveFaceLearner(),
         occasionSearch = occasionSearch ?? OccasionSearch(),
         arabicIndex = arabicIndex ?? ArabicSearchIndex(),
@@ -249,8 +249,7 @@ class LibraryMediaCoordinator {
             documentCompatibility ?? DocumentCompatibility(const []),
         musicPlayer = musicPlayer ?? MusicPlayer(),
         syncPlanner = syncPlanner ?? const FolderSyncPlanner(),
-        syncChangeLog = syncChangeLog ?? SyncChangeLog(),
-        _converterCapabilities = converterCapabilities;
+        syncChangeLog = syncChangeLog ?? SyncChangeLog();
 
   final AdaptiveFaceLearner faceLearner;
   final OccasionSearch occasionSearch;
