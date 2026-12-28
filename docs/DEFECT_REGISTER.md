@@ -153,9 +153,10 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 ### TD-020 — RAR creation is not supported
 - Severity: MEDIUM
 - Evidence: `archive_manager_io.dart` explicitly says RAR is read/extract-only; ZIP creation is supported.
-- Required fix: label RAR as list/extract only in all UI/help text; do not promise RAR creation unless a licensed writer is integrated.
-- Acceptance: UI capability tests and ZIP/RAR compatibility/security fixtures.
-- Status: [ ] OPEN
+- Mitigation: File Center explicitly states in Arabic/English that RAR creation is unsupported and RAR is extraction-only; ZIP creation is the supported writer. Added `test/archive_capability_contract_test.dart` to guard the implementation/UI contract.
+- Required fix: retain capability labels and add compatibility/security fixtures for supported ZIP/RAR variants.
+- Acceptance: capability test passes in CI plus ZIP/RAR compatibility/security fixtures.
+- Status: [~] PARTIAL — capability disclosure and regression guard committed; CI evidence and format compatibility fixtures remain open.
 
 ### TD-021 — Archive security and compatibility require adversarial validation
 - Severity: HIGH
