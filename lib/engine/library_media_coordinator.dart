@@ -336,7 +336,7 @@ class LibraryMediaCoordinator {
     final extractedText =
         await arabicOcrService.extractTextFromFile(imageFilePath);
     final recognizedArabic =
-        RegExp(r'[\\u0600-\\u06FF]').hasMatch(extractedText);
+        RegExp(r'[\u0600-\u06FF]').hasMatch(extractedText);
     modelRegistry.recordEvidence(
       modelId,
       ModelEvidence(
