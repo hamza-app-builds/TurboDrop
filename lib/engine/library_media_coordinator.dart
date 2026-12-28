@@ -5,6 +5,7 @@ import 'face_embedding_clusterer.dart';
 import 'file_translator.dart';
 import 'folder_sync.dart';
 import 'local_model_registry.dart';
+import 'local_arabic_ocr.dart';
 import 'music_player.dart';
 import 'occasion_search.dart';
 import 'offline_transport.dart';
@@ -91,6 +92,30 @@ class LibraryItem {
   /// Face embedding; routed only if face embedding is claimable.
   final FaceEmbeddingRecord? face;
   final String? subtitleSource;
+
+  LibraryItem withOcrText(String text) => LibraryItem(
+        id: id,
+        path: path,
+        sizeBytes: sizeBytes,
+        modifiedAt: modifiedAt,
+        title: title,
+        people: people,
+        place: place,
+        tags: tags,
+        sceneLabels: sceneLabels,
+        ocrText: text,
+        transcript: transcript,
+        album: album,
+        header: header,
+        contentHash: contentHash,
+        perceptualHash: perceptualHash,
+        mimeType: mimeType,
+        duration: duration,
+        artist: artist,
+        trackNumber: trackNumber,
+        face: face,
+        subtitleSource: subtitleSource,
+      );
 
   String get displayTitle => title.isEmpty ? path.split('/').last : title;
 
@@ -236,6 +261,7 @@ class LibraryMediaCoordinator {
     OccasionSearch? occasionSearch,
     ArabicSearchIndex? arabicIndex,
     LocalModelRegistry? modelRegistry,
+    LocalArabicOcrService? arabicOcrService,
     DocumentCompatibility? documentCompatibility,
     MusicPlayer? musicPlayer,
     FolderSyncPlanner? syncPlanner,
@@ -245,6 +271,7 @@ class LibraryMediaCoordinator {
         occasionSearch = occasionSearch ?? OccasionSearch(),
         arabicIndex = arabicIndex ?? ArabicSearchIndex(),
         modelRegistry = modelRegistry ?? LocalModelRegistry(),
+        arabicOcrService = arabicOcrService ?? LocalArabicOcrService(),
         documentCompatibility =
             documentCompatibility ?? DocumentCompatibility(const []),
         musicPlayer = musicPlayer ?? MusicPlayer(),
@@ -255,6 +282,7 @@ class LibraryMediaCoordinator {
   final OccasionSearch occasionSearch;
   final ArabicSearchIndex arabicIndex;
   final LocalModelRegistry modelRegistry;
+  final LocalArabicOcrService arabicOcrService;
   final DocumentCompatibility documentCompatibility;
   final MusicPlayer musicPlayer;
   final FolderSyncPlanner syncPlanner;
@@ -279,6 +307,51 @@ class LibraryMediaCoordinator {
   String capabilityReportAr() => modelRegistry.honestReportAr();
 
   // --- Ingest: classify, gate model signals, index -------------------------
+
+
+  /// Runs the bundled Arabic OCR engine on an image, records real inference
+  /// evidence for this platform, then indexes the extracted text.
+  /// Empty/non-Arabic output never upgrades the model to runtime-ready.
+  Future<LibraryIngestResult> ingestImageWithArabicOcr(
+    LibraryItem item, {
+    required String imageFilePath,
+    required DocPlatform platform,
+  }) async {
+    if (item.category != ManagedCategory.image) {
+      throw ArgumentError.value(
+        item.category,
+        'item.category',
+        'Arabic OCR requires an image entry.',
+      );
+    }
+    const modelId = 'tesseract_ara_ocr';
+    final assetEvidence = await modelRegistry.verifyBundledAsset(
+      modelId,
+      platform: platform.name,
+    );
+    if (modelRegistry.statusOf(modelId) != ModelStatus.verified) {
+      throw StateError('The bundled Arabic OCR model failed integrity checks.');
+    }
+
+    final extractedText =
+        await arabicOcrService.extractTextFromFile(imageFilePath);
+    final recognizedArabic =
+        RegExp(r'[\\u0600-\\u06FF]').hasMatch(extractedText);
+    modelRegistry.recordEvidence(
+      modelId,
+      ModelEvidence(
+        assetPresent: assetEvidence.assetPresent,
+        assetBytes: assetEvidence.assetBytes,
+        assetSha256: assetEvidence.assetSha256,
+        runtimeProbePassed: recognizedArabic,
+        platform: platform.name,
+      ),
+    );
+    return ingest(
+      item.withOcrText(recognizedArabic ? extractedText : ''),
+      platform: platform,
+    );
+  }
 
   LibraryIngestResult ingest(
     LibraryItem item, {
