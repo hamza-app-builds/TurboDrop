@@ -65,28 +65,35 @@ class VaultRecovery {
     if (masterKey == null || masterKey.length != 32) {
       throw StateError('No TDV3 master key exists to export.');
     }
-    final salt = TurboVaultCipher.randomBytes(16);
-    final nonce = TurboVaultCipher.randomBytes(12);
-    final wrappingKey = await TurboVaultCipher.deriveKey(
-      secret: passphrase,
-      salt: salt,
-      iterations: pbkdf2Iterations,
-    );
-    final box = await _aesGcm.encrypt(
-      masterKey,
-      secretKey: wrappingKey,
-      nonce: nonce,
-      aad: utf8.encode(_aad),
-    );
-    return base64Encode(utf8.encode(jsonEncode({
-      'v': 1,
-      'kdf': 'pbkdf2-sha256',
-      'iterations': pbkdf2Iterations,
-      'salt': base64Encode(salt),
-      'nonce': base64Encode(nonce),
-      'cipherText': base64Encode(box.cipherText),
-      'mac': base64Encode(box.mac.bytes),
-    })));
+    try {
+      final salt = TurboVaultCipher.randomBytes(16);
+      final nonce = TurboVaultCipher.randomBytes(12);
+      final wrappingKey = await TurboVaultCipher.deriveKey(
+        secret: passphrase,
+        salt: salt,
+        iterations: pbkdf2Iterations,
+      );
+      final box = await _aesGcm.encrypt(
+        masterKey,
+        secretKey: wrappingKey,
+        nonce: nonce,
+        aad: utf8.encode(_aad),
+      );
+      return base64Encode(utf8.encode(jsonEncode({
+        'v': 1,
+        'kdf': 'pbkdf2-sha256',
+        'iterations': pbkdf2Iterations,
+        'salt': base64Encode(salt),
+        'nonce': base64Encode(nonce),
+        'cipherText': base64Encode(box.cipherText),
+        'mac': base64Encode(box.mac.bytes),
+      })));
+    }
+  
+  
+    } finally {
+      masterKey.fillRange(0, masterKey.length, 0);
+    }
   }
 
   static Future<void> importMasterKey({
@@ -155,32 +162,43 @@ class VaultRecovery {
         'Recovery passphrase is wrong or the export was tampered with.',
       );
     }
-    if (masterKey.length != 32) {
-      throw const FormatException('Recovered key has an invalid length.');
-    }
-
-    // Recovery is for an empty/new installation. Never replace a key that
-    // already protects live TDV3 data: doing so would make that data
-    // permanently unreadable. Re-importing the same export is idempotent.
-    await _withImportLock(() async {
-      final existingKey = await keyStore.readKey();
-      if (existingKey != null) {
-        if (existingKey.length != 32) {
-          throw const FormatException('Installed vault master key is invalid.');
-        }
-        var difference = 0;
-        for (var i = 0; i < 32; i++) {
-          difference |= existingKey[i] ^ masterKey[i];
-        }
-        if (difference != 0) {
-          throw StateError(
-            'A different vault master key is already installed; refusing to overwrite it.',
-          );
-        }
-        return;
+    try {
+      if (masterKey.length != 32) {
+        throw const FormatException('Recovered key has an invalid length.');
       }
-      await keyStore.writeKey(Uint8List.fromList(masterKey));
-    });
+
+      // Recovery is for an empty/new installation. Never replace a key that
+      // already protects live TDV3 data: doing so would make that data
+      // permanently unreadable. Re-importing the same export is idempotent.
+      await _withImportLock(() async {
+        final existingKey = await keyStore.readKey();
+        if (existingKey != null) {
+          try {
+          if (existingKey.length != 32) {
+            throw const FormatException('Installed vault master key is invalid.');
+          }
+          var difference = 0;
+          for (var i = 0; i < 32; i++) {
+            difference |= existingKey[i] ^ masterKey[i];
+          }
+          if (difference != 0) {
+            throw StateError(
+              'A different vault master key is already installed; refusing to overwrite it.',
+            );
+          }
+          return;
+          } finally {
+            existingKey.fillRange(0, existingKey.length, 0);
+          }
+        }
+        await keyStore.writeKey(Uint8List.fromList(masterKey));
+      });
+    }
+  
+  
+    } finally {
+      masterKey.fillRange(0, masterKey.length, 0);
+    }
   }
 
   static void _requireStrongPassphrase(String passphrase) {
