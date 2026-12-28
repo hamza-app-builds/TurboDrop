@@ -1166,6 +1166,42 @@ class _IoTurboEngine implements TurboEnginePlatform {
         final digest = await Sha256().hash(identity);
         final transferId =
             'pull_${digest.bytes.take(16).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
+        final downloadChunkSize = min(speedProfile.chunkSizeKb * 1024, _maxChunkBytes);
+        final localEphemeral = await TurboDropPairingCrypto.createEphemeralKey();
+        final clientNonce = List<int>.generate(32, (_) => _secureRng.nextInt(256));
+        final clientPublicKeyB64 = base64Url.encode(localEphemeral.publicKey);
+        final clientNonceB64 = base64Url.encode(clientNonce);
+        final clientTranscript = 'TurboDrop/v1/handshake/client/$transferId/$clientPublicKeyB64/$clientNonceB64';
+        final clientProof = await _createPairingProof(peer.sessionToken, clientTranscript);
+        final handshakeReq = await client.postUrl(Uri.parse(
+          'http://${peer.ip}:${peer.port}/api/turbodrop/secure-session',
+        ));
+        handshakeReq.headers.contentType = ContentType.json;
+        handshakeReq.write(jsonEncode({
+          'uploadId': transferId,
+          'publicKey': clientPublicKeyB64,
+          'clientNonce': clientNonceB64,
+          'proof': clientProof,
+        }));
+        final handshakeRes = await handshakeReq.close().timeout(const Duration(seconds: 12));
+        final handshakeBody = await utf8.decoder.bind(handshakeRes).join();
+        if (handshakeRes.statusCode != HttpStatus.ok) {
+          throw HttpException('Secure download negotiation failed: HTTP ${handshakeRes.statusCode}');
+        }
+        final handshakeJson = jsonDecode(handshakeBody) as Map<String, dynamic>;
+        if (handshakeJson['version'] != 1) throw const FormatException('Unsupported secure download protocol.');
+        final serverPublicKeyB64 = (handshakeJson['publicKey'] ?? '').toString();
+        final saltB64 = (handshakeJson['salt'] ?? '').toString();
+        final serverTranscript = 'TurboDrop/v1/handshake/server/$transferId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64';
+        final expectedServerProof = await _createPairingProof(peer.sessionToken, serverTranscript);
+        if (!_constantTimeEquals(expectedServerProof, (handshakeJson['serverProof'] ?? '').toString())) {
+          throw const FormatException('Secure download peer proof failed.');
+        }
+        final downloadSessionKey = await localEphemeral.derivePeerSessionKey(
+          remotePublicKey: base64Url.decode(serverPublicKeyB64),
+          salt: base64Url.decode(saltB64),
+          sessionContext: transferId,
+        );
         final downloadUri = Uri.parse(
           'http://${peer.ip}:${peer.port}/api/turbodrop/download'
           '?name=${Uri.encodeQueryComponent(safeName)}',
@@ -1219,10 +1255,41 @@ class _IoTurboEngine implements TurboEnginePlatform {
                 peer.sessionToken,
                 'TurboDrop/v1/pairing/GET/${downloadUri.path}/$safeName',
               ),
+              'X-Turbo-Secure-Version': '1',
+              'X-Turbo-Download-Id': transferId,
+              'X-Turbo-Download-Chunk-Size': '$downloadChunkSize',
+            },
+            decryptChunk: (chunkIndex, wireBytes) async {
+              if (wireBytes.length < 28) {
+                throw const FormatException('Encrypted download chunk is truncated.');
+              }
+              return TurboDropPairingCrypto.decryptChunk(
+                sessionKey: downloadSessionKey,
+                encrypted: EncryptedTransferChunk(
+                  nonce: wireBytes.sublist(0, 12),
+                  mac: wireBytes.sublist(12, 28),
+                  cipherText: wireBytes.sublist(28),
+                ),
+                transferId: transferId,
+                chunkIndex: chunkIndex,
+              );
             },
             onProgress: emitSnapshot,
           );
         } finally {
+          try {
+            final closeUri = Uri.parse(
+              'http://${peer.ip}:${peer.port}/api/turbodrop/secure-session-close',
+            );
+            final closeReq = await client.postUrl(closeUri);
+            closeReq.headers.set('X-Turbo-Secure-Version', '1');
+            closeReq.headers.set('X-Turbo-Upload-Id', transferId);
+            closeReq.headers.set('X-Turbo-Session-Proof', await _createSecureRequestProof(
+              downloadSessionKey, 'POST', closeUri.path, transferId, 'close',
+            ));
+            final closeRes = await closeReq.close().timeout(const Duration(seconds: 8));
+            await closeRes.drain<void>();
+          } catch (_) {}
           _activeDownloadManagers.remove(transferId);
           _pausedTransfers.remove(transferId);
         }
