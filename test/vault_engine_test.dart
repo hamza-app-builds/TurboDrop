@@ -19,7 +19,7 @@ void main() {
     addTearDown(() async {
       if (await root.exists()) await root.delete(recursive: true);
     });
-    final engine = VaultEngine();
+    final engine = VaultEngine(keyStore: InMemoryVaultMasterKeyStore());
     addTearDown(engine.dispose);
     await engine.initialize(rootDir: '${root.path}/vault', pin: '7319');
     final entry = await engine.importBytes(
@@ -94,7 +94,7 @@ void main() {
 
 
   test(
-    'AES-256-GCM TDV2 Vault encrypts files & index, detects 1-bit tampering, rejects wrong PIN, streams HTTP Range from RAM, restores, and shreds',
+    'AES-256-GCM TDV3 Vault binds new files and index to device key, preserves TDV2 compatibility, rejects tampering, streams, restores, and shreds',
     () async {
       final prevOverrides = HttpOverrides.current;
       HttpOverrides.global = null;
@@ -108,7 +108,8 @@ void main() {
       final vaultDir = '${tempDir.path}/vault';
       final restoreDir = '${tempDir.path}/restored';
 
-      final engine = VaultEngine();
+      final keyStore = InMemoryVaultMasterKeyStore();
+      final engine = VaultEngine(keyStore: keyStore);
       addTearDown(engine.dispose);
       await engine.initialize(rootDir: vaultDir, pin: '2026');
       await engine.savePinHashes(mainPin: '2026', decoyPin: '0000');
@@ -117,7 +118,7 @@ void main() {
       expect(await File('$vaultDir/.nomedia').exists(), isTrue);
 
       // Verify salted PBKDF2 PIN persistence survives a fresh VaultEngine restart!
-      final restartedEngine = VaultEngine();
+      final restartedEngine = VaultEngine(keyStore: keyStore);
       addTearDown(restartedEngine.dispose);
       await restartedEngine.initialize(rootDir: vaultDir, pin: '2026');
       expect(await restartedEngine.hasPersistedPinConfig(), isTrue);
@@ -229,7 +230,10 @@ void main() {
   test(
     'AppController rejects legacy predictable PIN defaults until explicit vault setup',
     () async {
-      final controller = AppController(autoStartServer: false);
+      final controller = AppController(
+        autoStartServer: false,
+        vaultKeyStore: InMemoryVaultMasterKeyStore(),
+      );
       addTearDown(controller.dispose);
 
       expect(controller.hasVaultPinSetup, isFalse);
@@ -249,7 +253,7 @@ void main() {
     });
     final vaultDir = '${tempDir.path}/vault';
     final outputDir = Directory('${tempDir.path}/out')..createSync();
-    final engine = VaultEngine();
+    final engine = VaultEngine(keyStore: InMemoryVaultMasterKeyStore());
     addTearDown(engine.dispose);
     await engine.initialize(rootDir: vaultDir, pin: '7319');
     final entry = await engine.importBytes(
