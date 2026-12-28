@@ -2205,7 +2205,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final totalChunks = (decoded['totalChunks'] as num?)?.toInt() ?? 0;
       final expectedTotalBytes = (decoded['totalBytes'] as num?)?.toInt();
       final commitContext = [
-        fileName,
+        rawFileName,
         senderName,
         '$totalChunks',
         '${expectedTotalBytes ?? ''}',
