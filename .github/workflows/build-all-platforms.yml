@@ -81,13 +81,36 @@ jobs:
           cp build/app/outputs/flutter-apk/app-ultra-release.apk TurboDrop-Ultra-v3.1.3-Universal.apk
           flutter build apk --release --flavor ultra --split-per-abi --dart-define=TURBODROP_EDITION=ultra
           cp build/app/outputs/flutter-apk/app-arm64-v8a-ultra-release.apk TurboDrop-Ultra-v3.1.3-arm64.apk
-      - name: Verify All APKs (v1+v2+v3 Signatures & CRC)
+      - name: Verify APK signatures against decoded release keystore and record SHA-256
+        env:
+          TURBODROP_KEYSTORE_PASS: ${{ secrets.TURBODROP_KEYSTORE_PASS }}
+          TURBODROP_KEY_ALIAS: ${{ secrets.TURBODROP_KEY_ALIAS }}
         run: |
-          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)
+          set -euo pipefail
+          test -n "${TURBODROP_KEYSTORE_PATH:-}"
+          test -f "$TURBODROP_KEYSTORE_PATH"
+          test -n "${TURBODROP_KEYSTORE_PASS:-}"
+          test -n "${TURBODROP_KEY_ALIAS:-}"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          EXPECTED=$(keytool -exportcert -rfc \
+            -keystore "$TURBODROP_KEYSTORE_PATH" \
+            -storepass "$TURBODROP_KEYSTORE_PASS" \
+            -alias "$TURBODROP_KEY_ALIAS" \
+            | openssl x509 -noout -fingerprint -sha256 \
+            | sed 's/.*=//' | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          test "${#EXPECTED}" -eq 64
+          printf 'Expected release signer SHA-256: %s\n' "$EXPECTED" | tee TurboDrop-Android-Signer-SHA256.txt
           for f in TurboDrop-*-v3.1.3-*.apk; do
             echo "=== Verifying $f ==="
-            "$BT/apksigner" verify --verbose --print-certs "$f"
+            VERIFY_OUTPUT=$("$BT/apksigner" verify --verbose --print-certs "$f")
+            printf '%s\n' "$VERIFY_OUTPUT"
+            mapfile -t ACTUAL < <(printf '%s\n' "$VERIFY_OUTPUT" | \
+              sed -n 's/.*Signer #[0-9][0-9]* certificate SHA-256 digest: //p' | \
+              tr -d ':' | tr '[:upper:]' '[:lower:]')
+            test "${#ACTUAL[@]}" -eq 1
+            test "${ACTUAL[0]}" = "$EXPECTED"
           done
+          sha256sum TurboDrop-*-v3.1.3-*.apk | tee TurboDrop-Android-SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: TurboDrop-Lite-Android-APK
@@ -100,6 +123,12 @@ jobs:
           path: |
             TurboDrop-Ultra-v3.1.3-Universal.apk
             TurboDrop-Ultra-v3.1.3-arm64.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TurboDrop-Android-Signing-and-Checksums
+          path: |
+            TurboDrop-Android-Signer-SHA256.txt
+            TurboDrop-Android-SHA256SUMS.txt
 
   build-windows:
     name: Windows PC Build
