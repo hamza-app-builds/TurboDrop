@@ -227,7 +227,10 @@ void main() {
       final iosHtml = await utf8.decoder.bind(res).join();
       expect(iosHtml.contains('TurboDrop'), isTrue);
       expect(iosHtml.contains('iPhone'), isTrue);
-      expect(iosHtml.contains('MAX_STREAMS = 20'), isTrue);
+      // The iPhone page starts conservatively, then reads the measured
+      // engine lane cap and clamps it to the hard 20-stream ceiling.
+      expect(iosHtml.contains('let MAX_STREAMS = 8'), isTrue);
+      expect(iosHtml.contains('Math.min(20'), isTrue);
       expect(iosHtml.contains('/api/turbodrop/upload-status'), isTrue);
       expect(iosHtml.contains('Promise.allSettled'), isTrue);
       expect(iosHtml.contains('expectedCrc32'), isTrue);
