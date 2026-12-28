@@ -189,6 +189,61 @@ void main() {
     expect(await output.readAsBytes(), sourceBytes);
   });
 
+  test('file-backed receiver safely writes concurrent out-of-order blocks', () async {
+    final bytes = file('aaaabbbbccccdddd');
+    final manifest = await delta.buildManifest(
+      fileName: 'received.bin',
+      bytes: bytes,
+      blockSize: blockSize,
+    );
+    final inventory = await delta.inventoryOf([], blockSize: blockSize);
+    final plan = delta.plan(manifest, inventory);
+    final dir = await Directory.systemTemp.createTemp('td-file-assembly-order-');
+    final output = File('${dir.path}/received.bin');
+    addTearDown(() => dir.delete(recursive: true));
+    final assembly = await FileDeltaAssembly.create(
+      manifest: manifest,
+      plan: plan,
+      outputFile: output,
+      readReusedBlock: (_) async => null,
+    );
+
+    final accepted = await Future.wait([
+      assembly.acceptBlock(3, file('dddd')),
+      assembly.acceptBlock(0, file('aaaa')),
+      assembly.acceptBlock(2, file('cccc')),
+      assembly.acceptBlock(1, file('bbbb')),
+    ]);
+    expect(accepted, everyElement(isTrue));
+    expect(await assembly.finalizeVerified(), output);
+    expect(await output.readAsBytes(), bytes);
+  });
+
+  test('file-backed receiver can close an abandoned staging handle', () async {
+    final bytes = file('aaaabbbb');
+    final manifest = await delta.buildManifest(
+      fileName: 'received.bin',
+      bytes: bytes,
+      blockSize: blockSize,
+    );
+    final plan = delta.plan(
+      manifest,
+      await delta.inventoryOf([], blockSize: blockSize),
+    );
+    final dir = await Directory.systemTemp.createTemp('td-file-assembly-close-');
+    final output = File('${dir.path}/received.bin');
+    addTearDown(() => dir.delete(recursive: true));
+    final assembly = await FileDeltaAssembly.create(
+      manifest: manifest,
+      plan: plan,
+      outputFile: output,
+      readReusedBlock: (_) async => null,
+    );
+    await assembly.close();
+    expect(await assembly.acceptBlock(0, file('aaaa')), isFalse);
+    expect(await assembly.finalizeVerified(), isNull);
+  });
+
   test('file-backed receiver rejects corrupt reused blocks and removes temp', () async {
     final bytes = file('aaaabbbb');
     final manifest = await delta.buildManifest(
