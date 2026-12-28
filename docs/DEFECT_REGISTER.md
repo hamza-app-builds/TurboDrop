@@ -304,7 +304,8 @@ These IDs are additive. Preserve TD-001 through TD-030 unchanged; do not infer o
 - Required behavior: explicit secure send/receive staging protected by platform biometric and PIN fallback; vault content must not appear in public file collections, Android MediaStore/gallery, or audio libraries.
 - Required fix: hardware-backed key wrapping where supported; authenticated encryption at rest and in transit; scoped private storage, MediaStore exclusion and no plaintext temp files; safe import/export with explicit user approval; robust lockout and key rotation.
 - Acceptance: forensic filesystem/media-index checks, biometric cancellation/fallback, wrong-PIN/lockout across restart, backup/restore, rooted-device threat review and physical Android/iOS tests.
-- Status: [ ] OPEN — existing encrypted-at-rest Vault is not proof of hardware-backed storage or media isolation.
+- Security mitigation (commit pending CI): disabled biometric-only unlock in `AppController`. The existing Vault key is PIN-derived and not wrapped by Android Keystore/iOS Keychain; an OS biometric prompt alone previously toggled the UI to unlocked while loading with the in-memory PIN, which is not a valid biometric key-unwrapping design. Regression test asserts the biometric path fails closed. Existing Android private app storage and `.nomedia` are present, and MediaStore/directory listing exclude the vault path, but hardware-backed key wrapping, full biometric+PIN integration, media-index forensic checks and iOS validation remain open.
+- Status: [~] PARTIAL — fail-closed biometric mitigation and regression test added; secure hardware key wrapping and full vault acceptance remain open.
 
 ### TD-039 — Measured adaptive compression before transfer
 - Severity: HIGH

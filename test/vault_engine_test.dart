@@ -175,6 +175,14 @@ void main() {
     },
   );
 
+  test('biometric prompt alone cannot unlock a PIN-derived vault key', () async {
+    final controller = AppController(autoStartServer: false);
+    addTearDown(controller.dispose);
+
+    expect(await controller.unlockVaultWithBiometric(), isFalse);
+    expect(controller.vaultUnlocked, isFalse);
+  });
+
   test(
     'AppController rejects legacy predictable PIN defaults until explicit vault setup',
     () async {

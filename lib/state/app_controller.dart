@@ -1969,26 +1969,16 @@ class AppController extends ChangeNotifier {
   }
 
   Future<bool> unlockVaultWithBiometric() async {
-    final ok = await NativePlatformBridge.authenticateBiometric(
-      title: s.t('فتح خزنة تربو دروب الآمنة', 'Unlock TurboDrop Stealth Vault'),
-      subtitle: s.t(
-        'استخدم البصمة أو قفل الجهاز للوصول لملفاتك المشفرة',
-        'Use Fingerprint / Biometrics to unlock your encrypted files',
-      ),
+    // Fail closed: the current Vault derives its data key from the PIN and
+    // does not yet wrap that key with an Android Keystore/iOS Keychain
+    // biometric-bound key. A successful OS prompt alone must never mark the
+    // vault unlocked or attempt decryption with an empty in-memory PIN.
+    _bannerMessage = s.t(
+      'فتح الخزنة بالبصمة متوقف مؤقتاً حتى ربط المفتاح المشفر بالتخزين العتادي.',
+      'Biometric unlock is unavailable until the vault key is hardware-bound.',
     );
-    if (ok) {
-      _vaultUnlocked = true;
-      _vaultDecoyActive = false;
-      _realVaultEntries = await _vaultEngine.loadEntries(
-        decoyMode: false,
-        pin: _vaultPin,
-      );
-      if (_antiScreenshotEnabled) {
-        await NativePlatformBridge.setScreenSecurity(true);
-      }
-      _safeNotify();
-    }
-    return ok;
+    _safeNotify();
+    return false;
   }
 
   Future<void> lockVault() async {
