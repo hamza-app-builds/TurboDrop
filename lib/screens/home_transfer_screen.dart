@@ -10,6 +10,7 @@ import '../widgets/radar_speedometer.dart';
 import 'file_browser_screen.dart';
 import 'iphone_bridge_screen.dart';
 import 'transfer_radar_screen.dart';
+import 'installed_apps_share_screen.dart';
 
 class HomeTransferScreen extends StatelessWidget {
   const HomeTransferScreen({super.key, required this.controller});
@@ -272,6 +273,60 @@ class HomeTransferScreen extends StatelessWidget {
                     ),
                   ),
                   Icon(Icons.chevron_right_rounded, color: theme.accent),
+                ],
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Material(
+          color: theme.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: BorderSide(color: theme.primary.withValues(alpha: 0.45)),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () {
+              Navigator.of(context).push<Object?>(
+                MaterialPageRoute<Object?>(
+                  builder: (_) => InstalledAppsShareScreen(controller: controller),
+                ),
+              );
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    radius: 19,
+                    backgroundColor: theme.primary.withValues(alpha: 0.14),
+                    child: Icon(Icons.apps_rounded, color: theme.primary, size: 21),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s.t('إرسال التطبيقات المثبتة 📦', 'Send installed apps 📦'),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w900,
+                            fontSize: 13,
+                            color: theme.textPrimary,
+                          ),
+                        ),
+                        Text(
+                          s.t(
+                            'APK الأساسي وملفات Split وبيانات OBB مع فحص التوقيع',
+                            'Base APK, split APKs and OBB with signature verification',
+                          ),
+                          style: TextStyle(fontSize: 11, color: theme.textSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.chevron_right_rounded, color: theme.primary),
                 ],
               ),
             ),
