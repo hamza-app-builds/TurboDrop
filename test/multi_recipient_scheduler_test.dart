@@ -64,6 +64,70 @@ void main() {
     expect(scheduler.pendingCount, 0);
   });
 
+  test('coordinator executes real chunk actions fairly with a global bound', () async {
+    final coordinator = MultiRecipientChunkCoordinator(
+      expectedPeerIds: {'peer-A', 'peer-B'},
+      maxConcurrentChunks: 2,
+    );
+    final order = <String>[];
+    var active = 0;
+    var peak = 0;
+
+    Future<void> enqueue(String peerId, int index) {
+      return coordinator.schedule(
+        RecipientChunkTask(
+          peerId: peerId,
+          sessionId: 'session-$peerId',
+          payloadId: 'payload-$peerId',
+          chunkIndex: index,
+        ),
+        () async {
+          active++;
+          if (active > peak) peak = active;
+          order.add('$peerId:$index');
+          await Future<void>.delayed(const Duration(milliseconds: 15));
+          active--;
+        },
+      );
+    }
+
+    await Future.wait([
+      enqueue('peer-A', 0),
+      enqueue('peer-B', 0),
+      enqueue('peer-A', 1),
+      enqueue('peer-B', 1),
+      enqueue('peer-A', 2),
+      enqueue('peer-B', 2),
+    ]);
+
+    expect(peak, 2);
+    expect(order.take(2).map((entry) => entry.split(':').first).toList(),
+        ['peer-A', 'peer-B']);
+    expect(order, hasLength(6));
+    expect(coordinator.pendingCount, 0);
+  });
+
+  test('failed recipient releases the admission gate for healthy peers', () async {
+    final coordinator = MultiRecipientChunkCoordinator(
+      expectedPeerIds: {'peer-A', 'peer-B'},
+      maxConcurrentChunks: 1,
+    );
+    coordinator.markPeerFailed('peer-B');
+    var executed = false;
+    await coordinator.schedule(
+      const RecipientChunkTask(
+        peerId: 'peer-A',
+        sessionId: 'session-A',
+        payloadId: 'payload-A',
+        chunkIndex: 0,
+      ),
+      () async {
+        executed = true;
+      },
+    );
+    expect(executed, isTrue);
+  });
+
   test('enforces concurrency bound and rejects invalid configuration', () {
     expect(() => MultiRecipientFairScheduler(maxConcurrentChunks: 0),
         throwsArgumentError);
