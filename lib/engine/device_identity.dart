@@ -48,12 +48,12 @@ class DeviceIdentityStore {
   DeviceIdentityStore({
     required SecureIdentityStorage storage,
     Random? random,
-  })  : _storage = storage,
+  })  : storage = storage,
         _random = random ?? Random.secure();
 
   static const String storageKey = 'turbodrop.identity.ed25519.seed.v1';
 
-  final SecureIdentityStorage _storage;
+  final SecureIdentityStorage storage;
   final Random _random;
   final Ed25519 _algorithm = Ed25519();
   Future<TurboDropDeviceIdentity>? _cachedIdentity;
@@ -62,12 +62,12 @@ class DeviceIdentityStore {
       _cachedIdentity ??= _loadOrCreate();
 
   Future<TurboDropDeviceIdentity> _loadOrCreate() async {
-    final encodedSeed = await _storage.read(storageKey);
+    final encodedSeed = await storage.read(storageKey);
     late final List<int> seed;
     if (encodedSeed == null) {
       seed = List<int>.generate(32, (_) => _random.nextInt(256),
           growable: false);
-      await _storage.write(storageKey, base64Encode(seed));
+      await storage.write(storageKey, base64Encode(seed));
     } else {
       try {
         seed = base64Decode(encodedSeed);
@@ -99,7 +99,7 @@ class DeviceIdentityStore {
   /// Explicitly destroys this installation's identity. Existing trust
   /// records must also be revoked by the caller before invoking this method.
   Future<void> forgetIdentity() async {
-    await _storage.delete(storageKey);
+    await storage.delete(storageKey);
     _cachedIdentity = null;
   }
 
@@ -121,10 +121,10 @@ class DeviceIdentityStore {
 
 class TurboDropDeviceIdentity {
   const TurboDropDeviceIdentity._({
-    required KeyPair keyPair,
+    required this._keyPair,
     required this.publicKey,
     required this.fingerprint,
-  }) : _keyPair = keyPair;
+  });
 
   final KeyPair _keyPair;
   final List<int> publicKey;
