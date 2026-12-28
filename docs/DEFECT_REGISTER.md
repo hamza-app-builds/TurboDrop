@@ -4,6 +4,17 @@ Branch: `codex/turbodrop-v3.1.3-comprehensive-hardening`
 Baseline commit: `be203855c3125bd777d4b00a573bdeeca686459a`
 Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked fix commit, a regression test, passing CI evidence, and device validation where applicable.
 
+## Latest verified state — 2026-12-28 (Run #531)
+
+- Target head: `38a93148848e59205d0a171de83f89a97351d59b` on `codex/turbodrop-v3.1.3-comprehensive-hardening`.
+- PR #2 run #531 (`52275879828`, pull_request) completed with `success` on this exact head. Analyze & Test passed, including 132 regression tests and the TDV3 vault tests; Web, Linux, Windows, Android Lite and Android Ultra builds passed; APK signatures matched the decoded release keystore; all platform artifacts and Android signing/checksum records were uploaded.
+- Run #531 artifact set: `TurboDrop-Web`, `TurboDrop-Linux-x64`, `TurboDrop-Windows-x64`, `TurboDrop-Lite-Android-APK`, `TurboDrop-Ultra-AllInOne-Android-APK`, and `TurboDrop-Android-Signing-and-Checksums`.
+- TD-006 implementation slice is now present: new vault index/files use TDV3 AES-256-GCM with a random 32-byte platform-protected master key plus the PIN; Android/iOS use `flutter_secure_storage` with Android Keystore-backed storage and iOS Keychain `first_unlock_this_device`; missing master key with TDV3 data fails closed. Existing TDV2 remains readable. Tests cover wrong PIN, wrong device key, missing-key fail-closed, TDV2 compatibility, stream, restore and shred.
+- TD-006 remains PARTIAL: existing TDV2 blobs are not automatically re-encrypted, no recovery/backup-key workflow exists, and hardware-backed non-exportable-key, reinstall/reset and real-device behavior have not been verified on Android/iOS.
+- PR #2 remains Draft (420 commits, mergeable). PR #1 remains separately open/Draft (210 commits) on `codex/turbodrop-v3.1-hardening`; its unique vault seek/burn test is present in PR #2. PR #1 itself was not merged. No public release or branch deletion occurred.
+- Register status after the TD-006 partial update: 14 OPEN, 22 PARTIAL, 0 CLOSED across the 36 existing IDs. No defect is CLOSED on this evidence because physical-device acceptance and remaining security integration are still outstanding.
+
+
 ## Latest verified state — 2026-12-28 (Run #507)
 
 - Target head: `828cfe307abd7fac9057757c7da4929917299221` on `codex/turbodrop-v3.1.3-comprehensive-hardening`.
@@ -93,10 +104,13 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 
 ### TD-006 — Vault key protection is not tied to Android Keystore/iOS Keychain
 - Severity: HIGH
-- Evidence: Vault code derives keys from PIN using PBKDF2 and AES-GCM; no platform hardware-backed key binding was established in the inspected implementation. File-key PBKDF2 iteration count is 20,000.
-- Required fix: platform-backed key wrapping/derivation design, PIN hardening calibrated for device performance, secure key lifecycle and migration plan. Never silently invalidate existing vault files.
-- Acceptance: rooted/backup extraction threat review, migration tests, wrong-PIN/tamper tests, Android/iOS device verification.
-- Status: [ ] OPEN
+- Previous evidence: TDV2 files and index used PIN-derived PBKDF2/AES-GCM only.
+- Implementation slice (head `38a9314`, CI Run #531): added `VaultMasterKeyStore`; production IO uses `flutter_secure_storage` with Android Keystore-backed encryption and iOS Keychain `first_unlock_this_device`. A random 32-byte master key is created once and combined with the PIN for TDV3 AES-256-GCM file/index keys. New imports and index writes use TDV3. Existing TDV2 containers remain readable with PIN-only derivation. If the secure key is missing while TDV3 data exists, initialization fails closed rather than generating a replacement key.
+- Acceptance achieved in CI #531: wrong PIN rejection, wrong device-key rejection, missing-key fail-closed, TDV2 compatibility, TDV3 stream/range, restore and shred tests; all 132 regression tests passed.
+- Still open: existing TDV2 blobs are not automatically migrated/re-encrypted; no recovery/backup key or secure export/import flow exists; the master key is protected by platform secure storage but is loaded into process memory (not a non-exportable hardware signing key); PIN PBKDF2 iteration count remains 20,000 pending device calibration; Android Keystore/Keychain, reinstall/reset and recovery behavior have not been validated on physical devices.
+- Required fix: add a safe streaming TDV2-to-TDV3 migration with crash recovery, define a user recovery/backup model, calibrate PIN KDF cost, and complete Android/iOS hardware and lifecycle validation. Never silently invalidate existing vault files.
+- Acceptance remaining: rooted/backup extraction threat review, migration/recovery tests, wrong-PIN/tamper tests, Android/iOS device verification and reinstall/reset tests.
+- Status: [~] PARTIAL — new writes are protected by a platform-stored master key and CI-tested; legacy migration, recovery and physical-device validation remain open.
 
 ### TD-007 — Vault failed-attempt lockout persistence is unproven
 - Severity: HIGH
