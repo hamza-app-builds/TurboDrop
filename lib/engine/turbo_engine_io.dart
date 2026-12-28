@@ -319,10 +319,19 @@ class _IoTurboEngine implements TurboEnginePlatform {
           final dg = _udpSocket?.receive();
           if (dg == null) return;
           final senderIp = dg.address.address;
-          if (_allLocalIps.contains(senderIp) || senderIp == _localIp) return;
           try {
             final decoded = jsonDecode(utf8.decode(dg.data));
             if (decoded is Map<String, dynamic>) {
+              final qosNonce = decoded['qosProbe'];
+              if (qosNonce is String && qosNonce.isNotEmpty && qosNonce.length <= 96) {
+                _udpSocket?.send(
+                  utf8.encode(jsonEncode({'qosProbeReply': qosNonce})),
+                  dg.address,
+                  dg.port,
+                );
+                return;
+              }
+              if (_allLocalIps.contains(senderIp) || senderIp == _localIp) return;
               final alias =
                   (decoded['alias'] ??
                           decoded['deviceName'] ??
