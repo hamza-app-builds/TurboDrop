@@ -36,7 +36,7 @@ void main() {
     );
 
     expect(result.success, isFalse);
-    expect(result.message, contains('رمز الاقتران غير صالح'));
+    expect(result.message, contains('تذكرة الاقتران غير صالحة'));
     expect(controller.activeSession, isNull);
   });
 }
