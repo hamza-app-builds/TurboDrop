@@ -100,7 +100,7 @@ class VaultRecovery {
       'v', 'kdf', 'iterations', 'salt', 'nonce', 'cipherText', 'mac',
     };
     if (json.keys.toSet().difference(expectedFields).isNotEmpty ||
-        !expectedFields.difference(json.keys.toSet()).isEmpty) {
+        expectedFields.difference(json.keys.toSet()).isNotEmpty) {
       throw const FormatException('Recovery export fields are invalid.');
     }
     if (json['v'] != 1 || json['kdf'] != 'pbkdf2-sha256') {
