@@ -326,14 +326,29 @@ class TransferPipeline {
     required ReceiverInventory receiverInventory,
     int blockSize = ArchiveIntegrity.defaultBlockSize,
   }) async {
-    final bytes = await File(filePath).readAsBytes();
-    final fileName = filePath.split(RegExp(r'[/\\]')).last;
-    return sendBytes(
+    final file = File(filePath);
+    final fileName = filePath.split(RegExp(r'[/\\\\]')).last;
+    const delta = DeltaBlocks();
+    final manifest = await delta.buildManifestFromFile(
+      file: file,
+      fileName: fileName,
+      blockSize: blockSize,
+    );
+    return _sendManifest(
       fileId: fileId,
       fileName: fileName,
-      bytes: bytes,
+      manifest: manifest,
       receiverInventory: receiverInventory,
       blockSize: blockSize,
+      readBlock: (index) async {
+        final handle = await file.open(mode: FileMode.read);
+        try {
+          await handle.setPosition(index * blockSize);
+          return await handle.read(manifest.blockLength(index));
+        } finally {
+          await handle.close();
+        }
+      },
     );
   }
 
@@ -343,6 +358,33 @@ class TransferPipeline {
     required List<int> bytes,
     required ReceiverInventory receiverInventory,
     int blockSize = ArchiveIntegrity.defaultBlockSize,
+  }) async {
+    const delta = DeltaBlocks();
+    final manifest = await delta.buildManifest(
+      fileName: fileName,
+      bytes: bytes,
+      blockSize: blockSize,
+    );
+    return _sendManifest(
+      fileId: fileId,
+      fileName: fileName,
+      manifest: manifest,
+      receiverInventory: receiverInventory,
+      blockSize: blockSize,
+      readBlock: (index) async {
+        final start = index * blockSize;
+        return bytes.sublist(start, start + manifest.blockLength(index));
+      },
+    );
+  }
+
+  Future<PipelineResult> _sendManifest({
+    required String fileId,
+    required String fileName,
+    required DeltaManifest manifest,
+    required ReceiverInventory receiverInventory,
+    required int blockSize,
+    required Future<List<int>> Function(int index) readBlock,
   }) async {
     if (_running) throw StateError('a pipeline transfer is already running');
     if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(fileId) ||
@@ -356,8 +398,6 @@ class TransferPipeline {
         'must be positive and below the brain straggler-split threshold',
       );
     }
-
-    // 1. Authenticated peer, bound journal, saved trust if required.
     final fingerprint = await DeviceIdentity.fingerprintOf(
       remoteIdentityPublicKey,
     );
@@ -375,13 +415,7 @@ class TransferPipeline {
         'الجهاز غير موثوق محفوظًا، فتوقف النقل.',
       );
     }
-
-    const delta = DeltaBlocks();
-    final manifest = await delta.buildManifest(
-      fileName: fileName,
-      bytes: bytes,
-      blockSize: blockSize,
-    );
+    final delta = const DeltaBlocks();
     JournalFile? journalFile;
     for (final f in journal.files) {
       if (f.fileId == fileId) journalFile = f;
@@ -439,7 +473,7 @@ class TransferPipeline {
       final announced = await sender.announceSession(
         sessionId: journal.sessionId,
         fileName: fileName,
-        totalBytes: bytes.length,
+        totalBytes: manifest.totalBytes,
       );
       if (!announced) {
         throw const PipelineRefused(
@@ -482,10 +516,12 @@ class TransferPipeline {
         }
         attempts[blockIndex] = (attempts[blockIndex] ?? 0) + 1;
         final start = blockIndex * blockSize;
-        final plaintext = bytes.sublist(
-          start,
-          start + manifest.blockLength(blockIndex),
-        );
+        final plaintext = await readBlock(blockIndex);
+        if (plaintext.length != manifest.blockLength(blockIndex) ||
+            await const ArchiveIntegrity().leafHashHex(blockIndex, plaintext) !=
+                manifest.archive.blockHashesHex[blockIndex]) {
+          throw StateError('source file changed after manifest creation');
+        }
         // 3. Every missing block is sealed before it reaches the wire.
         final sealed = await session.sealChunk(
           fileId: fileId,
