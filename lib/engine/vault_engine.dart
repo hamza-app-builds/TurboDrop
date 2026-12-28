@@ -209,11 +209,15 @@ class TurboVaultCipher {
     return header;
   }
 
-  static bool isV3Header(Uint8List header) =>
-      header.length >= 4 &&
-      List<int>.generate(4, (i) => header[i]).every(
-        (byteIndex) => byteIndex == magicV3[header.indexOf(byteIndex)],
-      );
+  static bool _matchesMagic(Uint8List header, List<int> magic) {
+    if (header.length < magic.length) return false;
+    for (var i = 0; i < magic.length; i++) {
+      if (header[i] != magic[i]) return false;
+    }
+    return true;
+  }
+
+  static bool isV3Header(Uint8List header) => _matchesMagic(header, magicV3);
 
   static ({int formatVersion, Uint8List salt, Uint8List baseNonce8, int plainLength}) parseHeader(
     Uint8List header,
@@ -221,8 +225,8 @@ class TurboVaultCipher {
     if (header.length < headerLength) {
       throw const FormatException('Invalid vault header (too short)');
     }
-    final isV2 = List<int>.generate(4, (i) => header[i]).toString() == magicV2.toString();
-    final isV3 = List<int>.generate(4, (i) => header[i]).toString() == magicV3.toString();
+    final isV2 = _matchesMagic(header, magicV2);
+    final isV3 = _matchesMagic(header, magicV3);
     if (!isV2 && !isV3) {
       throw const FormatException('Invalid vault magic bytes');
     }
