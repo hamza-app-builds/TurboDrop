@@ -35,9 +35,10 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 ### TD-004 — No proven persistent trusted-peer identity and secure key storage
 - Severity: HIGH
 - Evidence: PR explicitly lists persistent trusted-peer identity, Android Keystore/iOS Keychain storage, expiry, revocation and QR-free reconnect as remaining work.
+- Mitigation: removed the UI action that marked a peer trusted using only an in-memory boolean; the UI now clearly states secure trust is unavailable. This prevents the visual toggle from implying cryptographic trust.
 - Required fix: cryptographic peer identity, explicit first-use verification, secure platform key storage, expiry/revocation, reset/reinstall behavior, QR-free reconnect only after verified trust.
 - Acceptance: cross-restart/reinstall/expiry/revocation and impersonation tests on Android/iOS.
-- Status: [ ] OPEN
+- Status: [~] PARTIAL — misleading trust toggle removed; cryptographic identity, persistence, revocation and device tests remain open.
 
 ### TD-005 — Android manifest requests broad/high-risk permissions
 - Severity: HIGH
@@ -182,7 +183,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Mitigation: default is fail-closed; setter refuses to enable auto-accept; settings switch is disabled and explains the security limitation.
 - Required fix: implement cryptographic peer identity, secure key persistence, expiry/revocation and bind every receive path to verified identity; otherwise keep the feature unavailable.
 - Acceptance: untrusted peer, spoofed name/IP, expired trust, revoked trust, process restart and device tests.
-- Status: [~] PARTIAL — fail-closed controller, regression tests and disabled UI are committed; receive-path audit, persistent identity/revocation and device tests remain open.
+- Status: [~] PARTIAL — fail-closed controller, regression tests, disabled auto-accept UI and removal of the in-memory trust toggle are committed; receive-path audit, persistent identity/revocation and device tests remain open.
 
 ## Platform, release and quality process
 
