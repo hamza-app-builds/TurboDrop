@@ -2,7 +2,7 @@ name: Build TurboDrop (All Platforms + Lite & Ultra APKs)
 
 on:
   push:
-    branches: [ main, codex/turbodrop-v3.1.3-comprehensive-hardening ]
+    branches: [ main, codex/turbodrop-v3.1.3-comprehensive-hardening, jaafar/turbodrop-close-points ]
     tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
