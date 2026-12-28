@@ -938,7 +938,11 @@ void main() {
     coordinator.markPeerComplete(peerA.id);
     coordinator.markPeerComplete(peerB.id);
 
-    expect(results.every((result) => result.success), isTrue);
+    expect(
+      results.every((result) => result.success),
+      isTrue,
+      reason: results.map((result) => result.errorMessage ?? 'no error detail').join(' | '),
+    );
     expect(progress.where((event) => event.isOutgoing).map((event) => event.peerId).toSet(),
         {peerA.id, peerB.id});
     expect(progress.where((event) => event.isOutgoing).every((event) => event.isEncrypted),
