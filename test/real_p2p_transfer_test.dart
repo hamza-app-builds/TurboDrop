@@ -535,7 +535,7 @@ void main() {
           final detail = '${req.uri.queryParameters['totalBytes']}/${req.uri.queryParameters['totalChunks']}/${req.uri.queryParameters['chunkSize']}';
           final expectedProof = await TurboDropPairingCrypto.createTranscriptProof(
             secretKey: secureSessions[uploadId]!,
-            transcript: 'TurboDrop/v1/request/GET/api/turbodrop/upload-status/$uploadId/$detail',
+            transcript: 'TurboDrop/v1/request/GET//api/turbodrop/upload-status/$uploadId/$detail',
           );
           expect(req.headers.value('x-turbo-session-proof'), expectedProof);
           req.response.headers.contentType = ContentType.json;
@@ -562,7 +562,7 @@ void main() {
             ].join('|');
             final expectedProof = await TurboDropPairingCrypto.createTranscriptProof(
               secretKey: secureSessions[uploadId]!,
-              transcript: 'TurboDrop/v1/request/POST/api/turbodrop/upload-chunk/$uploadId/$chunkProofDetail',
+              transcript: 'TurboDrop/v1/request/POST//api/turbodrop/upload-chunk/$uploadId/$chunkProofDetail',
             );
             expect(req.headers.value('x-turbo-session-proof'), expectedProof);
             expect(wire.length, greaterThanOrEqualTo(28));
@@ -593,7 +593,7 @@ void main() {
           final commitContext = req.headers.value('x-turbo-commit-context')!;
           final expectedProof = await TurboDropPairingCrypto.createTranscriptProof(
             secretKey: secureSessions[uploadId]!,
-            transcript: 'TurboDrop/v1/request/POST/api/turbodrop/commit-upload/$uploadId/$commitContext',
+            transcript: 'TurboDrop/v1/request/POST//api/turbodrop/commit-upload/$uploadId/$commitContext',
           );
           expect(req.headers.value('x-turbo-session-proof'), expectedProof);
           final body = jsonDecode(await utf8.decoder.bind(req).join())
@@ -930,7 +930,7 @@ void main() {
       ].join('|');
       req.headers.set('X-Turbo-Session-Proof', await TurboDropPairingCrypto.createTranscriptProof(
         secretKey: sessionKey,
-        transcript: 'TurboDrop/v1/request/POST/api/turbodrop/upload-chunk/$uploadId/$chunkProofDetail',
+        transcript: 'TurboDrop/v1/request/POST//api/turbodrop/upload-chunk/$uploadId/$chunkProofDetail',
       ));
       req.headers.contentLength = wire.length;
       req.add(wire);
