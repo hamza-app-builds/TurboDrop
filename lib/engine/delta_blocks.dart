@@ -282,7 +282,7 @@ class DeltaAssembly {
   /// does not match the manifest. Re-delivering an accepted block is a
   /// harmless no-op returning true.
   Future<bool> acceptBlock(int index, List<int> bytes) async {
-    if (!plan.missingBlocks.contains(index)) return false;
+    if (_closed || !plan.missingBlocks.contains(index)) return false;
     if (bytes.length != manifest.blockLength(index)) return false;
     if (await _delta.contentHashHex(bytes) !=
         manifest.contentHashesHex[index]) {
@@ -354,13 +354,17 @@ class FileDeltaAssembly {
     required this.manifest,
     required this.plan,
     required this.outputFile,
+    required RandomAccessFile handle,
     required Set<int> accepted,
-  }) : _accepted = accepted;
+  }) : _handle = handle,
+       _accepted = accepted;
 
   final DeltaManifest manifest;
   final DeltaPlan plan;
   final File outputFile;
+  final RandomAccessFile _handle;
   final Set<int> _accepted;
+  bool _closed = false;
   final DeltaBlocks _delta = const DeltaBlocks();
   Future<void> _writeTail = Future<void>.value();
 
@@ -416,6 +420,7 @@ class FileDeltaAssembly {
       manifest: manifest,
       plan: plan,
       outputFile: outputFile,
+      handle: handle,
       accepted: accepted,
     );
   }
@@ -451,16 +456,19 @@ class FileDeltaAssembly {
             manifest.archive.blockHashesHex[index]) {
       return false;
     }
-    final handle = await outputFile.open(mode: FileMode.append);
-    try {
-      await handle.setPosition(index * manifest.blockSize);
-      await handle.writeFrom(bytes);
-      await handle.flush();
-      _accepted.add(index);
-      return true;
-    } finally {
-      await handle.close();
-    }
+    await _handle.setPosition(index * manifest.blockSize);
+    await _handle.writeFrom(bytes);
+    await _handle.flush();
+    _accepted.add(index);
+    return true;
+  }
+
+  /// Closes the staging handle when the transfer is cancelled or abandoned.
+  Future<void> close() async {
+    await _writeTail;
+    if (_closed) return;
+    await _handle.close();
+    _closed = true;
   }
 
   /// Returns the verified file only after all blocks have arrived and the
@@ -468,6 +476,11 @@ class FileDeltaAssembly {
   Future<File?> finalizeVerified() async {
     await _writeTail;
     if (stillMissing.isNotEmpty || !await outputFile.exists()) return null;
+    if (!_closed) {
+      await _handle.flush();
+      await _handle.close();
+      _closed = true;
+    }
     if (await outputFile.length() != manifest.totalBytes) return null;
     final actual = await const DeltaBlocks().buildManifestFromFile(
       file: outputFile,
