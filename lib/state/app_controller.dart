@@ -12,6 +12,7 @@ import '../core/qr_payload.dart';
 import '../core/themes.dart';
 import '../engine/ai_engine.dart';
 import '../engine/library_media_coordinator.dart';
+import '../engine/document_compatibility.dart';
 import '../engine/live_coordinator_feed.dart';
 import '../engine/pre_send_coordinator.dart';
 import '../engine/receive_open_coordinator.dart';
@@ -287,6 +288,20 @@ class AppController extends ChangeNotifier {
 
   LibraryIngestResult ingestLibraryItem(LibraryItem item) {
     final result = libraryCoordinator.ingest(item);
+    _safeNotify();
+    return result;
+  }
+
+  Future<LibraryIngestResult> ingestLibraryItemWithArabicOcr(
+    LibraryItem item, {
+    required String imageFilePath,
+    required DocPlatform platform,
+  }) async {
+    final result = await libraryCoordinator.ingestImageWithArabicOcr(
+      item,
+      imageFilePath: imageFilePath,
+      platform: platform,
+    );
     _safeNotify();
     return result;
   }
