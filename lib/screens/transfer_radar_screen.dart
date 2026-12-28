@@ -40,6 +40,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
     with WidgetsBindingObserver {
   final TextEditingController _ipController = TextEditingController();
   bool _sendingNow = false;
+  final Set<String> _selectedRecipientIds = <String>{};
   bool _scanningQr = false;
   String? _statusNote;
 
@@ -392,6 +393,32 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
             }
           }),
     );
+    await _openLiveTransferSessionScreen();
+  }
+
+  Future<void> _sendToSelectedPeers() async {
+    if (_sendingNow || widget.filesToSend.isEmpty) return;
+    final c = widget.controller;
+    final selected = c.peers
+        .where((peer) => _selectedRecipientIds.contains(peer.id))
+        .toList(growable: false);
+    if (selected.length < 2) return;
+    setState(() => _sendingNow = true);
+    final sendFuture = c.sendFilesToPeers(
+      peers: selected,
+      files: widget.filesToSend,
+      vaultToVault: widget.vaultToVault,
+    );
+    unawaited(sendFuture.then((sentCount) {
+      if (!mounted) return;
+      setState(() {
+        _sendingNow = false;
+        _statusNote = c.s.t(
+          'اكتمل $sentCount من ${selected.length * widget.filesToSend.length} عملية نقل إلى الأجهزة المحددة.',
+          'Completed $sentCount of ${selected.length * widget.filesToSend.length} transfers to selected devices.',
+        );
+      });
+    }));
     await _openLiveTransferSessionScreen();
   }
 
@@ -1435,18 +1462,51 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
                   style: TextStyle(fontSize: 11, color: theme.success),
                 ),
                 trailing: isSend
-                    ? FilledButton.icon(
-                        onPressed: _sendingNow
-                            ? null
-                            : () => _sendToPeer(peer),
-                        icon: const Icon(Icons.send_rounded, size: 15),
-                        label: Text(
-                          s.t('إرسال ⚡', 'Send ⚡'),
-                          style: const TextStyle(fontSize: 12),
-                        ),
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Checkbox(
+                            value: _selectedRecipientIds.contains(peer.id),
+                            onChanged: _sendingNow
+                                ? null
+                                : (selected) {
+                                    setState(() {
+                                      if (selected == true) {
+                                        _selectedRecipientIds.add(peer.id);
+                                      } else {
+                                        _selectedRecipientIds.remove(peer.id);
+                                      }
+                                    });
+                                  },
+                          ),
+                          FilledButton.icon(
+                            onPressed: _sendingNow ? null : () => _sendToPeer(peer),
+                            icon: const Icon(Icons.send_rounded, size: 15),
+                            label: Text(
+                              s.t('إرسال ⚡', 'Send ⚡'),
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
                       )
                     : Icon(Icons.check_circle_rounded, color: theme.success),
               ),
+          ],
+          if (isSend && _selectedRecipientIds.length >= 2) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _sendingNow ? null : _sendToSelectedPeers,
+                icon: const Icon(Icons.groups_rounded),
+                label: Text(
+                  s.t(
+                    'إرسال إلى ${_selectedRecipientIds.length} أجهزة معاً',
+                    'Send to ${_selectedRecipientIds.length} devices together',
+                  ),
+                ),
+              ),
+            ),
           ],
           if (isSend) ...[
             const SizedBox(height: 8),
