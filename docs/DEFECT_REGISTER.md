@@ -67,7 +67,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 ### TD-008 — Session/QR credentials and local HTTP endpoints need a full threat review
 - Severity: HIGH
 - Evidence (route/CORS audit, 2026-12-28): QR bridge uses local HTTP and `/ios?token=...`; `/api/turbodrop/info` and `/api/localsend/v2/info` are intentionally unauthenticated discovery endpoints; `OPTIONS` returns 204 before authorization. CORS emits `Access-Control-Allow-Origin` only for the exact current LAN origin and loopback origins on the listener port; foreign origins receive no allow-origin header. Remaining routes pass through `_isAuthorized` (session token header, with query-token exception only for `/ios`, plus 60-second in-memory download tickets). Vault stream is loopback-only with a token path. This is an initial inventory, not a completed route-by-route threat review; CSRF beyond browser CORS, rate limiting, replay and log redaction remain unverified.
-- Additional route semantics: the pre-authorization `OPTIONS` branch returns an empty 204 and does not execute protected route handlers; this is a CORS preflight response, not proof of an authenticated action. The discovery endpoints disclose device name/platform/readiness and queue count (and a derived device fingerprint on the LocalSend-compatible endpoint); verify whether each field is necessary and whether discovery should be rate-limited. `_downloadTickets` are in-memory, expire after 60 seconds and are not visibly consumed on first successful download in the inspected authorization path; replay/one-time semantics must be tested and enforced. The listener can bind `anyIPv4` as a fallback, so interface isolation is not guaranteed under all failure paths.
+- Additional route semantics: the pre-authorization `OPTIONS` branch returns an empty 204 and does not execute protected route handlers; this is a CORS preflight response, not proof of an authenticated action. The discovery endpoints disclose device name/platform/readiness and queue count (and a derived device fingerprint on the LocalSend-compatible endpoint); verify whether each field is necessary and whether discovery should be rate-limited. Download tickets are in-memory and expire after 60 seconds; GET removes the ticket before serving, so repeated GET redemption is prevented by the map operation, while HEAD only checks the ticket and deliberately does not consume it. Add tests for concurrent GET, HEAD-then-GET, expiry, and failed/partial download behavior. The listener can bind `anyIPv4` as a fallback, so interface isolation is not guaranteed under all failure paths.
 - Required fix: inventory every listener/route, enforce interface binding, authorization, origin/CSRF protections where browser-facing, expiry, rate limits and log redaction.
 - Acceptance: automated route matrix and LAN adversarial tests.
 - Status: [ ] OPEN
@@ -247,6 +247,8 @@ These are not declared closed until their tests and evidence are attached to the
 - LAN listener binding to selected interface.
 - 20 application-level lane cap and no invented link-speed estimate.
 - ZIP extraction path/size/count defenses.
+
+- Download-ticket refinement: the route audit confirmed one-use redemption on GET (`_downloadTickets.remove(ticket)`); HEAD reads without consuming. This corrects the earlier preliminary note that consumption had not yet been established. Replay/HEAD edge cases still need automated tests.
 
 ## Closure record
 No defect is closed in the baseline review. Append evidence here when a defect is genuinely accepted:
