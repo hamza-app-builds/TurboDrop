@@ -1414,6 +1414,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
           salt: salt,
           sessionContext: uploadId,
         );
+        final now = DateTime.now();
+        _incomingSecureSessions.removeWhere((_, value) => !now.isBefore(value.expiresAt));
         _incomingSecureSessions[uploadId] = (
           key: sessionKey,
           expiresAt: DateTime.now().add(const Duration(minutes: 10)),
@@ -2134,6 +2136,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       _incomingUploadLocks.remove(uploadId);
       _activeIncomingUploads.remove(uploadId);
       _incomingUploadTouchedAt.remove(uploadId);
+      _incomingSecureSessions.remove(uploadId);
       final sec = max((watch?.elapsedMilliseconds ?? 100) / 1000.0, 0.05);
       final avgSpeed = (totalLen / (1024 * 1024)) / sec;
 
