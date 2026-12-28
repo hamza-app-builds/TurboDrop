@@ -46,10 +46,9 @@ class FlutterSecureIdentityStorage implements SecureIdentityStorage {
 /// trust record before accepting signatures.
 class DeviceIdentityStore {
   DeviceIdentityStore({
-    required SecureIdentityStorage storage,
+    required this.storage,
     Random? random,
-  })  : storage = storage,
-        _random = random ?? Random.secure();
+  }) : _random = random ?? Random.secure();
 
   static const String storageKey = 'turbodrop.identity.ed25519.seed.v1';
 
@@ -90,7 +89,7 @@ class DeviceIdentityStore {
         .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
         .join();
     return TurboDropDeviceIdentity._(
-      keyPair: keyPair,
+      _keyPair: keyPair,
       publicKey: List<int>.unmodifiable(publicKey.bytes),
       fingerprint: fingerprint,
     );
