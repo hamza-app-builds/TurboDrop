@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -545,6 +544,7 @@ class AppController extends ChangeNotifier {
   String? _bannerMessage;
 
   // Getters
+  int get failedVaultAttempts => _failedVaultAttempts;
   AppLang get lang => _lang;
   S get s => S(_lang);
   TurboThemeId get themeId => _themeId;
