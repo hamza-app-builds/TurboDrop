@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/services.dart';
 
 /// Point 40 — registry of the named on-device AI models.
 ///
@@ -338,6 +339,33 @@ class LocalModelRegistry {
   int get pinnedBundledBytes => _catalog
       .where((s) => s.isPinned)
       .fold(0, (sum, s) => sum + (s.expectedBytes ?? 0));
+
+
+  /// Loads the declared asset from Flutter's real bundle and verifies its
+  /// exact byte count and SHA-256 against the catalog pin. This proves asset
+  /// integrity only; it deliberately does not mark the model runtime-ready.
+  Future<ModelEvidence> verifyBundledAsset(
+    String id, {
+    required String platform,
+    AssetBundle? bundle,
+  }) async {
+    final model = spec(id);
+    final assetPath = model.assetPath;
+    if (assetPath == null) {
+      final evidence = ModelEvidence(
+        assetPresent: false,
+        platform: platform,
+      );
+      recordEvidence(id, evidence);
+      return evidence;
+    }
+    final data = await (bundle ?? rootBundle).load(assetPath);
+    final bytes = data.buffer.asUint8List(
+      data.offsetInBytes,
+      data.lengthInBytes,
+    );
+    return verifyAssetBytes(id, bytes, platform: platform);
+  }
 
   /// Verifies real asset bytes against the pin; returns the evidence to
   /// record. A mismatch yields evidence that statusOf reads as
