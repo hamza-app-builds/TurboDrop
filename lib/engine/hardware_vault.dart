@@ -439,7 +439,7 @@ class HardwareVaultProtocol {
   HardwareVaultProtocol.forTest({
     DateTime Function()? clock,
     Random? random,
-    int this._pinKdfIterations = 1000,
+    this._pinKdfIterations = 1000,
   }) : _clock = clock ?? DateTime.now,
        _random = random ?? Random.secure(),
        _allowWeakKdf = true;
