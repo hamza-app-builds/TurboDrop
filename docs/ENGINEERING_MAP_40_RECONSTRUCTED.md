@@ -62,3 +62,23 @@ These are release/verification gates drawn from `docs/QUALITY_GATE.md`. They do 
 2. Never mark an item CLOSED because code exists or a unit test passes. Require the defect-register closure criteria and any device/network evidence applicable to that item.
 3. If the original 40-point source map is later recovered, compare it point-by-point and replace this reconstruction only after preserving its provenance and mapping differences explicitly.
 4. Keep externally blocked evidence OPEN/PARTIAL and record the exact missing device, network capture, model artifact, or administrative permission. Do not convert an unavailable test into a pass.
+
+
+## Jaafar implementation audit overlay — 2026-12-28
+
+Reviewed source head before this documentation overlay: `88fb1ae2dde7e4813ac0a7df9a61e9692dbbf662` (Runs #646 push and #647 pull_request green). The overlay does not alter any point's status and does not claim the original 40-point map was recovered.
+
+| Gate / point | Evidence observed | Acceptance still missing |
+|---|---|---|
+| T1 / points 1, 8, 14 | Guard and pipeline types exist; controller exposes optional pipeline attachment | Production composition-root wiring; receiver-side AEAD/hash verification; real path binding and measured counters |
+| T2 / points 9, 13 | Lifecycle code exists in platform layers | One idempotent teardown path and tests for all terminal events and process/network transitions |
+| T3 / TD-002 / points 2, 3, 8 | One-use QR ticket work is documented in prior register entries | Encrypted authenticated transport for Android and Safari; ticket/device binding; MITM, replay, downgrade and packet-capture proof |
+| T4 / points 10, 14, 35 | Rate-limit/retry components exist | Bounded batching/backpressure and high-cardinality small-file regression (including 5,000 files) |
+| T5 / points 5, 37 | FileProvider configured | Remove broad root/external roots after producer migration; test URI grants and share/receive flows |
+| T6 / point 5 | Manifest declares broad storage/package/contact permissions | Feature-to-permission inventory, least-privilege migration, denial/revocation tests on supported API levels |
+| T7 / points 1, 14, 38 | Delta block pipeline exists | Streaming manifest/block source, bounded-memory large-file test, receiver verification and cancellation/resume proof |
+| SHAREit parity | Product requirement includes device discovery, QR and TurboDrop hotspot | End-to-end sender/receiver flows, app APK sharing, preflight space check, verified resume, timer cleanup, real two-device acceptance |
+| Local models / point 39 | Tesseract Arabic asset is referenced by prior audit | Per-model provenance, license, pinned revision, SHA-256, offline runtime inference and target-device measurements |
+| Themes / point 40 | Five theme identifiers exist in `lib/core/themes.dart` | UI selection/persistence wiring, every screen's theme application, accessibility and regression tests |
+
+**Status rule:** retain 10 OPEN / 26 PARTIAL / 0 CLOSED. A green CI run on a documentation-only overlay does not close implementation points; only item-specific tests and required device/network/model evidence can do so.
