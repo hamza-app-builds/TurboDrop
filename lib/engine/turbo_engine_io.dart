@@ -908,8 +908,17 @@ class _IoTurboEngine implements TurboEnginePlatform {
                 );
                 req.headers.set('X-Chunk-CRC32', crc);
                 req.headers.set('X-Turbo-Secure-Version', '1');
+                final chunkProofDetail = [
+                  '$chunkIdx',
+                  '$totalChunks',
+                  '$totalBytes',
+                  Uri.encodeComponent(fileName),
+                  Uri.encodeComponent(senderName),
+                  '$concurrency',
+                  crc,
+                ].join('|');
                 req.headers.set('X-Turbo-Session-Proof', await _createSecureRequestProof(
-                  sessionKey, 'POST', '/api/turbodrop/upload-chunk', uploadId, '$chunkIdx',
+                  sessionKey, 'POST', '/api/turbodrop/upload-chunk', uploadId, chunkProofDetail,
                 ));
                 req.headers.contentLength = wireBytes.length;
                 req.add(wireBytes);
@@ -966,8 +975,18 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final commitReq = await client.postUrl(commitUri);
       commitReq.headers.set('X-Turbo-Secure-Version', '1');
       commitReq.headers.set('X-Turbo-Upload-Id', uploadId);
+      final commitContext = [
+        fileName,
+        senderName,
+        '$totalChunks',
+        '$totalBytes',
+        expectedFileCrc,
+        '$concurrency',
+        vaultToVault ? '1' : '0',
+      ].join('|');
+      commitReq.headers.set('X-Turbo-Commit-Context', commitContext);
       commitReq.headers.set('X-Turbo-Session-Proof', await _createSecureRequestProof(
-        sessionKey, 'POST', commitUri.path, uploadId, 'commit',
+        sessionKey, 'POST', commitUri.path, uploadId, commitContext,
       ));
       commitReq.headers.contentType = ContentType.json;
       commitReq.write(
@@ -1384,7 +1403,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     );
     req.response.headers.set(
       'Access-Control-Allow-Headers',
-      'Content-Type, Range, If-Range, X-Turbo-Token, X-Turbo-Pairing-Proof, X-Turbo-Pairing-Context, X-Turbo-Session-Proof, X-Turbo-Secure-Version, X-Turbo-File-Name, X-Turbo-Sender-Name, X-Turbo-Upload-Id, X-Turbo-Chunk-Index, X-Turbo-Total-Chunks, X-Turbo-Total-Bytes, X-Chunk-CRC32',
+      'Content-Type, Range, If-Range, X-Turbo-Token, X-Turbo-Pairing-Proof, X-Turbo-Pairing-Context, X-Turbo-Session-Proof, X-Turbo-Secure-Version, X-Turbo-Commit-Context, X-Turbo-File-Name, X-Turbo-Sender-Name, X-Turbo-Upload-Id, X-Turbo-Chunk-Index, X-Turbo-Total-Chunks, X-Turbo-Total-Bytes, X-Turbo-Parallel-Streams, X-Chunk-CRC32',
     );
     req.response.headers.set(
       'Access-Control-Expose-Headers',
@@ -1482,8 +1501,16 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final detail = path == '/api/turbodrop/upload-status'
           ? '${req.uri.queryParameters['totalBytes']}/${req.uri.queryParameters['totalChunks']}/${req.uri.queryParameters['chunkSize']}'
           : path == '/api/turbodrop/upload-chunk'
-              ? (req.headers.value('x-turbo-chunk-index') ?? '')
-              : 'commit';
+              ? [
+                  req.headers.value('x-turbo-chunk-index') ?? '',
+                  req.headers.value('x-turbo-total-chunks') ?? '',
+                  req.headers.value('x-turbo-total-bytes') ?? '',
+                  req.headers.value('x-turbo-file-name') ?? '',
+                  req.headers.value('x-turbo-sender-name') ?? '',
+                  req.headers.value('x-turbo-parallel-streams') ?? '',
+                  req.headers.value('x-chunk-crc32') ?? '',
+                ].join('|')
+              : (req.headers.value('x-turbo-commit-context') ?? '');
       if (!await _verifySecureUploadProof(req, uploadId, detail)) {
         await _sendUnauthorized(req);
         return;
@@ -2157,6 +2184,21 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final vaultToVault = decoded['vaultToVault'] == true;
       final totalChunks = (decoded['totalChunks'] as num?)?.toInt() ?? 0;
       final expectedTotalBytes = (decoded['totalBytes'] as num?)?.toInt();
+      final commitContext = [
+        fileName,
+        senderName,
+        '$totalChunks',
+        '${expectedTotalBytes ?? ''}',
+        (decoded['expectedCrc32'] ?? '').toString().toUpperCase(),
+        '${(decoded['parallelStreams'] as num?)?.toInt() ?? 0}',
+        vaultToVault ? '1' : '0',
+      ].join('|');
+      if (req.headers.value('x-turbo-secure-version') == '1' &&
+          req.headers.value('x-turbo-commit-context') != commitContext) {
+        req.response.statusCode = HttpStatus.badRequest;
+        await req.response.close();
+        return;
+      }
       if (totalChunks < 1 || totalChunks > _maxUploadChunks ||
           (expectedTotalBytes != null &&
               (expectedTotalBytes < 0 || expectedTotalBytes > _maxUploadBytes))) {
