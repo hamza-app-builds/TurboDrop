@@ -76,7 +76,8 @@ class DuplicateFileGroup {
       files.length > 1 ? sizeBytes * (files.length - 1) : 0;
 }
 
-/// 100% On-Device Offline Smart Engine (Real Link Tuner, APK Static Permission Audit & Command Router).
+/// Deterministic on-device heuristics, static permission review, and command routing.
+/// These routines do not constitute a general-purpose AI model or malware scanner.
 class TurboAiEngine {
   /// Real Link Medic & Parallel-Lane Tuner matching TurboEngine's actual concurrency.
   static AiTunerRecommendation tuneForLink({

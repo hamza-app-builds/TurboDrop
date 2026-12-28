@@ -241,24 +241,36 @@ class SettingsScreen extends StatelessWidget {
               ),
               SwitchListTile(
                 value: controller.aiSmartTranscodeEnabled,
-                onChanged: controller.setAiSmartTranscode,
+                onChanged: null,
                 title: Text(
                   s.t(
-                    'تحويل HEIC/MOV التلقائي حسب توافق الجهاز المستقبل',
-                    'Auto HEIC/MOV Transcode for Target Device Compatibility',
+                    'تحويل HEIC/MOV التلقائي (غير متاح بعد)',
+                    'Auto HEIC/MOV conversion (not available yet)',
                   ),
                   style: TextStyle(fontSize: 13, color: theme.textPrimary),
+                ),
+                subtitle: Text(
+                  s.t(
+                    'الخيار معطّل حتى يتم دمج واختبار محرك تحويل فعلي.',
+                    'Disabled until a real conversion pipeline is integrated and tested.',
+                  ),
                 ),
               ),
               SwitchListTile(
                 value: controller.aiSmartShrinkOptional,
-                onChanged: controller.setAiSmartShrinkOptional,
+                onChanged: null,
                 title: Text(
                   s.t(
-                    'ضغط الفيديو الإدراكي الاختياري (الجودة الأصلية هي الافتراضية)',
-                    'Optional AI Perceptual Video Shrink (Lossless is default)',
+                    'تحسين حجم الفيديو (غير متاح بعد)',
+                    'Video size optimization (not available yet)',
                   ),
                   style: TextStyle(fontSize: 13, color: theme.textPrimary),
+                ),
+                subtitle: Text(
+                  s.t(
+                    'لن يتم تفعيل ضغط إدراكي قبل إضافة محرك فعلي واختبار الجودة.',
+                    'Disabled until a real perceptual encoding pipeline and quality tests exist.',
+                  ),
                 ),
               ),
               SwitchListTile(
@@ -309,8 +321,8 @@ class SettingsScreen extends StatelessWidget {
               ),
               Text(
                 s.t(
-                  'صفر إعلانات • صفر تتبع • تشفير طرف لطرف',
-                  'Zero Ads • Zero Tracking • End-to-End Encrypted',
+                  'بدون إعلانات • الخزنة مشفّرة AES-256-GCM • نقل الشبكة غير مشفّر طرفًا لطرف حاليًا',
+                  'No ads • Vault uses AES-256-GCM at rest • LAN transfers are not end-to-end encrypted yet',
                 ),
                 style: TextStyle(fontSize: 11, color: theme.success),
               ),

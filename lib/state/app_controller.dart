@@ -134,7 +134,8 @@ class AppController extends ChangeNotifier {
   bool _zeroCorruptionCheck = true;
   bool _aiAutoTunerEnabled = true;
   bool _aiSmartRedactEnabled = true;
-  bool _aiSmartTranscodeEnabled = true;
+  // Disabled until a real HEIC/MOV conversion pipeline is integrated.
+  bool _aiSmartTranscodeEnabled = false;
   bool _aiSmartShrinkOptional = false;
   // Fail closed until cryptographic peer identity and revocation are enforced.
   bool _trustedAutoAccept = false;
@@ -2373,12 +2374,14 @@ class AppController extends ChangeNotifier {
   }
 
   void setAiSmartTranscode(bool v) {
-    _aiSmartTranscodeEnabled = v;
+    // Do not expose an enabled state while no conversion implementation exists.
+    _aiSmartTranscodeEnabled = false;
     notifyListeners();
   }
 
   void setAiSmartShrinkOptional(bool v) {
-    _aiSmartShrinkOptional = v;
+    // No perceptual video shrink pipeline is currently implemented.
+    _aiSmartShrinkOptional = false;
     notifyListeners();
   }
 

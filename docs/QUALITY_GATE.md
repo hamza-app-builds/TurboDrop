@@ -82,3 +82,6 @@ A tag push can build artifacts but cannot publish a release. The publish job now
 
 ## Receive authorization regression coverage (2026-12-28)
 The P2P integration test now verifies that both incoming session-manifest creation and incoming chunk writes reject requests without the session bearer token. Discovery remains unauthenticated but cannot write transfer data. This does not replace persistent peer identity, per-session consent/revocation, or E2E authentication; TD-024 and TD-008 remain open/partial.
+
+## Feature-claim corrections (2026-12-28)
+The settings screen no longer claims LAN transfers are end-to-end encrypted: it states that AES-256-GCM applies to Vault data at rest and that LAN transfer E2E encryption is not yet implemented. HEIC/MOV conversion and perceptual video-shrink switches are disabled until real pipelines and tests exist. The AI engine documentation now describes deterministic heuristics rather than implying a general AI model. TD-001 and TD-018 remain open.

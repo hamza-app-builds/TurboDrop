@@ -12,6 +12,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 ## Critical security and privacy
 
 ### TD-001 — No authenticated end-to-end encryption for transfer payloads
+- Product-claim correction (2026-12-28): removed the settings-screen claim that all transfers are end-to-end encrypted. The UI now distinguishes AES-256-GCM Vault encryption at rest from ordinary LAN transfer, which is not E2E encrypted. The critical transport defect remains OPEN.
 - Severity: CRITICAL
 - Evidence: Current product contract/PR description explicitly lists authenticated E2E transport encryption as still required. AES-GCM in the private Vault does not encrypt ordinary file transfers.
 - Required fix: authenticated key exchange with peer identity binding; derive session keys; AEAD per chunk with unique nonces and authenticated metadata; replay/session binding; fail closed; documented threat model.
@@ -142,6 +143,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Status: [ ] OPEN
 
 ### TD-018 — AI label overstates deterministic heuristics / non-integrated telemetry
+- Capability honesty hardening (2026-12-28): HEIC/MOV auto-conversion and perceptual video-shrink controls had no connected execution pipeline; they are now disabled in the UI and controller, with regression tests preventing a false enabled state. The engine documentation now describes deterministic heuristics and command routing rather than a general AI model. Model inventory, pack provenance and real inference acceptance remain open.
 - Severity: MEDIUM
 - Evidence: AI engine and tuner need capability audit; current lane policy is deterministic thresholds and keyword actions, not a general AI model. No fabricated estimates allowed.
 - Required fix: accurately label heuristic automation; inventory each AI pack/model, license, offline behavior and actual inference path.

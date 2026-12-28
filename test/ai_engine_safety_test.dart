@@ -2,8 +2,28 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:turbodrop/core/models.dart';
 
 import 'package:turbodrop/engine/ai_engine.dart';
+import 'package:turbodrop/state/app_controller.dart';
 
 void main() {
+  group('Unavailable media conversion controls', () {
+    test('HEIC/MOV conversion remains disabled until implemented', () {
+      final controller = AppController(autoStartServer: false);
+      addTearDown(controller.dispose);
+
+      expect(controller.aiSmartTranscodeEnabled, isFalse);
+      controller.setAiSmartTranscode(true);
+      expect(controller.aiSmartTranscodeEnabled, isFalse);
+    });
+
+    test('perceptual video shrink remains disabled until implemented', () {
+      final controller = AppController(autoStartServer: false);
+      addTearDown(controller.dispose);
+
+      expect(controller.aiSmartShrinkOptional, isFalse);
+      controller.setAiSmartShrinkOptional(true);
+      expect(controller.aiSmartShrinkOptional, isFalse);
+    });
+  });
   test('link tuner does not invent a measured speed when no peer is available', () {
     final result = TurboAiEngine.tuneForLink(
       profile: SpeedProfile.hyperTurbo,
