@@ -17,6 +17,11 @@ class LocalNetworkPolicy {
     if (b.length != 4) return false;
     final a = b[0], second = b[1], third = b[2], fourth = b[3];
 
+    // A host address alone does not reveal its subnet prefix. Conservatively
+    // reject .255 endpoints rather than accidentally treating a common /24
+    // directed-broadcast address as a unicast peer.
+    if (fourth == 255) return false;
+
     if (a == 127) return true; // loopback for local tests
     if (a == 10) return true;
     if (a == 172 && second >= 16 && second <= 31) return true;
@@ -31,7 +36,6 @@ class LocalNetworkPolicy {
     if (a == 192 && second == 0 && third == 2) return false; // TEST-NET-1
     if (a == 198 && second == 51 && third == 100) return false; // TEST-NET-2
     if (a == 203 && second == 0 && third == 113) return false; // TEST-NET-3
-    if (a == 192 && second == 168 && fourth == 255) return false;
     return false;
   }
 }

@@ -270,3 +270,42 @@ These are not declared closed until their tests and evidence are attached to the
 No defect is closed in the baseline review. Append evidence here when a defect is genuinely accepted:
 | ID | Fix commit | Regression test(s) | CI run | Device evidence | Closed date |
 |---|---|---|---|---|---|
+
+
+## New owner-requested acceptance items — 2026-12-28
+These IDs are additive. Preserve TD-001 through TD-030 unchanged; do not infer or renumber TD-031 through TD-034.
+
+### TD-035 — Concurrent multi-recipient sending with isolated content and sessions
+- Severity: HIGH
+- Required behavior: one sender can deliver different selected payload sets to multiple peers concurrently; each peer has an independently authenticated encrypted session, independent cancellation/pause/progress controls, fair scheduling, and bounded resource use.
+- Required fix: per-peer session key derivation and nonce/replay domains; recipient-specific manifests and authorization; weighted fair queueing with backpressure and cleanup on peer failure.
+- Acceptance: three or more peers receive only their own byte-for-byte verified payloads; cross-recipient substitution, token/session reuse, replay, one-peer cancellation, starvation and one-peer disconnect are tested. Measure aggregate throughput, fairness, CPU/RAM/thermal and network impact.
+- Status: [ ] OPEN — specification recorded; no implementation or CI/device evidence accepted.
+
+### TD-036 — Natural-language local media search and correction learning
+- Severity: HIGH
+- Required behavior: offline Arabic/English natural-language queries (e.g. “صور الساحل”, “فرح محمد”, “عيد ميلاد مازن”), search, sorting and grouping across indexed media, with user corrections improving local results.
+- Required fix: licensed on-device OCR/metadata/face models as applicable; encrypted index; explainable match reasons/confidence; correction feedback with undo, deletion and privacy controls. Do not infer identities from names alone.
+- Acceptance: fixed multilingual fixture corpus, precision/recall and latency measurements, offline proof, correction-before/after ranking test, index encryption and deletion tests. If a model is unavailable/licensing is unclear, expose only deterministic supported search and label it honestly.
+- Status: [ ] OPEN — specification recorded; no production model or acceptance evidence.
+
+### TD-037 — Full local file manager with storage map and reversible operations
+- Severity: HIGH
+- Required behavior: integrated file browsing and management, storage visualization, duplicate detection, and auditable undoable operations.
+- Required fix: scoped permission handling; safe transactional move/copy/rename/delete-to-trash; content-hash duplicate detection; storage map with inaccessible areas explicitly marked; durable operation journal and conflict handling.
+- Acceptance: low-storage, permission revocation, symlink/path traversal, duplicate collision, process-death rollback/recovery, undo expiry and large-directory performance tests on Android devices.
+- Status: [ ] OPEN — specification recorded; current reader/archive features do not establish a full file manager.
+
+### TD-038 — Biometric/PIN protected send-and-receive vault with media isolation
+- Severity: CRITICAL
+- Required behavior: explicit secure send/receive staging protected by platform biometric and PIN fallback; vault content must not appear in public file collections, Android MediaStore/gallery, or audio libraries.
+- Required fix: hardware-backed key wrapping where supported; authenticated encryption at rest and in transit; scoped private storage, MediaStore exclusion and no plaintext temp files; safe import/export with explicit user approval; robust lockout and key rotation.
+- Acceptance: forensic filesystem/media-index checks, biometric cancellation/fallback, wrong-PIN/lockout across restart, backup/restore, rooted-device threat review and physical Android/iOS tests.
+- Status: [ ] OPEN — existing encrypted-at-rest Vault is not proof of hardware-backed storage or media isolation.
+
+### TD-039 — Measured adaptive compression before transfer
+- Severity: HIGH
+- Required behavior: optional compression levels, preview of expected output size and estimated duration, and per-file measured ratio before sending.
+- Required fix: type-aware codecs with lossless default; never recompress already-compressed media without explicit lossy consent; bounded CPU/RAM/temp storage; cancellation and original preservation.
+- Acceptance: representative document/image/audio/video/archive corpus; report original/compressed bytes, ratio, wall time, CPU/RAM and quality/integrity; verify round-trip hashes for lossless modes and clear warnings for lossy modes.
+- Status: [ ] OPEN — current heuristics are not evidence of a working universal compression pipeline.
