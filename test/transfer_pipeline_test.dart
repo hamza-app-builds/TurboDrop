@@ -295,6 +295,25 @@ Future<_World> _buildWorld({
 }
 
 void main() {
+  test('sendFile streams authenticated blocks from a file-backed source', () async {
+    final world = await _buildWorld();
+    final directory = await Directory.systemTemp.createTemp('td-pipeline-file-');
+    final source = File('${directory.path}/real.bin');
+    await source.writeAsBytes(world.bytes, flush: true);
+    addTearDown(() => directory.delete(recursive: true));
+
+    final result = await world.pipeline.sendFile(
+      fileId: _fileId,
+      filePath: source.path,
+      receiverInventory: world.inventory,
+      blockSize: _blockSize,
+    );
+
+    expect(result.status, PipelineStatus.completed);
+    expect(result.journaledBlocks, world.plan.missingBlocks.length);
+    expect(await world.receiver.assembleVerified(), world.bytes);
+  });
+
   group('integration 1 transfer pipeline', () {
     test(
       'real file: only missing blocks, sealed, over brain channels, '

@@ -341,6 +341,9 @@ class TransferPipeline {
       receiverInventory: receiverInventory,
       blockSize: blockSize,
       readBlock: (index) async {
+        if (await file.length() != manifest.totalBytes) {
+          throw StateError('source file size changed after manifest creation');
+        }
         final handle = await file.open(mode: FileMode.read);
         try {
           await handle.setPosition(index * blockSize);
@@ -391,7 +394,9 @@ class TransferPipeline {
         fileId.length > 96) {
       throw ArgumentError.value(fileId, 'fileId', 'invalid file id');
     }
-    if (blockSize <= 0 || blockSize >= 2 * brain.config.minStealBytes) {
+    if (blockSize <= 0 ||
+        blockSize != manifest.blockSize ||
+        blockSize >= 2 * brain.config.minStealBytes) {
       throw ArgumentError.value(
         blockSize,
         'blockSize',
@@ -515,7 +520,6 @@ class TransferPipeline {
           return;
         }
         attempts[blockIndex] = (attempts[blockIndex] ?? 0) + 1;
-        final start = blockIndex * blockSize;
         final plaintext = await readBlock(blockIndex);
         if (plaintext.length != manifest.blockLength(blockIndex) ||
             await const ArchiveIntegrity().leafHashHex(blockIndex, plaintext) !=
