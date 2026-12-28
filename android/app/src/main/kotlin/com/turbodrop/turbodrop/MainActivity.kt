@@ -50,6 +50,7 @@ import java.io.FileInputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -559,11 +560,7 @@ class MainActivity : FlutterFragmentActivity() {
                             result.success(false)
                         } else {
                             try {
-                                val uri = FileProvider.getUriForFile(
-                                    this,
-                                    "${packageName}.fileprovider",
-                                    file
-                                )
+                                val uri = providerUriFor(file)
                                 val ext = file.extension.lowercase()
                                 val mime = MimeTypeMap.getSingleton()
                                     .getMimeTypeFromExtension(ext) ?: "*/*"
@@ -600,11 +597,7 @@ class MainActivity : FlutterFragmentActivity() {
                             }
                         } else {
                             try {
-                                val uri = FileProvider.getUriForFile(
-                                    this,
-                                    "${packageName}.fileprovider",
-                                    file
-                                )
+                                val uri = providerUriFor(file)
                                 val installIntent = Intent(Intent.ACTION_VIEW).apply {
                                     setDataAndType(uri, "application/vnd.android.package-archive")
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -625,11 +618,7 @@ class MainActivity : FlutterFragmentActivity() {
                             result.success(false)
                         } else {
                             try {
-                                val uri = FileProvider.getUriForFile(
-                                    this,
-                                    "${packageName}.fileprovider",
-                                    file
-                                )
+                                val uri = providerUriFor(file)
                                 val ext = file.extension.lowercase()
                                 val mime = MimeTypeMap.getSingleton()
                                     .getMimeTypeFromExtension(ext) ?: "*/*"
@@ -1542,6 +1531,46 @@ class MainActivity : FlutterFragmentActivity() {
      * supports the user-facing "send installed app" picker without requesting
      * QUERY_ALL_PACKAGES or enumerating unrelated/private packages.
      */
+    /// FileProvider never receives an arbitrary external-storage path.
+    /// User-selected files are copied into an app-owned cache staging folder;
+    /// the provider XML therefore needs no broad external-path mapping.
+    private fun providerUriFor(source: File): Uri {
+        val canonical = source.canonicalFile
+        val allowedRoots = listOfNotNull(
+            cacheDir,
+            filesDir,
+            externalCacheDir,
+            getExternalFilesDir(null)
+        ).map { it.canonicalFile.path.trimEnd(File.separatorChar) + File.separator }
+        val sourcePath = canonical.path
+        val isAppOwned = allowedRoots.any { sourcePath.startsWith(it) }
+        val exposed = if (isAppOwned) {
+            canonical
+        } else {
+            val staging = File(cacheDir, "shared_outgoing")
+            if (!staging.exists() && !staging.mkdirs()) {
+                throw IllegalStateException("Unable to create secure share staging directory")
+            }
+            // Clean only stale staged files; do not remove active shares.
+            val expiry = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+            staging.listFiles()?.forEach { candidate ->
+                if (candidate.isFile && candidate.lastModified() < expiry) {
+                    candidate.delete()
+                }
+            }
+            val staged = File(staging, "${UUID.randomUUID()}_${canonical.name}")
+            canonical.inputStream().use { input ->
+                staged.outputStream().use { output -> input.copyTo(output) }
+            }
+            staged
+        }
+        return FileProvider.getUriForFile(
+            this,
+            "${packageName}.fileprovider",
+            exposed
+        )
+    }
+
     private fun queryVisibleLaunchableApps(): List<ApplicationInfo> {
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         return packageManager.queryIntentActivities(launcherIntent, 0)

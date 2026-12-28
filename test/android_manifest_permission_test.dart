@@ -37,15 +37,20 @@ void main() {
     expect(nsc, contains('cleartextTrafficPermitted="false"'));
     expect(nsc, isNot(contains('cleartextTrafficPermitted="true"')));
 
-    // FileProvider must never expose the device filesystem root. External
-    // user-selected files remain supported through the explicit external
-    // storage mapping; app-private/cache paths stay separately scoped.
+    // FileProvider must never expose the device filesystem root or broad
+    // shared external storage. User-selected files are staged into app cache.
     final providerPaths = File(
       'android/app/src/main/res/xml/file_paths.xml',
     ).readAsStringSync();
     expect(providerPaths, contains('<cache-path'));
     expect(providerPaths, contains('<files-path'));
     expect(providerPaths, contains('<external-files-path'));
+    expect(providerPaths, isNot(contains('<external-path')));
     expect(providerPaths, isNot(contains('<root-path')));
+    final activity = File(
+      'android/app/src/main/kotlin/com/turbodrop/turbodrop/MainActivity.kt',
+    ).readAsStringSync();
+    expect(activity, contains('private fun providerUriFor(source: File)'));
+    expect(activity, contains('providerUriFor(file)'));
   });
 }
