@@ -55,6 +55,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
   // Auto-open TransferSessionScreen on Receiver when Sender connects!
   late int _lastHandledSessionCounter;
   bool _sessionScreenOpen = false;
+  bool _startedFallbackHotspot = false;
 
   void _onControllerChanged() {
     if (!mounted || _sessionScreenOpen) return;
@@ -87,6 +88,10 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
       final c = widget.controller;
       if (widget.mode == TransferRadarMode.send) {
         await c.stageSelectedFilesForWebDrop(widget.filesToSend);
+      } else {
+        // The receiver listener and its QR ticket are available immediately;
+        // permissions and discovery enhancements continue independently.
+        await c.startReceiveRadar();
       }
       final r = await c.refreshHardwareReadiness();
       if (!mounted) return;
@@ -243,10 +248,9 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
     });
     final c = widget.controller;
     if (widget.mode == TransferRadarMode.receive) {
-      // Just like SHAREit: if Receive phone is on 4G (no Wi-Fi router),
-      // auto-start LocalOnlyHotspot so QR ALWAYS embeds reachable Hotspot credentials!
-      await c.ensureHotspotActiveIfOffline();
-      await c.startReceiveRadar();
+      // Discovery is the first connection path. QR is already visible as the
+      // second path; a local hotspot is deliberately an explicit last resort.
+      await c.scanRadar();
     } else {
       await c.stageSelectedFilesForWebDrop(widget.filesToSend);
       await c.scanRadar();
@@ -260,6 +264,9 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
     _ipController.dispose();
     if (widget.mode == TransferRadarMode.receive) {
       widget.controller.stopReceiveRadar();
+      if (_startedFallbackHotspot) {
+        NativePlatformBridge.stopLocalHotspot();
+      }
     }
     super.dispose();
   }
@@ -557,7 +564,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
 
               // While automatic sequential permissions are popping up, wait cleanly
               // before unveiling QR & Radar (with an always-available Skip button!)
-              if (_autoWizardActive && !_autoWizardCompleted) ...[
+              if (_autoWizardActive && !_autoWizardCompleted && isSend) ...[
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
@@ -608,10 +615,15 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
                 ),
               ] else ...[
                 // 2. BI-DIRECTIONAL QR CODE & CAMERA AUTHENTICATION PANEL
+                // Connection path 1: discover peers on the current local network.
+                _buildLiveRadarPanel(c, isSend),
+                const SizedBox(height: 12),
+
+                // Connection path 2: QR pairing remains available if discovery misses.
                 _buildQrAuthenticationPanel(c, readiness, qrData, isSend),
                 const SizedBox(height: 12),
 
-                // 3. TRANSFER SPEED MODES DIRECTLY BELOW AUTHENTICATION PANEL
+                // Transfer speed controls follow pairing choices.
                 _buildSpeedProfileSelector(c, isSend),
                 const SizedBox(height: 12),
 
@@ -636,8 +648,6 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
                     ),
                   ),
 
-                // 4. LIVE 5GHz RADAR & MANUAL IP FALLBACK
-                _buildLiveRadarPanel(c, isSend),
               ],
             ],
           ),
@@ -1236,6 +1246,33 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
           // REAL ISO-18004 ZXING SCANNABLE QR CODE
           QrMatrixView(data: qrData, size: 192),
           const SizedBox(height: 10),
+
+          if (!isSend && !r.hotspotActive)
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _sendingNow
+                    ? null
+                    : () async {
+                        final info = await c.toggleLocalHotspot();
+                        if (!mounted) return;
+                        if (info.active) _startedFallbackHotspot = true;
+                        setState(() {
+                          _statusNote = info.active
+                              ? s.t(
+                                  'تم تشغيل الشبكة المحلية الاحتياطية. امسح رمز QR المحدث للاتصال بها.',
+                                  'Fallback local hotspot is active. Scan the refreshed QR code to join it.',
+                                )
+                              : (info.error ?? s.t('تعذر تشغيل الهوتسبوت.', 'Could not start hotspot.'));
+                        });
+                      },
+                icon: const Icon(Icons.wifi_tethering_rounded),
+                label: Text(
+                  s.t('لم يظهر الجهاز؟ تشغيل هوتسبوت احتياطي', 'No device found? Start fallback hotspot'),
+                ),
+              ),
+            ),
+          if (!isSend && !r.hotspotActive) const SizedBox(height: 8),
 
           if (r.hotspotActive)
             Container(
