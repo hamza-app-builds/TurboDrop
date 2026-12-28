@@ -416,49 +416,29 @@ class _IoTurboEngine implements TurboEnginePlatform {
   Future<List<PeerDevice>> scanLanPeers({required String deviceName}) async {
     _deviceName = deviceName;
     await _refreshLocalIps();
-    await broadcastDiscoveryPing(
-      deviceName: deviceName,
-      mode: CompatMode.turboDropNative,
-    );
 
-    final found = <PeerDevice>[];
-    final seenIps = <String>{..._allLocalIps, _localIp, '127.0.0.1'};
-
-    final candidateIps = <String>[];
-    for (final local in _allLocalIps) {
-      final parts = local.split('.');
-      if (parts.length != 4) continue;
-      final prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
-      for (var host = 1; host <= 254; host++) {
-        final ip = '$prefix.$host';
-        if (!seenIps.contains(ip)) {
-          candidateIps.add(ip);
-        }
+    // Discovery is passive and bounded: announce over UDP broadcast, then
+    // collect authenticated-capable TurboDrop peer advertisements. Do not
+    // sweep every address in a /24 subnet with 254 TCP/HTTP probes.
+    final localIps = <String>{..._allLocalIps, _localIp, '127.0.0.1'};
+    final found = <String, PeerDevice>{};
+    final subscription = _peerController.stream.listen((peer) {
+      if (!localIps.contains(peer.ip)) {
+        found[peer.id] = peer;
       }
-    }
-    for (final gw in ['192.168.43.1', '192.168.49.1', '192.168.137.1']) {
-      if (!seenIps.contains(gw) && !candidateIps.contains(gw)) {
-        candidateIps.insert(0, gw);
-      }
-    }
+    });
 
-    const batchSize = 32;
-    for (var i = 0; i < candidateIps.length; i += batchSize) {
-      final batch = candidateIps.sublist(
-        i,
-        min(i + batchSize, candidateIps.length),
+    try {
+      await broadcastDiscoveryPing(
+        deviceName: deviceName,
+        mode: CompatMode.turboDropNative,
       );
-      final results = await Future.wait(
-        batch.map((ip) => _quickProbeHttpPeer(ip, 53318, timeoutMs: 320)),
-      );
-      for (final peer in results) {
-        if (peer != null) {
-          found.add(peer);
-          _peerController.add(peer);
-        }
-      }
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+    } finally {
+      await subscription.cancel();
     }
-    return found;
+
+    return found.values.toList(growable: false);
   }
 
   @override
