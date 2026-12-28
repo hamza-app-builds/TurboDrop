@@ -24,6 +24,38 @@ void main() {
     expect(await restored.readKey(), key);
   });
 
+  test('recovery import is idempotent for the same key and refuses replacement', () async {
+    final source = InMemoryVaultMasterKeyStore();
+    final originalKey = Uint8List.fromList(List.generate(32, (i) => i + 1));
+    await source.writeKey(originalKey);
+    final exported = await VaultRecovery.exportMasterKey(
+      keyStore: source,
+      passphrase: 'correct horse battery staple',
+    );
+
+    final sameKeyStore = InMemoryVaultMasterKeyStore();
+    await sameKeyStore.writeKey(originalKey);
+    await VaultRecovery.importMasterKey(
+      keyStore: sameKeyStore,
+      exported: exported,
+      passphrase: 'correct horse battery staple',
+    );
+    expect(await sameKeyStore.readKey(), originalKey);
+
+    final differentKeyStore = InMemoryVaultMasterKeyStore();
+    final liveKey = Uint8List.fromList(List.filled(32, 0xA5));
+    await differentKeyStore.writeKey(liveKey);
+    await expectLater(
+      VaultRecovery.importMasterKey(
+        keyStore: differentKeyStore,
+        exported: exported,
+        passphrase: 'correct horse battery staple',
+      ),
+      throwsStateError,
+    );
+    expect(await differentKeyStore.readKey(), liveKey);
+  });
+
   test('wrong passphrase and tampering fail without writing a key', () async {
     final source = InMemoryVaultMasterKeyStore();
     await source.writeKey(Uint8List.fromList(List.filled(32, 9)));
