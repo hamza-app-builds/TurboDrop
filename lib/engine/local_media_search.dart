@@ -45,7 +45,8 @@ class LocalMediaSearchIndex {
       if (matched == 0 && !corrected) continue;
       var score = matched / terms.length;
       if (joined.contains(normalized)) score += 0.25;
-      if (corrected) score = 1.25;
+      // Explicit user correction must outrank every automatic metadata match.
+      if (corrected) score = 2.0;
       results.add(LocalMediaSearchResult(
         document: document,
         score: score,
