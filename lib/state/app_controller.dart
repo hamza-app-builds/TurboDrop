@@ -1882,7 +1882,12 @@ class AppController extends ChangeNotifier {
     final path = item.localFilePath ?? item.resolvedFilePath;
     if (path.isEmpty) return false;
 
-    final peer = session.peer!;
+    final peer = item.peerId.isNotEmpty
+        ? _peers.firstWhere(
+            (candidate) => candidate.id == item.peerId,
+            orElse: () => session.peer!,
+          )
+        : session.peer!;
     session
       ..hasError = false
       ..errorMessage = null
@@ -1907,6 +1912,7 @@ class AppController extends ChangeNotifier {
       senderName: _deviceName,
       speedProfile: _speedProfile,
       maxParallelStreams: transferPolicyFor(peer).applicationLanes,
+      transferIdOverride: item.id,
       onProgress: (progress) => _applyLiveProgress(
         progress,
         localFilePath: path,
