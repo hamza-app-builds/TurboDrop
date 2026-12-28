@@ -661,6 +661,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
         speedMBps: 0,
         activeStreams: 0,
         isOutgoing: true,
+                isEncrypted: true,
         completed: false,
       ),
     );
@@ -696,6 +697,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
             speedMBps: 0,
             activeStreams: 0,
             isOutgoing: true,
+                isEncrypted: true,
             completed: true,
           ));
           return RealSendResult(
@@ -752,6 +754,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
               speedMBps: 0,
               activeStreams: 0,
               isOutgoing: true,
+                isEncrypted: true,
               completed: false,
               paused: true,
             ),
@@ -858,6 +861,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
                 speedMBps: mbps,
                 activeStreams: batchCount,
                 isOutgoing: true,
+                isEncrypted: true,
                 completed: false,
               ),
             );
@@ -905,6 +909,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
             speedMBps: 0,
             activeStreams: 0,
             isOutgoing: true,
+                isEncrypted: true,
             completed: false,
             failed: true,
             errorMessage: msg,
@@ -927,6 +932,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           speedMBps: avgSpeed,
           activeStreams: 0,
           isOutgoing: true,
+                isEncrypted: true,
           completed: true,
         ),
       );
@@ -948,6 +954,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           speedMBps: 0,
           activeStreams: 0,
           isOutgoing: true,
+                isEncrypted: true,
           completed: false,
           failed: true,
           errorMessage: e.toString(),
@@ -1943,6 +1950,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           speedMBps: speed,
           activeStreams: min(totalChunksHeader, min(int.tryParse(req.headers.value('x-turbo-parallel-streams') ?? '') ?? 20, 20)),
           isOutgoing: false,
+          isEncrypted: req.headers.value('x-turbo-secure-version') == '1',
           completed: false,
         ),
       );

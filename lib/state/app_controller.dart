@@ -701,6 +701,7 @@ class AppController extends ChangeNotifier {
       activeStreams: prog.paused ? 0 : prog.activeStreams,
       status: status,
       isOutgoing: prog.isOutgoing,
+      isEncrypted: prog.isEncrypted,
       destinationFolder: resolvedPath ?? _destinationFolder,
       localFilePath: resolvedPath,
       checksumShort: prog.completed ? 'CRC32 OK' : (prog.paused ? 'PAUSED' : 'LIVE'),

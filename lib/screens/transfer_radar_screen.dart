@@ -693,7 +693,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
             children: [
               Expanded(
                 child: Text(
-                  '${formatBytes(topTx.transferredBytes)} / ${formatBytes(topTx.totalBytes)} • ⚡ ${topTx.speedMBps.toStringAsFixed(1)} MB/s • ${topTx.peerName}',
+                  '${formatBytes(topTx.transferredBytes)} / ${formatBytes(topTx.totalBytes)} • ⚡ ${topTx.speedMBps.toStringAsFixed(1)} MB/s • ${topTx.peerName}${topTx.isEncrypted ? " • 🔒 AES-256-GCM" : ""}',
                   style: TextStyle(fontSize: 11, color: theme.textSecondary),
                 ),
               ),

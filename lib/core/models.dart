@@ -110,6 +110,7 @@ class TransferItem {
     this.aiSafetyScore = 99,
     this.aiNote,
     this.microBundledCount = 1,
+    this.isEncrypted = false,
   });
 
   final String id;
@@ -132,6 +133,7 @@ class TransferItem {
   final int aiSafetyScore;
   final String? aiNote;
   final int microBundledCount;
+  final bool isEncrypted;
 
   double get progress =>
       totalBytes <= 0 ? 0.0 : (transferredBytes / totalBytes).clamp(0.0, 1.0);
@@ -207,6 +209,7 @@ class TransferItem {
     String? destinationFolder,
     String? checksumShort,
     bool? isVaulted,
+    bool? isEncrypted,
   }) {
     return TransferItem(
       id: id,
@@ -229,6 +232,7 @@ class TransferItem {
       aiSafetyScore: aiSafetyScore,
       aiNote: aiNote ?? this.aiNote,
       microBundledCount: microBundledCount,
+      isEncrypted: isEncrypted ?? this.isEncrypted,
     );
   }
 }

@@ -60,6 +60,7 @@ class RealTransferProgress {
     this.paused = false,
     this.failed = false,
     this.errorMessage,
+    this.isEncrypted = false,
   });
 
   final String transferId;
@@ -74,6 +75,7 @@ class RealTransferProgress {
   final bool paused;
   final bool failed;
   final String? errorMessage;
+  final bool isEncrypted;
 
   double get progress =>
       totalBytes <= 0 ? 0.0 : (transferredBytes / totalBytes).clamp(0.0, 1.0);
