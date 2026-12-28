@@ -86,7 +86,7 @@ void main() {
     final trust = DeviceTrustStore(storage: storage);
 
     await expectLater(trust.listPeers(), throwsFormatException);
-    expect(await trust.isTrusted('td1:unknown'), throwsFormatException);
+    await expectLater(trust.isTrusted('td1:unknown'), throwsFormatException);
   });
 
   test('malformed public keys and empty names cannot be trusted', () async {
