@@ -36,6 +36,9 @@ Android CI now derives the expected SHA-256 certificate fingerprint from the dec
 ## Foreground service lifecycle audit (2026-12-28)
 `TransferForegroundService` is declared as `dataSync`, posts a persistent notification, handles Android 15+ timeout by stopping foreground state, and deliberately returns `START_NOT_STICKY` because the Dart-owned LAN listener cannot be recreated by a service-only restart. The Dart engine starts the service with the local server and stops it during engine disposal. `onTaskRemoved` currently delegates to `super` and does not persist or restore transfer state. Process death/reboot recovery and physical-device timeout/background tests remain mandatory; a foreground notification is not proof that transfers survive process death.
 
+## Archive extraction adversarial test expansion (2026-12-28)
+The archive test suite now includes absolute POSIX, drive-qualified Windows, and backslash parent-traversal paths in addition to existing parent traversal and symlink-directory cases. These tests must pass in CI. They do not replace zip-bomb, malformed/encrypted archive, duplicate entry, or low-storage failure testing; TD-021 remains partial.
+
 ## Evidence rules
 1. A green CI badge proves only the jobs that actually ran.
 2. A successful compile is not feature acceptance.
