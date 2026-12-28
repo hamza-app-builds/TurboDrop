@@ -1,9 +1,12 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:turbodrop/core/themes.dart';
 import 'package:turbodrop/state/app_controller.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('the five approved identities each provide light and dark palettes', () {
     expect(TurboThemes.ids, hasLength(5));
     expect(TurboThemes.all, hasLength(5));
@@ -33,6 +36,7 @@ void main() {
     final focus = TurboThemes.byId(TurboThemeId.focus).toThemeData();
     expect(focus.textTheme.bodyLarge!.fontSize, greaterThan(standard.textTheme.bodyLarge!.fontSize!));
   });
+
   test('controller switches all five identities and light/dark mode live', () {
     final controller = AppController(autoStartServer: false);
     addTearDown(controller.dispose);
@@ -49,4 +53,20 @@ void main() {
     }
   });
 
+  test('theme and brightness preferences survive controller recreation', () async {
+    SharedPreferences.setMockInitialValues({});
+    final first = AppController(autoStartServer: false);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    first.setTheme(TurboThemeId.nileSands);
+    first.setThemeBrightness(false);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    first.dispose();
+
+    final restored = AppController(autoStartServer: false);
+    addTearDown(restored.dispose);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(restored.themeId, TurboThemeId.nileSands);
+    expect(restored.isDarkTheme, isFalse);
+    expect(restored.themeSpec.brightness, Brightness.light);
+  });
 }

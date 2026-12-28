@@ -105,6 +105,9 @@ class AppController extends ChangeNotifier {
     _edition = TurboDropEdition.fromEnv();
     _aiPacks = buildInitialAiPacks(_edition);
     _initDefaults();
+    // Theme choice is a user preference and must restore even when the local
+    // transfer server is disabled (for example during tests or app startup).
+    _loadThemePreferences();
     if (autoStartServer) {
       _initAsync();
     }
@@ -439,7 +442,6 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _initAsync() async {
-    await _loadThemePreferences();
     await _loadTransferPreferences();
     if (_disposed) return;
     _capabilities = await NativePlatformBridge.loadCapabilities();

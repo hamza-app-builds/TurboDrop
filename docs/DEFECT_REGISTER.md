@@ -318,6 +318,6 @@ These IDs are additive. Preserve TD-001 through TD-030 unchanged; do not infer o
 
 ### TD-040 — Five approved adaptive visual themes
 - Scope: Turbo Night, Nile Sands, Hamza Rocket, Crystal Glass and Focus, each with true light and dark palettes, live theme switching and persisted preference.
-- Implementation: `lib/core/themes.dart`, `lib/state/app_controller.dart`, `lib/screens/settings_screen.dart`; tests in `test/theme_test.dart` cover all ten palette variants and visual identity flags.
-- Acceptance still required: CI on this commit, screenshot/golden review on target form factors, persisted restart test and manual contrast/accessibility review. Crystal uses translucent surfaces; no blur/backdrop-filter is claimed. Rocket launch-stage motif is represented in the theme selector; app-wide animated speed telemetry is not claimed.
-- Status: [~] PARTIAL — theme system and selector implemented; screenshot/device acceptance pending.
+- Implementation: `lib/core/themes.dart`, `lib/state/app_controller.dart`, `lib/screens/settings_screen.dart`; five acceptance tests in `test/turbo_themes_test.dart` cover all ten palette variants, stable identities, focus typography, live switching, and preference restoration after controller recreation. Theme loading now runs even when the transfer server is disabled.
+- Acceptance still required: CI on this commit, screenshot/golden review on target form factors, and manual contrast/accessibility review. Crystal uses translucent surfaces; no blur/backdrop-filter is claimed. Rocket launch-stage motif is represented in the theme selector; app-wide animated speed telemetry is not claimed.
+- Status: [~] PARTIAL — implementation and five tests added; screenshot/device acceptance pending.
