@@ -231,8 +231,11 @@ class MultiRecipientChunkCoordinator {
       // If one recipient fills the bounded admission window before another
       // peer is scheduled, start draining rather than deadlocking the peer
       // that is waiting for a capacity slot.
-      if (!_started && !admitted &&
-          scheduler.pendingCount < maxOutstandingChunks) return;
+      if (!_started &&
+          !admitted &&
+          scheduler.pendingCount < maxOutstandingChunks) {
+        return;
+      }
       _started = true;
       _pump();
     });
