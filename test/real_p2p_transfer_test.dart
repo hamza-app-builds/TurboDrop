@@ -816,6 +816,43 @@ void main() {
       maxParallelStreams: 12,
     );
 
+    final diagnosticClient = HttpClient();
+    addTearDown(() => diagnosticClient.close(force: true));
+    final filesUri = Uri.parse('http://127.0.0.1:${status.port}/api/turbodrop/files');
+    final filesReq = await diagnosticClient.getUrl(filesUri);
+    filesReq.headers.set('X-Turbo-Pairing-Context', 'files');
+    filesReq.headers.set('X-Turbo-Pairing-Proof', await TurboDropPairingCrypto.createTranscriptProof(
+      secretKey: SecretKey(utf8.encode(status.sessionToken)),
+      transcript: 'TurboDrop/v1/pairing/GET/${filesUri.path}/files',
+    ));
+    final filesRes = await filesReq.close();
+    expect(filesRes.statusCode, HttpStatus.ok, reason: 'Authenticated file-list route must accept the PSK transcript.');
+    await filesRes.drain<void>();
+
+    final downloadUri = Uri.parse('http://127.0.0.1:${status.port}/api/turbodrop/download?name=pull.bin');
+    final headReq = await diagnosticClient.headUrl(downloadUri);
+    headReq.headers.set('X-Turbo-Pairing-Context', 'pull.bin');
+    headReq.headers.set('X-Turbo-Head-Proof', await TurboDropPairingCrypto.createTranscriptProof(
+      secretKey: SecretKey(utf8.encode(status.sessionToken)),
+      transcript: 'TurboDrop/v1/pairing/HEAD/${downloadUri.path}/pull.bin',
+    ));
+    final headRes = await headReq.close();
+    expect(headRes.statusCode, HttpStatus.ok, reason: 'Authenticated download HEAD route must accept the PSK transcript.');
+    final etag = headRes.headers.value(HttpHeaders.etagHeader);
+    await headRes.drain<void>();
+
+    final rangeReq = await diagnosticClient.getUrl(downloadUri);
+    rangeReq.headers.set('X-Turbo-Pairing-Context', 'pull.bin');
+    rangeReq.headers.set('X-Turbo-Get-Proof', await TurboDropPairingCrypto.createTranscriptProof(
+      secretKey: SecretKey(utf8.encode(status.sessionToken)),
+      transcript: 'TurboDrop/v1/pairing/GET/${downloadUri.path}/pull.bin',
+    ));
+    rangeReq.headers.set(HttpHeaders.rangeHeader, 'bytes=0-1023');
+    if (etag != null) rangeReq.headers.set('If-Range', etag);
+    final rangeRes = await rangeReq.close();
+    expect(rangeRes.statusCode, HttpStatus.partialContent, reason: 'Authenticated Range GET must accept the PSK transcript.');
+    expect(await rangeRes.fold<int>(0, (n, bytes) => n + bytes.length), 1024);
+
     final pulled = await sender.pullQueuedFilesFromPeer(
       peer: peer,
       destinationFolder: targetDir.path,
