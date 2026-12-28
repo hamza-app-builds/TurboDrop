@@ -153,8 +153,7 @@ class MultiRecipientChunkCoordinator {
 
   void markPeerFailed(String peerId) {
     if (!_expectedPeerIds.contains(peerId)) return;
-    _failedPeers.add(peerId);
-    _schedulePump();
+    cancelPeer(peerId);
   }
 
   /// A recipient may already own every chunk (resume) and enqueue no work.
@@ -215,6 +214,7 @@ class MultiRecipientChunkCoordinator {
             if (!completion.isCompleted) {
               completion.completeError(error, stackTrace);
             }
+            markPeerFailed(task.peerId);
           }
         }));
       }
