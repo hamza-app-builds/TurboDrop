@@ -1003,7 +1003,7 @@ class AppController extends ChangeNotifier {
       final peer = recipients[peerIndex];
       for (var fileIndex = 0; fileIndex < sendable.length; fileIndex++) {
         final file = sendable[fileIndex];
-        final transferId = '${batchId}_p${peerIndex}_f${fileIndex}';
+        final transferId = '${batchId}_p${peerIndex}_f$fileIndex';
         transferIds['${peer.id}:$fileIndex'] = transferId;
         sessionItems.add(
           TransferItem(
