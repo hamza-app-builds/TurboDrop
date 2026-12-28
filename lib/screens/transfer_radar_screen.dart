@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/models.dart';
 import '../core/themes.dart';
 import '../engine/turbo_engine.dart';
+import '../engine/receiver_transfer_policy.dart';
 import '../platform/native_bridge.dart';
 import '../state/app_controller.dart';
 import '../widgets/file_actions_sheet.dart';
@@ -56,12 +57,14 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
   late int _lastHandledSessionCounter;
   bool _sessionScreenOpen = false;
   bool _startedFallbackHotspot = false;
+  final ReceiverConnectionPlan _receiverConnectionPlan = ReceiverConnectionPlan();
 
   void _onControllerChanged() {
     if (!mounted || _sessionScreenOpen) return;
     final c = widget.controller;
     if (c.sessionOpenCounter > _lastHandledSessionCounter &&
         c.activeSession != null) {
+      _receiverConnectionPlan.markConnected();
       _lastHandledSessionCounter = c.sessionOpenCounter;
       _openLiveTransferSessionScreen();
     }
@@ -90,8 +93,10 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
         await c.stageSelectedFilesForWebDrop(widget.filesToSend);
       } else {
         // The receiver listener and its QR ticket are available immediately;
-        // permissions and discovery enhancements continue independently.
+        // complete nearby discovery before exposing QR as the second path.
         await c.startReceiveRadar();
+        await c.scanRadar();
+        _receiverConnectionPlan.finishNearbyDiscovery();
       }
       final r = await c.refreshHardwareReadiness();
       if (!mounted) return;
@@ -251,6 +256,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
       // Discovery is the first connection path. QR is already visible as the
       // second path; a local hotspot is deliberately an explicit last resort.
       await c.scanRadar();
+      _receiverConnectionPlan.finishNearbyDiscovery();
     } else {
       await c.stageSelectedFilesForWebDrop(widget.filesToSend);
       await c.scanRadar();
@@ -1247,13 +1253,18 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
           QrMatrixView(data: qrData, size: 192),
           const SizedBox(height: 10),
 
-          if (!isSend && !r.hotspotActive)
+          if (!isSend &&
+              _receiverConnectionPlan.allowHotspotFallback &&
+              !r.hotspotActive)
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
                 onPressed: _sendingNow
                     ? null
                     : () async {
+                        if (!_receiverConnectionPlan.startHotspotFallback()) {
+                          return;
+                        }
                         final info = await c.toggleLocalHotspot();
                         if (!mounted) return;
                         if (info.active) _startedFallbackHotspot = true;
@@ -1272,7 +1283,10 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
                 ),
               ),
             ),
-          if (!isSend && !r.hotspotActive) const SizedBox(height: 8),
+          if (!isSend &&
+              _receiverConnectionPlan.allowHotspotFallback &&
+              !r.hotspotActive)
+            const SizedBox(height: 8),
 
           if (r.hotspotActive)
             Container(
