@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -56,6 +57,23 @@ class _IoVaultEngine implements VaultEngineDelegate {
   String _activePin = '';
   bool _activeDecoy = false;
   final List<VaultEntry> _entries = [];
+  Future<void> _vaultIoTail = Future<void>.value();
+
+  /// Serializes index migration and destructive vault operations. A playback
+  /// burn must never zero a blob while another request is migrating it.
+  Future<T> _runVaultIo<T>(Future<T> Function() operation) {
+    final previous = _vaultIoTail;
+    final release = Completer<void>();
+    _vaultIoTail = release.future;
+    return () async {
+      await previous;
+      try {
+        return await operation();
+      } finally {
+        release.complete();
+      }
+    }();
+  }
 
   @override
   Future<void> initialize({required String rootDir, required String pin}) async {
@@ -207,6 +225,13 @@ class _IoVaultEngine implements VaultEngineDelegate {
   /// Each blob is streamed through bounded 256 KB buffers and replaced only
   /// after every destination chunk has been re-authenticated.
   Future<void> _loadEncryptedIndex({
+    required String pin,
+    required bool decoyMode,
+  }) => _runVaultIo(
+    () => _loadEncryptedIndexUnlocked(pin: pin, decoyMode: decoyMode),
+  );
+
+  Future<void> _loadEncryptedIndexUnlocked({
     required String pin,
     required bool decoyMode,
   }) async {
@@ -923,6 +948,14 @@ class _IoVaultEngine implements VaultEngineDelegate {
   /// operation is NOT a guarantee of secure erasure.
   @override
   Future<void> shredEntry(
+    String entryId, {
+    required String pin,
+    required bool decoyMode,
+  }) => _runVaultIo(
+    () => _shredEntryUnlocked(entryId, pin: pin, decoyMode: decoyMode),
+  );
+
+  Future<void> _shredEntryUnlocked(
     String entryId, {
     required String pin,
     required bool decoyMode,
