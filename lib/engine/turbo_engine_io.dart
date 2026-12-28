@@ -1227,6 +1227,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
                       )
                     : 0),
             isOutgoing: false,
+            isEncrypted: true,
             completed: isCompleted,
             paused: isPaused,
             failed: isFailed,
@@ -1482,7 +1483,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     );
     req.response.headers.set(
       'Access-Control-Allow-Headers',
-      'Content-Type, Range, If-Range, X-Turbo-Token, X-Turbo-Pairing-Proof, X-Turbo-Pairing-Context, X-Turbo-Head-Proof, X-Turbo-Get-Proof, X-Turbo-Session-Proof, X-Turbo-Secure-Version, X-Turbo-Commit-Context, X-Turbo-File-Name, X-Turbo-Sender-Name, X-Turbo-Upload-Id, X-Turbo-Chunk-Index, X-Turbo-Total-Chunks, X-Turbo-Total-Bytes, X-Turbo-Parallel-Streams, X-Chunk-CRC32',
+      'Content-Type, Range, If-Range, X-Turbo-Token, X-Turbo-Pairing-Proof, X-Turbo-Pairing-Context, X-Turbo-Head-Proof, X-Turbo-Get-Proof, X-Turbo-Session-Proof, X-Turbo-Secure-Version, X-Turbo-Commit-Context, X-Turbo-Download-Id, X-Turbo-Download-Chunk-Size, X-Turbo-File-Name, X-Turbo-Sender-Name, X-Turbo-Upload-Id, X-Turbo-Chunk-Index, X-Turbo-Total-Chunks, X-Turbo-Total-Bytes, X-Turbo-Parallel-Streams, X-Chunk-CRC32',
     );
     req.response.headers.set(
       'Access-Control-Expose-Headers',
