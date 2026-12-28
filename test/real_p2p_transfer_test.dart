@@ -401,7 +401,7 @@ void main() {
         hotspotSsid: 'AndroidShare_9421',
         hotspotPassword: 'td-secret-pass',
         vaultToVault: true,
-        pairingTicket: 'A'.padRight(43, 'A'),
+        pairingTicket: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
       );
       final encoded = original.encode();
       expect(encoded, startsWith('turbodrop://pair?'));
@@ -417,7 +417,7 @@ void main() {
       expect(parsed.hotspotSsid, 'AndroidShare_9421');
       expect(parsed.hotspotPassword, 'td-secret-pass');
       expect(parsed.vaultToVault, isTrue);
-      expect(parsed.pairingTicket, 'A'.padRight(43, 'A'));
+      expect(parsed.pairingTicket, 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
       expect(encoded, isNot(contains('tok=')));
 
       expect(
@@ -428,9 +428,9 @@ void main() {
         TurboQrPayload.buildIphoneBridgeUrl(
           ip: '192.168.43.1',
           port: 53318,
-          ticket: 't'.padRight(43, 't'),
+          ticket: 'ttttttttttttttttttttttttttttttttttttttttttt',
         ),
-        'http://192.168.43.1:53318/ios?ticket=${'t'.padRight(43, 't')}',
+        'http://192.168.43.1:53318/ios?ticket=ttttttttttttttttttttttttttttttttttttttttttt',
       );
 
       final httpFallback = TurboQrPayload.tryParse('http://192.168.1.55:53318');
