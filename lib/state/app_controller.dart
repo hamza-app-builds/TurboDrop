@@ -1808,8 +1808,6 @@ class AppController extends ChangeNotifier {
       }
     }
 
-    await _refreshPeerQos(peer);
-
     if (peer == null) {
       final errMsg = s.t(
         '⚠️ تعذّر الوصول إلى ${payload.deviceName} (${payload.ip}).\nتأكد من:\n1) الموافقة على نافذة الاتصال بالواي فاي/الهوتسبوت.\n2) أو توصيل الجهازين بنفس شبكة الواي فاي.',
@@ -1823,6 +1821,8 @@ class AppController extends ChangeNotifier {
       _safeNotify();
       return QrPairingOutcome(success: false, message: errMsg);
     }
+
+    await _refreshPeerQos(peer);
 
     if (isSendMode && filesToSend.isNotEmpty) {
       final sent = await sendFilesToPeer(
