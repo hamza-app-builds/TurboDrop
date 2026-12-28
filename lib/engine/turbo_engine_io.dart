@@ -901,8 +901,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
             ]);
             await sendBarrier.future;
             Future<void> executeChunk() async {
-
-            Object? lastErr;
+              var uploaded = false;
+              Object? lastErr;
 
             for (var attempt = 1; attempt <= 15; attempt++) {
               try {
