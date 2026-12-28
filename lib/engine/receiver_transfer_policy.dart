@@ -36,7 +36,7 @@ class AppBundleTransferPolicy {
     required int obbCount,
   }) {
     return nativeVerificationPassed &&
-        RegExp(r'^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$')
+        RegExp(r'^[A-Za-z][A-Za-z0-9_]*([.][A-Za-z][A-Za-z0-9_]*)+$')
             .hasMatch(packageName) &&
         RegExp(r'^[a-fA-F0-9]{64}(,[a-fA-F0-9]{64})*$')
             .hasMatch(signerSha256) &&
