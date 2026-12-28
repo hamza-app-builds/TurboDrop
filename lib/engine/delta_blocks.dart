@@ -418,8 +418,8 @@ class FileDeltaAssembly {
       manifest: manifest,
       plan: plan,
       outputFile: outputFile,
-      _handle: handle,
-      _accepted: accepted,
+      handle: handle,
+      accepted: accepted,
     );
   }
 
