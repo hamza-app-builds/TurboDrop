@@ -1,0 +1,52 @@
+/// Shared safety decisions for receiver preflight and Android app bundles.
+class ReceiverStoragePolicy {
+  const ReceiverStoragePolicy._();
+
+  static int requiredFreeBytes({
+    required int totalBytes,
+    required int verifiedStagedBytes,
+  }) {
+    final remaining = (totalBytes - verifiedStagedBytes).clamp(0, totalBytes);
+    final reserve = (totalBytes ~/ 50).clamp(8 * 1024 * 1024, 64 * 1024 * 1024);
+    return remaining + reserve;
+  }
+
+  static bool hasEnoughSpace({
+    required int availableBytes,
+    required int totalBytes,
+    required int verifiedStagedBytes,
+  }) =>
+      availableBytes >= requiredFreeBytes(
+        totalBytes: totalBytes,
+        verifiedStagedBytes: verifiedStagedBytes,
+      );
+}
+
+class AppBundleTransferPolicy {
+  const AppBundleTransferPolicy._();
+
+  static bool isAppBundleName(String fileName) =>
+      fileName.toLowerCase().endsWith('.tdapp');
+
+  static bool isVerifiedIdentity({
+    required bool nativeVerificationPassed,
+    required String packageName,
+    required String signerSha256,
+    required int apkCount,
+    required int obbCount,
+  }) {
+    return nativeVerificationPassed &&
+        RegExp(r'^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$')
+            .hasMatch(packageName) &&
+        RegExp(r'^[a-fA-F0-9]{64}(,[a-fA-F0-9]{64})*$')
+            .hasMatch(signerSha256) &&
+        apkCount > 0 &&
+        obbCount >= 0;
+  }
+
+  static bool mayRouteToVault({
+    required bool isAppBundle,
+    required bool signatureVerified,
+  }) =>
+      !isAppBundle || signatureVerified;
+}
