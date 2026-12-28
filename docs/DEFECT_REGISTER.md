@@ -280,7 +280,8 @@ These IDs are additive. Preserve TD-001 through TD-030 unchanged; do not infer o
 - Required behavior: one sender can deliver different selected payload sets to multiple peers concurrently; each peer has an independently authenticated encrypted session, independent cancellation/pause/progress controls, fair scheduling, and bounded resource use.
 - Required fix: per-peer session key derivation and nonce/replay domains; recipient-specific manifests and authorization; weighted fair queueing with backpressure and cleanup on peer failure.
 - Acceptance: three or more peers receive only their own byte-for-byte verified payloads; cross-recipient substitution, token/session reuse, replay, one-peer cancellation, starvation and one-peer disconnect are tested. Measure aggregate throughput, fairness, CPU/RAM/thermal and network impact.
-- Status: [ ] OPEN — specification recorded; no implementation or CI/device evidence accepted.
+- Implementation slice (commit pending CI): `lib/engine/multi_recipient_scheduler.dart` adds round-robin recipient chunk scheduling, per-peer session binding, session-sharing rejection and per-peer cancellation. Unit tests cover three recipients, content/session isolation at scheduler boundary, fairness, cancellation and concurrency caps. This is scheduling scaffolding only; cryptographic session establishment, encryption, transfer-engine integration and device performance acceptance remain open.
+- Status: [~] PARTIAL — scheduler primitive and unit tests added; integration, encrypted sessions, and CI/device evidence remain required.
 
 ### TD-036 — Natural-language local media search and correction learning
 - Severity: HIGH
