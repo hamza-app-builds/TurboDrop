@@ -1,10 +1,12 @@
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:turbodrop/state/app_controller.dart';
 import 'package:turbodrop/engine/vault_master_key_store.dart';
 import 'package:turbodrop/engine/vault_recovery.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('recovery export/import restores the exact master key', () async {
     final source = InMemoryVaultMasterKeyStore();
     final key = Uint8List.fromList(List.generate(32, (i) => i * 7 % 256));
@@ -98,4 +100,30 @@ void main() {
       throwsStateError,
     );
   });
+
+  test('AppController restores the live vault key store and stays locked', () async {
+    final source = InMemoryVaultMasterKeyStore();
+    final originalKey = Uint8List.fromList(List.generate(32, (i) => 255 - i));
+    await source.writeKey(originalKey);
+    final exported = await VaultRecovery.exportMasterKey(
+      keyStore: source,
+      passphrase: 'correct horse battery staple',
+    );
+
+    final liveStore = InMemoryVaultMasterKeyStore();
+    final controller = AppController(
+      autoStartServer: false,
+      vaultKeyStore: liveStore,
+    );
+    addTearDown(controller.dispose);
+
+    await controller.importVaultRecovery(
+      exported: exported,
+      passphrase: 'correct horse battery staple',
+    );
+
+    expect(await liveStore.readKey(), originalKey);
+    expect(controller.vaultUnlocked, isFalse);
+  });
+
 }
