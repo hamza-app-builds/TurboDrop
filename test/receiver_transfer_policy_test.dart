@@ -44,6 +44,31 @@ void main() {
     });
   });
 
+  group('ReceiverConnectionPlan', () {
+    test('offers discovery first, QR second and hotspot only as explicit fallback', () {
+      final plan = ReceiverConnectionPlan();
+      expect(plan.stage, ReceiverConnectionStage.nearbyDiscovery);
+      expect(plan.showQr, isFalse);
+      expect(plan.startHotspotFallback(), isFalse);
+
+      plan.finishNearbyDiscovery();
+      expect(plan.stage, ReceiverConnectionStage.qrPairing);
+      expect(plan.showQr, isTrue);
+      expect(plan.allowHotspotFallback, isTrue);
+
+      expect(plan.startHotspotFallback(), isTrue);
+      expect(plan.stage, ReceiverConnectionStage.localHotspot);
+      expect(plan.startHotspotFallback(), isFalse);
+    });
+
+    test('marks successful pairing as connected', () {
+      final plan = ReceiverConnectionPlan();
+      plan.finishNearbyDiscovery();
+      plan.markConnected();
+      expect(plan.stage, ReceiverConnectionStage.connected);
+    });
+  });
+
   group('AppBundleTransferPolicy', () {
     const signer = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
