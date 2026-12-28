@@ -2312,6 +2312,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           '${_storageDir().path}${Platform.pathSeparator}.td_stage_$uploadId',
         );
         var verifiedStagedBytes = 0;
+        final expectedChunkSize = max(1, (totalBytes / totalChunksHeader).ceil());
         if (await stageDir.exists()) {
           for (var index = 0; index < totalChunksHeader; index++) {
             final part = File(
@@ -2320,7 +2321,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
             if (!await part.exists()) continue;
             final expectedLength = totalBytes == 0
                 ? 0
-                : min(speedProfile.chunkSizeKb * 1024, totalBytes - index * speedProfile.chunkSizeKb * 1024);
+                : min(expectedChunkSize, totalBytes - index * expectedChunkSize);
             final actualLength = await part.length();
             if (expectedLength >= 0 && actualLength == expectedLength) {
               verifiedStagedBytes += actualLength;
