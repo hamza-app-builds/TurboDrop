@@ -2740,6 +2740,11 @@ class AppController extends ChangeNotifier {
     required String exported,
     required String passphrase,
   }) async {
+    if (_vaultUnlocked || _vaultDecoyActive) {
+      throw StateError(
+        'Lock the vault before importing a recovery key.',
+      );
+    }
     await VaultRecovery.importMasterKey(
       keyStore: _vaultRecoveryKeyStore,
       exported: exported,
