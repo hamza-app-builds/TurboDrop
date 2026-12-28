@@ -7,6 +7,25 @@ import 'package:koni_archive/io.dart';
 import 'package:turbodrop/engine/archive_manager.dart';
 
 void main() {
+  test('archive extraction guard enforces the actual per-entry byte ceiling', () {
+    expect(
+      () => ArchiveExtractionBounds.validateActualEntryBytes(
+        ArchiveExtractionBounds.maxEntryBytes,
+      ),
+      returnsNormally,
+    );
+    expect(
+      () => ArchiveExtractionBounds.validateActualEntryBytes(
+        ArchiveExtractionBounds.maxEntryBytes + 1,
+        path: 'expanded.bin',
+      ),
+      throwsFormatException,
+    );
+    expect(
+      () => ArchiveExtractionBounds.validateActualEntryBytes(-1),
+      throwsFormatException,
+    );
+  });
   test('creates a ZIP and safely extracts its original file bytes', () async {
     final root = await Directory.systemTemp.createTemp('turbodrop_archive_');
     addTearDown(() => root.delete(recursive: true));

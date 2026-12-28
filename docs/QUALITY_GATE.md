@@ -75,7 +75,7 @@ The archive test suite now includes absolute POSIX, drive-qualified Windows, and
 The transfer policy now reports whether live RTT, packet-loss, thermal, and internet-contention signals were actually supplied. When absent, it explicitly says no telemetry-based backoff was applied. This prevents a policy explanation from overstating measurements; it does not close TD-010 or replace wiring real telemetry and controlled congestion benchmarks.
 
 ## Archive decompression runtime bounds (2026-12-28)
-Extraction now enforces the 512 MB per-entry ceiling using bytes actually emitted by the decompressor, in addition to checking declared entry sizes and the 2 GB aggregate output cap. This closes a metadata-underreporting gap in the runtime guard. Keep TD-021 partial until adversarial archive fixtures and CI pass; zip-bomb, encrypted/corrupt and low-storage coverage remains required.
+Extraction now enforces the 512 MB per-entry ceiling using bytes actually emitted by the decompressor, in addition to checking declared entry sizes and the 2 GB aggregate output cap. This closes a metadata-underreporting gap in the runtime guard, and a unit test checks the guard boundary. Keep TD-021 partial until adversarial archive fixtures and CI pass; zip-bomb, encrypted/corrupt and low-storage coverage remains required.
 
 ## Release authorization and cross-platform artifact checksums (2026-12-28)
 A tag push can build artifacts but cannot publish a release. The publish job now requires a manual workflow dispatch on a tag and the explicit `publish_release=true` input. Windows, Linux, and Web artifacts also emit SHA-256 checksum files. Verify the workflow on CI before treating TD-028 or TD-029 as accepted.

@@ -4,6 +4,22 @@ import 'dart:typed_data';
 import 'package:koni_archive/io.dart';
 import 'package:path/path.dart' as p;
 
+/// Shared, testable bounds for bytes emitted by archive decompression.
+class ArchiveExtractionBounds {
+  ArchiveExtractionBounds._();
+
+  static const int maxEntryBytes = 512 * 1024 * 1024;
+
+  static void validateActualEntryBytes(int bytes, {String? path}) {
+    if (bytes < 0 || bytes > maxEntryBytes) {
+      final suffix = path == null || path.isEmpty ? '' : ': $path';
+      throw FormatException(
+        'تم إيقاف استخراج الملف لتجاوز حد 512 MB$suffix',
+      );
+    }
+  }
+}
+
 /// A safe, streaming archive manager for native Flutter platforms.
 ///
 /// RAR is read/extract-only. The RAR format is not written by this manager.
@@ -11,7 +27,7 @@ class ArchiveManagerService {
   ArchiveManagerService._();
 
   static const int _maxEntries = 10000;
-  static const int _maxEntryBytes = 512 * 1024 * 1024;
+  static const int _maxEntryBytes = ArchiveExtractionBounds.maxEntryBytes;
   static const int _maxContainerDecodeBytes = 128 * 1024 * 1024;
   static const int _maxTotalExtractBytes = 2 * 1024 * 1024 * 1024;
 
@@ -122,11 +138,10 @@ class ArchiveManagerService {
             // Enforce the per-entry limit against bytes actually decompressed,
             // not only the archive's declared uncompressed-size metadata.
             actualEntryBytesWritten += chunk.length;
-            if (actualEntryBytesWritten > _maxEntryBytes) {
-              throw FormatException(
-                'تم إيقاف استخراج الملف لتجاوز حد 512 MB: ${entry.path}',
-              );
-            }
+            ArchiveExtractionBounds.validateActualEntryBytes(
+              actualEntryBytesWritten,
+              path: entry.path,
+            );
             actualBytesWritten += chunk.length;
             if (actualBytesWritten > _maxTotalExtractBytes) {
               throw const FormatException(

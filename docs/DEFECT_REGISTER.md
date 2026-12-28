@@ -164,7 +164,7 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Status: [~] PARTIAL — capability disclosure and regression guard committed; CI evidence and format compatibility fixtures remain open.
 
 ### TD-021 — Archive security and compatibility require adversarial validation
-- Runtime hardening (2026-12-28): extraction now counts actual decompressed bytes per entry and enforces the 512 MB per-entry ceiling independently of archive-declared uncompressed-size metadata. The existing 2 GB aggregate runtime cap remains in place. CI and adversarial fixture validation are still required.
+- Runtime hardening (2026-12-28): extraction now counts actual decompressed bytes per entry and enforces the 512 MB per-entry ceiling independently of archive-declared uncompressed-size metadata. The existing 2 GB aggregate runtime cap remains in place. A regression test now exercises the shared actual-byte guard at, above, and below its boundary. CI and adversarial fixture validation are still required.
 - Severity: HIGH
 - Evidence: code includes entry/size/total limits and path checks; must prove archive bombs, symlinks, duplicate names, malformed/encrypted archives and disk exhaustion are safely handled.
 - Test expansion (commit `e11ea82f1a653b137a74631d97d36560cee4b0d9`): added adversarial extraction cases for absolute POSIX paths, drive-qualified Windows paths, and backslash-based parent traversal, in addition to existing `../` and symlink-directory rejection tests. CI execution and broader archive-bomb/corrupt/encrypted/low-storage coverage remain pending.
