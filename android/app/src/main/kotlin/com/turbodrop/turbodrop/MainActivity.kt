@@ -1323,6 +1323,10 @@ class MainActivity : FlutterFragmentActivity() {
                 versionInfo.versionCode.toLong()
             }
             val exports = File(cacheDir, "app_exports").apply { mkdirs() }
+            val staleBefore = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+            exports.listFiles()?.filter {
+                it.isFile && it.name.endsWith(".tdapp") && it.lastModified() < staleBefore
+            }?.forEach { stale -> try { stale.delete() } catch (_: Throwable) {} }
             output = File(exports, "${packageName}_${System.currentTimeMillis()}.tdapp")
             ZipOutputStream(output.outputStream().buffered()).use { zip ->
                 fun addFile(entryName: String, source: File) {
