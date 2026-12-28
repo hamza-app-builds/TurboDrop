@@ -763,6 +763,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
         final batchCount = min(concurrency, totalChunks - baseIdx);
         final futures = <Future<void>>[];
+        // Prepare each bounded batch before opening sockets so slow local AEAD
+        // work cannot serialize network lanes one at a time.
+        final sendBarrier = Completer<void>();
 
         for (var offsetIdx = 0; offsetIdx < batchCount; offsetIdx++) {
           final chunkIdx = baseIdx + offsetIdx;
@@ -795,6 +798,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
               ...encryptedChunk.mac,
               ...encryptedChunk.cipherText,
             ]);
+            await sendBarrier.future;
             var uploaded = false;
             Object? lastErr;
 
@@ -868,6 +872,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           }());
         }
 
+        sendBarrier.complete();
         await Future.wait(futures);
       }
 
@@ -2152,6 +2157,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       _incomingUploadLocks.remove(uploadId);
       _activeIncomingUploads.remove(uploadId);
       _incomingUploadTouchedAt.remove(uploadId);
+      final wasEncrypted = _incomingSecureSessions.containsKey(uploadId);
       _incomingSecureSessions.remove(uploadId);
       final sec = max((watch?.elapsedMilliseconds ?? 100) / 1000.0, 0.05);
       final avgSpeed = (totalLen / (1024 * 1024)) / sec;
@@ -2167,6 +2173,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           activeStreams: 0,
           isOutgoing: false,
           completed: true,
+          isEncrypted: wasEncrypted,
         ),
       );
 
