@@ -141,6 +141,7 @@ class ArchiveIntegrityValidator {
         lower.endsWith('.apk') ||
         lower.endsWith('.xapk') ||
         lower.endsWith('.ipa') ||
+        lower.endsWith('.tdapp') ||
         lower.endsWith('.jar') ||
         lower.endsWith('.tdpart');
 
@@ -162,7 +163,8 @@ class ArchiveIntegrityValidator {
       final explicitArchive =
           lower.endsWith('.zip') ||
           lower.endsWith('.apk') ||
-          lower.endsWith('.xapk');
+          lower.endsWith('.xapk') ||
+          lower.endsWith('.tdapp');
       if (!isPkHeader && !explicitArchive) return true;
       if (!isPkHeader && explicitArchive) return false;
 
