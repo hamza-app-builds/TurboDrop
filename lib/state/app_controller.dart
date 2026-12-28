@@ -2093,12 +2093,18 @@ class AppController extends ChangeNotifier {
     final path = item.localFilePath ?? item.resolvedFilePath;
     if (path.isEmpty) return false;
 
-    final peer = item.peerId.isNotEmpty
-        ? _peers.firstWhere(
-            (candidate) => candidate.id == item.peerId,
-            orElse: () => session.peer!,
-          )
-        : session.peer!;
+    PeerDevice? peer;
+    if (item.peerId.isNotEmpty) {
+      for (final candidate in _peers) {
+        if (candidate.id == item.peerId) {
+          peer = candidate;
+          break;
+        }
+      }
+    } else {
+      peer = session.peer;
+    }
+    if (peer == null) return false;
     session
       ..hasError = false
       ..errorMessage = null
