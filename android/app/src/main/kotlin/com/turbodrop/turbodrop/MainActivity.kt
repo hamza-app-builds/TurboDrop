@@ -1481,11 +1481,13 @@ class MainActivity : FlutterFragmentActivity() {
             for (app in packages) {
                 if ((app.flags and ApplicationInfo.FLAG_SYSTEM) != 0) continue
                 val apkFile = File(app.sourceDir)
-                val splitDirs = app.splitPublicSourceDirs ?: emptyArray()
+                val splitDirs = app.splitPublicSourceDirs ?: app.splitSourceDirs ?: emptyArray()
                 var totalSize = apkFile.length()
                 for (sp in splitDirs) totalSize += File(sp).length()
                 val obbDir = File(obbRoot, app.packageName)
-                val hasObb = obbDir.exists() && (obbDir.listFiles()?.isNotEmpty() == true)
+                val obbFiles = obbDir.listFiles()?.filter { it.isFile } ?: emptyList()
+                val hasObb = obbFiles.isNotEmpty()
+                for (obb in obbFiles) totalSize += obb.length()
                 val perms = try {
                     val pi = pm.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS)
                     pi.requestedPermissions?.toList() ?: emptyList()
