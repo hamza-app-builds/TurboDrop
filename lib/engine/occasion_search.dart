@@ -160,7 +160,11 @@ class OccasionSearch {
       final hit = _score(query, item);
       if (hit != null && hit.score >= minScore) hits.add(hit);
     }
+    final confirmedForQuery = _confirmed[query.signature] ?? const <String>{};
     hits.sort((a, b) {
+      final aConfirmed = confirmedForQuery.contains(a.item.id);
+      final bConfirmed = confirmedForQuery.contains(b.item.id);
+      if (aConfirmed != bConfirmed) return aConfirmed ? -1 : 1;
       final byScore = b.score.compareTo(a.score);
       return byScore != 0
           ? byScore
