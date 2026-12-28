@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:turbodrop/engine/delta_blocks.dart';
 
@@ -7,7 +9,9 @@ void main() {
 
   List<int> file(String s) => s.codeUnits;
 
-  test('file-backed manifest matches in-memory manifest without whole-file read', () async {
+  test(
+    'file-backed manifest matches in-memory manifest without whole-file read',
+    () async {
     final bytes = file('aaaabbbbccccddddeeee');
     final source = await Directory.systemTemp.createTemp('td-stream-manifest-');
     final input = File('${source.path}/source.bin');
@@ -25,8 +29,9 @@ void main() {
       blockSize: blockSize,
     );
     expect(streamed.archive.toJson(), memory.archive.toJson());
-    expect(streamed.contentHashesHex, memory.contentHashesHex);
-  });
+      expect(streamed.contentHashesHex, memory.contentHashesHex);
+    },
+  );
 
   test('identical file sends zero bytes', () async {
     final bytes = file('aaaabbbbcccc');

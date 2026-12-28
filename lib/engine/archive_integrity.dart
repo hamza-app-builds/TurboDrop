@@ -184,7 +184,7 @@ class ArchiveIntegrity {
   }) async {
     if (fileName.isEmpty ||
         fileName.contains('/') ||
-        fileName.contains(r'\\')) {
+        fileName.contains(String.fromCharCode(92))) {
       throw ArgumentError.value(fileName, 'fileName', 'plain file name only');
     }
     if (blockSize <= 0 || blockSize > maxBlockSize) {
@@ -207,7 +207,8 @@ class ArchiveIntegrity {
         }
         hashes.add(await leafHashHex(index, block));
       }
-      if (await handle.read(1) case final extra when extra.isNotEmpty) {
+      final extra = await handle.read(1);
+      if (extra.isNotEmpty) {
         throw FileSystemException('source file grew while hashing', file.path);
       }
     } finally {
