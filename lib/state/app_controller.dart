@@ -864,7 +864,7 @@ class AppController extends ChangeNotifier {
         final verification = await NativePlatformBridge.verifyReceivedAppBundle(
           incoming.savedPath,
         );
-        appBundleVerified = AppBundleTransferPolicy.isVerifiedIdentity(
+        appBundleVerified = AppBundleTransferPolicy.hasConsistentBundleIdentity(
           nativeVerificationPassed: verification.valid,
           packageName: verification.packageName,
           signerSha256: verification.signerSha256,
@@ -883,7 +883,7 @@ class AppController extends ChangeNotifier {
       final shouldVault = (_receiveDirectToVault || incoming.vaultToVault) &&
           AppBundleTransferPolicy.mayRouteToVault(
             isAppBundle: isAppBundle,
-            signatureVerified: appBundleVerified,
+            bundleIntegrityVerified: appBundleVerified,
           );
       if (shouldVault && !incoming.savedPath.startsWith('memory://')) {
         final imported = await _vaultEngine.importRealFile(
