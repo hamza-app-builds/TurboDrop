@@ -13,6 +13,7 @@ import 'multi_recipient_scheduler.dart';
 import 'pairing_crypto.dart';
 import 'pairing_ticket.dart';
 import 'local_network_policy.dart';
+import 'receiver_transfer_policy.dart';
 import 'turbo_engine.dart';
 import 'turbo_engine_stub.dart';
 import '../platform/native_bridge.dart';
@@ -2331,16 +2332,18 @@ class _IoTurboEngine implements TurboEnginePlatform {
         final availableBytes = await NativePlatformBridge.getAvailableStorageBytes(
           _storageDir().path,
         );
-        final remainingBytes = max(0, totalBytes - verifiedStagedBytes);
-        final reserveBytes = max(8 * 1024 * 1024, min(64 * 1024 * 1024, totalBytes ~/ 50));
+        final requiredBytes = ReceiverStoragePolicy.requiredFreeBytes(
+          totalBytes: totalBytes,
+          verifiedStagedBytes: verifiedStagedBytes,
+        );
         if (availableBytes != null &&
-            availableBytes < remainingBytes + reserveBytes) {
+            availableBytes < requiredBytes) {
           req.response.statusCode = HttpStatus.insufficientStorage;
           req.response.headers.contentType = ContentType.json;
           req.response.write(jsonEncode({
             'ok': false,
             'error': 'Insufficient destination storage',
-            'requiredBytes': remainingBytes + reserveBytes,
+            'requiredBytes': requiredBytes,
             'availableBytes': availableBytes,
           }));
           await req.response.close();
