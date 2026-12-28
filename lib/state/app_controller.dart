@@ -25,6 +25,7 @@ import '../engine/multi_recipient_scheduler.dart';
 import '../engine/network_qos_probe.dart';
 import '../engine/turbo_engine.dart';
 import '../engine/transfer_policy.dart';
+import '../engine/receiver_transfer_policy.dart';
 import '../engine/vault_engine.dart';
 import '../engine/vault_lockout_store.dart';
 import '../engine/vault_recovery.dart';
@@ -853,7 +854,7 @@ class AppController extends ChangeNotifier {
       if (_disposed) return;
 
       var routedVault = false;
-      final isAppBundle = incoming.fileName.toLowerCase().endsWith('.tdapp');
+      final isAppBundle = AppBundleTransferPolicy.isAppBundleName(incoming.fileName);
       var appBundleVerified = false;
       var appBundleVerificationUnavailable = false;
       String? appBundleVerificationNote;
@@ -861,7 +862,13 @@ class AppController extends ChangeNotifier {
         final verification = await NativePlatformBridge.verifyReceivedAppBundle(
           incoming.savedPath,
         );
-        appBundleVerified = verification.valid;
+        appBundleVerified = AppBundleTransferPolicy.isVerifiedIdentity(
+          nativeVerificationPassed: verification.valid,
+          packageName: verification.packageName,
+          signerSha256: verification.signerSha256,
+          apkCount: verification.apkCount,
+          obbCount: verification.obbCount,
+        );
         appBundleVerificationUnavailable =
             !verification.valid &&
             (verification.error ?? '').contains('Android only');
@@ -872,7 +879,10 @@ class AppController extends ChangeNotifier {
             : 'App bundle signature verification failed: ${verification.error ?? 'unknown verification error'}. Do not install this bundle.';
       }
       final shouldVault = (_receiveDirectToVault || incoming.vaultToVault) &&
-          (!isAppBundle || appBundleVerified);
+          AppBundleTransferPolicy.mayRouteToVault(
+            isAppBundle: isAppBundle,
+            signatureVerified: appBundleVerified,
+          );
       if (shouldVault && !incoming.savedPath.startsWith('memory://')) {
         final imported = await _vaultEngine.importRealFile(
           sourcePath: incoming.savedPath,
