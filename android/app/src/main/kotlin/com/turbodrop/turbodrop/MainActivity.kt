@@ -51,6 +51,11 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : FlutterFragmentActivity() {
     companion object {
@@ -411,6 +416,33 @@ class MainActivity : FlutterFragmentActivity() {
                         ioExecutor.execute {
                             val apps = queryInstalledUserApps()
                             runOnUiThread { result.success(apps) }
+                        }
+                    }
+
+                    "exportInstalledAppBundle" -> {
+                        val packageName = call.argument<String>("packageName") ?: ""
+                        ioExecutor.execute {
+                            val exported = exportInstalledAppBundle(packageName)
+                            runOnUiThread { result.success(exported) }
+                        }
+                    }
+
+                    "verifyReceivedAppBundle" -> {
+                        val path = call.argument<String>("path") ?: ""
+                        ioExecutor.execute {
+                            val verification = verifyReceivedAppBundle(path)
+                            runOnUiThread { result.success(verification) }
+                        }
+                    }
+
+                    "getAvailableStorageBytes" -> {
+                        val path = call.argument<String>("path") ?: filesDir.absolutePath
+                        ioExecutor.execute {
+                            val available = try {
+                                val target = File(path).let { if (it.exists()) it else it.parentFile ?: filesDir }
+                                android.os.StatFs(target.absolutePath).availableBytes
+                            } catch (_: Throwable) { -1L }
+                            runOnUiThread { result.success(available) }
                         }
                     }
 
@@ -1232,6 +1264,182 @@ class MainActivity : FlutterFragmentActivity() {
         return results
     }
 
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun apkSignerIdentity(apk: File): Pair<String, String>? {
+        if (!apk.isFile || apk.length() <= 0L) return null
+        return try {
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION")
+                PackageManager.GET_SIGNATURES
+            }
+            val info = packageManager.getPackageArchiveInfo(apk.absolutePath, flags) ?: return null
+            val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.signingInfo?.apkContentsSigners?.toList() ?: emptyList()
+            } else {
+                @Suppress("DEPRECATION")
+                info.signatures?.toList() ?: emptyList()
+            }
+            if (signatures.isEmpty()) return null
+            val digest = signatures.map { sha256Hex(it.toByteArray()) }.sorted().joinToString(",")
+            info.packageName to digest
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun exportInstalledAppBundle(packageName: String): Map<String, Any> {
+        if (packageName.isBlank() || packageName.length > 255) {
+            return mapOf("ok" to false, "error" to "Invalid package name")
+        }
+        var output: File? = null
+        return try {
+            val app = packageManager.getApplicationInfo(packageName, 0)
+            val baseApk = File(app.sourceDir)
+            val baseIdentity = apkSignerIdentity(baseApk)
+                ?: return mapOf("ok" to false, "error" to "Base APK signature could not be verified")
+            val apkFiles = mutableListOf<Pair<String, File>>()
+            apkFiles.add("base.apk" to baseApk)
+            val splitPaths = app.splitPublicSourceDirs ?: app.splitSourceDirs ?: emptyArray()
+            splitPaths.forEachIndexed { index, raw ->
+                val split = File(raw)
+                if (!split.isFile) throw IllegalStateException("Missing split APK: ${split.name}")
+                val identity = apkSignerIdentity(split)
+                    ?: throw IllegalStateException("Split APK signature could not be verified")
+                if (identity != baseIdentity) throw IllegalStateException("Split APK signer mismatch")
+                apkFiles.add("splits/${index.toString().padStart(3, '0')}-${split.name.replace(Regex("[^A-Za-z0-9._-]"), "_")}" to split)
+            }
+            val obbDir = File(Environment.getExternalStorageDirectory(), "Android/obb/$packageName")
+            val obbFiles = obbDir.listFiles()?.filter { it.isFile }?.sortedBy { it.name } ?: emptyList()
+            val versionInfo = packageManager.getPackageInfo(packageName, 0)
+            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) versionInfo.longVersionCode else @Suppress("DEPRECATION") versionInfo.versionCode.toLong()
+            val exports = File(cacheDir, "app_exports").apply { mkdirs() }
+            output = File(exports, "${packageName}_${System.currentTimeMillis()}.tdapp")
+            ZipOutputStream(output.outputStream().buffered()).use { zip ->
+                fun addFile(entryName: String, source: File) {
+                    zip.putNextEntry(ZipEntry(entryName))
+                    source.inputStream().buffered().use { input -> input.copyTo(zip) }
+                    zip.closeEntry()
+                }
+                apkFiles.forEach { (name, file) -> addFile(name, file) }
+                obbFiles.forEach { file ->
+                    addFile("obb/${file.name.replace(Regex("[^A-Za-z0-9._-]"), "_")}", file)
+                }
+                val manifest = JSONObject()
+                    .put("format", "turbodrop-app-bundle-v1")
+                    .put("packageName", packageName)
+                    .put("versionCode", versionCode)
+                    .put("versionName", versionInfo.versionName ?: "")
+                    .put("signerSha256", baseIdentity.second)
+                    .put("apkEntries", JSONArray(apkFiles.map { it.first }))
+                    .put("obbEntries", JSONArray(obbFiles.map { "obb/${it.name.replace(Regex("[^A-Za-z0-9._-]"), "_")}" }))
+                    .toString()
+                zip.putNextEntry(ZipEntry("manifest.json"))
+                zip.write(manifest.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            mapOf(
+                "ok" to true,
+                "path" to output.absolutePath,
+                "sizeBytes" to output.length(),
+                "packageName" to packageName,
+                "apkCount" to apkFiles.size,
+                "obbCount" to obbFiles.size,
+                "signerSha256" to baseIdentity.second
+            )
+        } catch (error: Throwable) {
+            try { output?.delete() } catch (_: Throwable) {}
+            mapOf("ok" to false, "error" to (error.message ?: "App export failed"))
+        }
+    }
+
+    private fun verifyReceivedAppBundle(bundlePath: String): Map<String, Any> {
+        val bundle = File(bundlePath)
+        if (!bundle.isFile || bundle.length() <= 0L || bundle.length() > 10L * 1024L * 1024L * 1024L) {
+            return mapOf("valid" to false, "error" to "Bundle is missing or outside the allowed size")
+        }
+        val temp = File(cacheDir, "app_verify_${System.nanoTime()}").apply { mkdirs() }
+        return try {
+            var manifest: JSONObject? = null
+            var totalExpanded = 0L
+            var entries = 0
+            val apkFiles = mutableListOf<File>()
+            var obbCount = 0
+            ZipInputStream(bundle.inputStream().buffered()).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    entries++
+                    if (entries > 512) throw IllegalStateException("Bundle contains too many entries")
+                    val name = entry.name
+                    if (entry.isDirectory || name.startsWith("/") || name.contains("\\") ||
+                        name.split("/").any { it == ".." || it.isEmpty() } ||
+                        !(name == "manifest.json" || name == "base.apk" ||
+                            name.matches(Regex("splits/[A-Za-z0-9._-]+\\.apk")) ||
+                            name.matches(Regex("obb/[A-Za-z0-9._-]+\\.obb")))) {
+                        throw IllegalStateException("Unsafe or unsupported bundle entry")
+                    }
+                    if (name == "manifest.json") {
+                        val bytes = ByteArrayOutputStream()
+                        zip.copyTo(bytes)
+                        if (bytes.size() > 1024 * 1024) throw IllegalStateException("Bundle manifest too large")
+                        manifest = JSONObject(bytes.toString("UTF-8"))
+                    } else {
+                        val destination = File(temp, name)
+                        if (!destination.canonicalPath.startsWith(temp.canonicalPath + File.separator)) {
+                            throw IllegalStateException("Bundle path traversal")
+                        }
+                        destination.parentFile?.mkdirs()
+                        destination.outputStream().buffered().use { outputStream ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val count = zip.read(buffer)
+                                if (count < 0) break
+                                totalExpanded += count
+                                if (totalExpanded > 10L * 1024L * 1024L * 1024L) {
+                                    throw IllegalStateException("Expanded bundle exceeds limit")
+                                }
+                                outputStream.write(buffer, 0, count)
+                            }
+                        }
+                        if (name.endsWith(".apk")) apkFiles.add(destination)
+                        if (name.startsWith("obb/")) obbCount++
+                    }
+                    zip.closeEntry()
+                }
+            }
+            val meta = manifest ?: throw IllegalStateException("Bundle manifest is missing")
+            if (meta.optString("format") != "turbodrop-app-bundle-v1") {
+                throw IllegalStateException("Unsupported app bundle format")
+            }
+            val packageName = meta.optString("packageName")
+            val expectedSigner = meta.optString("signerSha256")
+            if (packageName.isBlank() || expectedSigner.isBlank() || apkFiles.isEmpty() ||
+                apkFiles.none { it.name == "base.apk" }) {
+                throw IllegalStateException("Incomplete app bundle manifest")
+            }
+            val identities = apkFiles.map { apkSignerIdentity(it) ?: throw IllegalStateException("APK signature invalid or unreadable") }
+            if (identities.any { it.first != packageName || it.second != expectedSigner } ||
+                identities.map { it.second }.distinct().size != 1) {
+                throw IllegalStateException("APK package identity or signing certificate mismatch")
+            }
+            mapOf(
+                "valid" to true,
+                "packageName" to packageName,
+                "signerSha256" to expectedSigner,
+                "apkCount" to apkFiles.size,
+                "obbCount" to obbCount
+            )
+        } catch (error: Throwable) {
+            mapOf("valid" to false, "error" to (error.message ?: "App bundle verification failed"))
+        } finally {
+            try { temp.deleteRecursively() } catch (_: Throwable) {}
+        }
+    }
+
     private fun queryInstalledUserApps(): List<Map<String, Any>> {
         val list = mutableListOf<Map<String, Any>>()
         try {
@@ -1260,6 +1468,11 @@ class MainActivity : FlutterFragmentActivity() {
                         "sizeBytes" to totalSize,
                         "splitApkCount" to (1 + splitDirs.size),
                         "hasObbData" to hasObb,
+                        "versionName" to (try { pm.getPackageInfo(app.packageName, 0).versionName ?: "" } catch (_: Throwable) { "" }),
+                        "versionCode" to (try {
+                            val info = pm.getPackageInfo(app.packageName, 0)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+                        } catch (_: Throwable) { 0L }),
                         "permissions" to perms
                     )
                 )
