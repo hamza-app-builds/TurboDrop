@@ -263,13 +263,21 @@ class SettingsScreen extends StatelessWidget {
               ),
               SwitchListTile(
                 value: controller.trustedAutoAccept,
-                onChanged: controller.setTrustedAutoAccept,
+                // Fail closed: trusted-peer identity, secure key persistence,
+                // and revocation are not implemented end-to-end yet.
+                onChanged: null,
                 title: Text(
                   s.t(
-                    'قبول تلقائي من أجهزتي الموثوقة (Trusted Circles)',
-                    'Auto-Accept from Trusted Circles Devices',
+                    'القبول التلقائي من الأجهزة الموثوقة',
+                    'Auto-Accept from Trusted Devices',
                   ),
                   style: TextStyle(fontSize: 13, color: theme.textPrimary),
+                ),
+                subtitle: Text(
+                  s.t(
+                    'غير متاح حاليًا لحماية الملفات؛ يلزم استكمال التحقق الآمن من هوية الأجهزة أولًا.',
+                    'Unavailable until cryptographic device identity and revocation are fully enforced.',
+                  ),
                 ),
               ),
             ],
