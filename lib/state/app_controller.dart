@@ -1103,7 +1103,7 @@ class AppController extends ChangeNotifier {
             for (var fileIndex = 0; fileIndex < sendable.length; fileIndex++) {
               final file = sendable[fileIndex];
               final transferId = transferIds['${peer.id}:$fileIndex']!;
-              final lanes = min(8, transferPolicyFor(peer).applicationLanes).clamp(1, 8);
+              final lanes = min(8, transferPolicyFor(peer).applicationLanes).clamp(1, 8).toInt();
               final result = await _engine.sendRealFileToPeer(
                 peer: peer,
                 filePath: file.path,
@@ -1122,7 +1122,6 @@ class AppController extends ChangeNotifier {
               );
               if (result.success) {
                 peerSucceeded++;
-                succeeded++;
               } else {
                 setItemFailed(
                   transferId,
