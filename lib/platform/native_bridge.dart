@@ -214,6 +214,17 @@ class NativePlatformBridge {
     }
   }
 
+  /// Releases the Android process-level Wi-Fi binding established by
+  /// connectToHotspot. Safe to call repeatedly at transfer/session teardown.
+  static Future<bool> disconnectFromHotspot() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+    try {
+      return await _channel.invokeMethod<bool>('disconnectFromHotspot') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<bool> requestStoragePermissions() async {
     if (!kIsWeb) {
       try {
