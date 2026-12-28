@@ -544,9 +544,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final req = await client.getUrl(
         Uri.parse('http://$ip:$port/api/turbodrop/info'),
       );
-      if (knownToken.isNotEmpty) {
-        req.headers.set('X-Turbo-Token', knownToken);
-      }
       final res = await req.close().timeout(const Duration(seconds: 2));
       if (res.statusCode != HttpStatus.ok) {
         await res.drain<void>();
@@ -564,7 +561,11 @@ class _IoTurboEngine implements TurboEnginePlatform {
         final authReq = await client.getUrl(
           Uri.parse('http://$ip:$port/api/turbodrop/auth'),
         );
-        authReq.headers.set('X-Turbo-Token', knownToken);
+        authReq.headers.set('X-Turbo-Pairing-Context', 'probe');
+        authReq.headers.set('X-Turbo-Pairing-Proof', await _createPairingProof(
+          knownToken,
+          'TurboDrop/v1/pairing/GET/${authReq.uri.path}/probe',
+        ));
         final authRes = await authReq.close().timeout(
           const Duration(seconds: 2),
         );
@@ -620,9 +621,11 @@ class _IoTurboEngine implements TurboEnginePlatform {
         'http://${peer.ip}:${peer.port}/api/turbodrop/session-start',
       );
       final req = await client.postUrl(uri);
-      if (peer.sessionToken.isNotEmpty) {
-        req.headers.set('X-Turbo-Token', peer.sessionToken);
-      }
+      req.headers.set('X-Turbo-Pairing-Context', sessionId);
+      req.headers.set('X-Turbo-Pairing-Proof', await _createPairingProof(
+        peer.sessionToken,
+        'TurboDrop/v1/pairing/POST/${uri.path}/$sessionId',
+      ));
       req.headers.contentType = ContentType.json;
       req.write(
         jsonEncode({
@@ -734,6 +737,45 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
     var secureSessionEstablished = false;
     try {
+      // Native transfers fail closed when X25519 session negotiation fails.
+      final localEphemeral = await TurboDropPairingCrypto.createEphemeralKey();
+      final clientNonce = List<int>.generate(32, (_) => _secureRng.nextInt(256));
+      final clientPublicKeyB64 = base64Url.encode(localEphemeral.publicKey);
+      final clientNonceB64 = base64Url.encode(clientNonce);
+      final clientTranscript = 'TurboDrop/v1/handshake/client/$uploadId/$clientPublicKeyB64/$clientNonceB64';
+      final clientProof = await _createPairingProof(peer.sessionToken, clientTranscript);
+      final secureSessionRequest = await client.postUrl(Uri.parse(
+        'http://${peer.ip}:${peer.port}/api/turbodrop/secure-session',
+      ));
+      secureSessionRequest.headers.contentType = ContentType.json;
+      secureSessionRequest.write(jsonEncode({
+        'uploadId': uploadId,
+        'publicKey': clientPublicKeyB64,
+        'clientNonce': clientNonceB64,
+        'proof': clientProof,
+      }));
+      final secureSessionResponse = await secureSessionRequest.close().timeout(const Duration(seconds: 12));
+      final secureSessionBody = await utf8.decoder.bind(secureSessionResponse).join();
+      if (secureSessionResponse.statusCode != HttpStatus.ok) {
+        throw HttpException('Secure transfer negotiation failed: HTTP ${secureSessionResponse.statusCode}');
+      }
+      final secureSessionJson = jsonDecode(secureSessionBody) as Map<String, dynamic>;
+      if (secureSessionJson['version'] != 1) throw const FormatException('Unsupported secure transfer protocol version.');
+      final serverPublicKeyB64 = (secureSessionJson['publicKey'] ?? '').toString();
+      final saltB64 = (secureSessionJson['salt'] ?? '').toString();
+      final serverTranscript = 'TurboDrop/v1/handshake/server/$uploadId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64';
+      final expectedServerProof = await _createPairingProof(peer.sessionToken, serverTranscript);
+      if (!_constantTimeEquals(expectedServerProof, (secureSessionJson['serverProof'] ?? '').toString())) {
+        throw const FormatException('Secure peer identity proof failed.');
+      }
+      final sessionKey = await localEphemeral.derivePeerSessionKey(
+        remotePublicKey: base64Url.decode(serverPublicKeyB64),
+        salt: base64Url.decode(saltB64),
+        sessionContext: uploadId,
+      );
+      secureSessionEstablished = true;
+
+
       // Ask the receiver which chunks are already durably stored. This makes a
       // retry (including after an app restart on the sender) skip intact chunks.
       final statusUri = Uri.parse(
@@ -741,9 +783,11 @@ class _IoTurboEngine implements TurboEnginePlatform {
         '?uploadId=$uploadId&totalBytes=$totalBytes&totalChunks=$totalChunks&chunkSize=$chunkSize',
       );
       final statusReq = await client.getUrl(statusUri);
-      if (peer.sessionToken.isNotEmpty) {
-        statusReq.headers.set('X-Turbo-Token', peer.sessionToken);
-      }
+      final statusDetail = '$totalBytes/$totalChunks/$chunkSize';
+      statusReq.headers.set('X-Turbo-Secure-Version', '1');
+      statusReq.headers.set('X-Turbo-Session-Proof', await _createSecureRequestProof(
+        sessionKey, 'GET', statusUri.path, uploadId, statusDetail,
+      ));
       final statusRes = await statusReq.close().timeout(const Duration(seconds: 12));
       final statusBody = await utf8.decoder.bind(statusRes).join();
       final receivedChecksums = <String, String>{};
@@ -760,6 +804,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
             speedMBps: 0,
             activeStreams: 0,
             isOutgoing: true,
+            isEncrypted: secureSessionEstablished,
             completed: true,
           ));
           return RealSendResult(
@@ -778,31 +823,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
       } else if (statusRes.statusCode != HttpStatus.notFound) {
         throw HttpException('Could not resume upload: HTTP ${statusRes.statusCode}');
       }
-
-      // Native transfers fail closed when X25519 session negotiation fails.
-      final localEphemeral = await TurboDropPairingCrypto.createEphemeralKey();
-      final secureSessionRequest = await client.postUrl(Uri.parse(
-        'http://${peer.ip}:${peer.port}/api/turbodrop/secure-session',
-      ));
-      secureSessionRequest.headers.set('X-Turbo-Token', peer.sessionToken);
-      secureSessionRequest.headers.contentType = ContentType.json;
-      secureSessionRequest.write(jsonEncode({
-        'uploadId': uploadId,
-        'publicKey': base64Url.encode(localEphemeral.publicKey),
-      }));
-      final secureSessionResponse = await secureSessionRequest.close().timeout(const Duration(seconds: 12));
-      final secureSessionBody = await utf8.decoder.bind(secureSessionResponse).join();
-      if (secureSessionResponse.statusCode != HttpStatus.ok) {
-        throw HttpException('Secure transfer negotiation failed: HTTP ${secureSessionResponse.statusCode}');
-      }
-      final secureSessionJson = jsonDecode(secureSessionBody) as Map<String, dynamic>;
-      if (secureSessionJson['version'] != 1) throw const FormatException('Unsupported secure transfer protocol version.');
-      final sessionKey = await localEphemeral.derivePeerSessionKey(
-        remotePublicKey: base64Url.decode((secureSessionJson['publicKey'] ?? '').toString()),
-        salt: base64Url.decode((secureSessionJson['salt'] ?? '').toString()),
-        sessionContext: uploadId,
-      );
-      secureSessionEstablished = true;
 
       for (var baseIdx = 0; baseIdx < totalChunks; baseIdx += concurrency) {
         // Real Pause / Resume check between batches!
@@ -872,9 +892,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
                   '?uploadId=$uploadId&chunk=$chunkIdx&crc32=$crc',
                 );
                 final req = await laneClients[offsetIdx].postUrl(uri);
-                if (peer.sessionToken.isNotEmpty) {
-                  req.headers.set('X-Turbo-Token', peer.sessionToken);
-                }
                 req.headers.set('X-Turbo-Upload-Id', uploadId);
                 req.headers.set('X-Turbo-Chunk-Index', '$chunkIdx');
                 req.headers.set('X-Turbo-Total-Chunks', '$totalChunks');
@@ -890,6 +907,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
                 );
                 req.headers.set('X-Chunk-CRC32', crc);
                 req.headers.set('X-Turbo-Secure-Version', '1');
+                req.headers.set('X-Turbo-Session-Proof', await _createSecureRequestProof(
+                  sessionKey, 'POST', '/api/turbodrop/upload-chunk', uploadId, '$chunkIdx',
+                ));
                 req.headers.contentLength = wireBytes.length;
                 req.add(wireBytes);
 
@@ -943,9 +963,11 @@ class _IoTurboEngine implements TurboEnginePlatform {
         'http://${peer.ip}:${peer.port}/api/turbodrop/commit-upload',
       );
       final commitReq = await client.postUrl(commitUri);
-      if (peer.sessionToken.isNotEmpty) {
-        commitReq.headers.set('X-Turbo-Token', peer.sessionToken);
-      }
+      commitReq.headers.set('X-Turbo-Secure-Version', '1');
+      commitReq.headers.set('X-Turbo-Upload-Id', uploadId);
+      commitReq.headers.set('X-Turbo-Session-Proof', await _createSecureRequestProof(
+        sessionKey, 'POST', commitUri.path, uploadId, 'commit',
+      ));
       commitReq.headers.contentType = ContentType.json;
       commitReq.write(
         jsonEncode({
@@ -1361,7 +1383,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     );
     req.response.headers.set(
       'Access-Control-Allow-Headers',
-      'Content-Type, Range, If-Range, X-Turbo-Token, X-Turbo-File-Name, X-Turbo-Sender-Name, X-Turbo-Upload-Id, X-Turbo-Chunk-Index, X-Turbo-Total-Chunks, X-Turbo-Total-Bytes, X-Chunk-CRC32',
+      'Content-Type, Range, If-Range, X-Turbo-Token, X-Turbo-Pairing-Proof, X-Turbo-Pairing-Context, X-Turbo-Session-Proof, X-Turbo-Secure-Version, X-Turbo-File-Name, X-Turbo-Sender-Name, X-Turbo-Upload-Id, X-Turbo-Chunk-Index, X-Turbo-Total-Chunks, X-Turbo-Total-Bytes, X-Chunk-CRC32',
     );
     req.response.headers.set(
       'Access-Control-Expose-Headers',
@@ -1626,10 +1648,16 @@ class _IoTurboEngine implements TurboEnginePlatform {
       try {
         final body = await utf8.decoder.bind(req).join();
         final decoded = jsonDecode(body) as Map<String, dynamic>;
+        final proofContext = req.headers.value('x-turbo-pairing-context') ?? '';
         final sessionId =
             (decoded['sessionId'] ??
                     'sess_${DateTime.now().millisecondsSinceEpoch}')
                 .toString();
+        if (sessionId != proofContext) {
+          req.response.statusCode = HttpStatus.badRequest;
+          await req.response.close();
+          return;
+        }
         final senderName = (decoded['senderName'] ?? 'Nearby Device')
             .toString();
         final rawList = (decoded['files'] as List<dynamic>?) ?? const [];
