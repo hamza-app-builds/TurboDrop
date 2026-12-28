@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:turbodrop/engine/local_model_registry.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   const tesseract = 'tesseract_ara_ocr';
 
   ModelEvidence goodTesseract({bool probe = false}) => ModelEvidence(
@@ -149,4 +150,22 @@ void main() {
     expect(restored.isEnabled('whisper_tiny_speech'), isFalse);
     expect(restored.canClaim(ModelCapability.arabicOcr), isTrue);
   });
+
+  test('bundled Arabic OCR asset matches the pinned size and SHA-256', () async {
+    final registry = LocalModelRegistry();
+    const modelId = 'tesseract_ara_ocr';
+    final evidence = await registry.verifyBundledAsset(
+      modelId,
+      platform: 'android',
+    );
+    final model = registry.spec(modelId);
+
+    expect(evidence.assetPresent, isTrue);
+    expect(evidence.assetBytes, model.expectedBytes);
+    expect(evidence.assetSha256, model.expectedSha256);
+    expect(registry.statusOf(modelId), ModelStatus.verified);
+    // Integrity verification alone must never claim OCR runtime capability.
+    expect(registry.canClaim(ModelCapability.arabicOcr), isFalse);
+  });
+
 }
