@@ -1,5 +1,6 @@
 import 'dart:async';
 import '../core/models.dart';
+import 'multi_recipient_scheduler.dart';
 import 'turbo_engine.dart';
 import 'turbo_engine_stub.dart';
 
@@ -100,6 +101,9 @@ class _WebTurboEngine implements TurboEnginePlatform {
     int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
+    MultiRecipientChunkDispatcher? scheduleChunk,
+    String? schedulerSessionId,
+    String? transferIdOverride,
   }) async {
     return const RealSendResult(
       success: false,
