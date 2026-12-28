@@ -1096,11 +1096,6 @@ class MainActivity : FlutterFragmentActivity() {
                         runOnUiThread { result.success(false) }
                     }
                 }
-
-                override fun onLost(network: Network) {
-                    super.onLost(network)
-                    releaseNetworkBinding()
-                }
             }
             activeHotspotCallback = cb
             cm.requestNetwork(request, cb, 45000)
