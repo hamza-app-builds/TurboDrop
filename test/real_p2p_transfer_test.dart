@@ -227,6 +227,11 @@ void main() {
       final iosHtml = await utf8.decoder.bind(res).join();
       expect(iosHtml.contains('TurboDrop'), isTrue);
       expect(iosHtml.contains('iPhone'), isTrue);
+      // Safari bridge is local HTTP, not HTTPS: the portal must disclose
+      // the lack of transport encryption before users select or upload files.
+      expect(iosHtml.contains('تنبيه أمان الاتصال'), isTrue);
+      expect(iosHtml.contains('ليس HTTPS'), isTrue);
+      expect(iosHtml.contains('محتوى النقل غير مشفّر'), isTrue);
       // The iPhone page starts conservatively, then reads the measured
       // engine lane cap and clamps it to the hard 20-stream ceiling.
       expect(iosHtml.contains('let MAX_STREAMS = 8'), isTrue);
