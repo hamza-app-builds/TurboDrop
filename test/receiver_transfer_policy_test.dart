@@ -48,22 +48,27 @@ void main() {
     test('offers discovery first, QR second and hotspot only as explicit fallback', () {
       final plan = ReceiverConnectionPlan();
       expect(plan.stage, ReceiverConnectionStage.nearbyDiscovery);
-      expect(plan.showQr, isFalse);
+      expect(plan.showQr, isTrue);
+      expect(plan.allowHotspotFallback, isFalse);
       expect(plan.startHotspotFallback(), isFalse);
 
-      plan.finishNearbyDiscovery();
+      plan.finishNearbyDiscovery(peersFound: true);
       expect(plan.stage, ReceiverConnectionStage.qrPairing);
       expect(plan.showQr, isTrue);
-      expect(plan.allowHotspotFallback, isTrue);
-
-      expect(plan.startHotspotFallback(), isTrue);
-      expect(plan.stage, ReceiverConnectionStage.localHotspot);
+      expect(plan.allowHotspotFallback, isFalse);
       expect(plan.startHotspotFallback(), isFalse);
+
+      final fallbackPlan = ReceiverConnectionPlan();
+      fallbackPlan.finishNearbyDiscovery(peersFound: false);
+      expect(fallbackPlan.allowHotspotFallback, isTrue);
+      expect(fallbackPlan.startHotspotFallback(), isTrue);
+      expect(fallbackPlan.stage, ReceiverConnectionStage.localHotspot);
+      expect(fallbackPlan.startHotspotFallback(), isFalse);
     });
 
     test('marks successful pairing as connected', () {
       final plan = ReceiverConnectionPlan();
-      plan.finishNearbyDiscovery();
+      plan.finishNearbyDiscovery(peersFound: true);
       plan.markConnected();
       expect(plan.stage, ReceiverConnectionStage.connected);
     });

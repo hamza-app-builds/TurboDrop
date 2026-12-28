@@ -540,6 +540,7 @@ class AppController extends ChangeNotifier {
 
   late List<AiPackModel> _aiPacks;
   List<PeerDevice> _peers = []; // Strictly REAL discovered peers only!
+  List<PeerDevice> _lastScanPeers = const [];
   final Map<String, TransferNetworkSnapshot> _qosByPeer = {};
   String? _selectedPeerId;
   final List<TransferItem> _transfers = [];
@@ -595,6 +596,7 @@ class AppController extends ChangeNotifier {
   WebDropStatus get webDropStatus => _webDropStatus;
   List<AiPackModel> get aiPacks => List.unmodifiable(_aiPacks);
   List<PeerDevice> get peers => List.unmodifiable(_peers);
+  List<PeerDevice> get lastScanPeers => List.unmodifiable(_lastScanPeers);
   bool get isScanningPeers => _isScanningPeers;
   bool get isReceiveRadarActive => _isReceiveRadarActive;
   bool get isActivatingHardware => _isActivatingHardware;
@@ -1246,8 +1248,9 @@ class AppController extends ChangeNotifier {
     if (_isScanningPeers) return;
     _isScanningPeers = true;
     _safeNotify();
+    _lastScanPeers = const [];
     try {
-      await _engine.scanLanPeers(deviceName: _deviceName);
+      _lastScanPeers = await _engine.scanLanPeers(deviceName: _deviceName);
     } finally {
       _isScanningPeers = false;
       _safeNotify();

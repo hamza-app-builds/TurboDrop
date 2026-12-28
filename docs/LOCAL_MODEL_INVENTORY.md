@@ -4,7 +4,7 @@
 ## Verified repository asset
 | Model | Evidence | Status |
 |---|---|---|
-| Tesseract Arabic LSTM (tessdata_fast ara.traineddata) | File: assets/tessdata/ara.traineddata; 1,432,056 bytes; source: tesseract-ocr/tessdata_fast at commit 87416418657359cb625c412a48b6e1d6d41c29bd; Apache-2.0 in assets/tessdata/LICENSE; SHA-256: e3206d3dc87fd50c24a0fb9f01838615911d25168f4e64415244b67d2bb3e729. | Bundle integrity is now checked in CI through LocalModelRegistry.verifyBundledAsset. Actual OCR inference, accuracy and physical-device latency remain unverified; OCR is not yet a claimable runtime capability. |
+| Tesseract Arabic LSTM (tessdata_fast ara.traineddata) | File: assets/tessdata/ara.traineddata; 1,432,056 bytes; source: tesseract-ocr/tessdata_fast at commit 87416418657359cb625c412a48b6e1d6d41c29bd; Apache-2.0 in assets/tessdata/LICENSE; SHA-256: e3206d3dc87fd50c24a0fb9f01838615911d25168f4e64415244b67d2bb3e729. | Bundle integrity is checked by LocalModelRegistry.verifyBundledAsset. Real Arabic Tesseract inference and OCR indexing passed the Linux integration smoke test in CI Runs #630 and #631 (synthetic Arabic image → recognized Arabic text → searchable library item). This proves the Linux runtime path only; labelled-corpus accuracy/CER-WER and Android/iOS device inference, latency and memory remain unverified. |
 ## Requested models — not verified as bundled and active
 | Requested model | Required task | Source/license | Bundled bytes | Accuracy/latency | Status |
 |---|---|---|---|---|---|

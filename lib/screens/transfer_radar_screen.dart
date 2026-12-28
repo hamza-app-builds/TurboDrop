@@ -94,8 +94,12 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
       } else {
         // The receiver listener and its QR ticket are available immediately;
         // complete nearby discovery before exposing QR as the second path.
+        // startReceiveRadar completes a bounded nearby scan before returning.
+        // Keep QR visible; offer hotspot only if this fresh scan found no peer.
         await c.startReceiveRadar();
-        _receiverConnectionPlan.finishNearbyDiscovery();
+        _receiverConnectionPlan.finishNearbyDiscovery(
+          peersFound: c.lastScanPeers.isNotEmpty,
+        );
       }
       final r = await c.refreshHardwareReadiness();
       if (!mounted) return;
@@ -1255,6 +1259,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
           if (!isSend &&
               c.capabilities.osName.startsWith('Android') &&
               _receiverConnectionPlan.allowHotspotFallback &&
+              c.lastScanPeers.isEmpty &&
               !r.hotspotActive)
             SizedBox(
               width: double.infinity,

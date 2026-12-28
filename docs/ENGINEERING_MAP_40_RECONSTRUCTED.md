@@ -6,17 +6,17 @@
 
 | # | Existing ID | Registered scope | Current register status |
 |---:|---|---|---|
-| 1 | TD-001 | Authenticated end-to-end encryption for transfer payloads | OPEN |
-| 2 | TD-002 | Remove global Android cleartext HTTP allowance and migrate transport | OPEN |
-| 3 | TD-003 | One-use QR pairing ticket; no reusable session token in QR | OPEN |
+| 1 | TD-001 | Authenticated end-to-end encryption for transfer payloads | PARTIAL |
+| 2 | TD-002 | Remove global Android cleartext HTTP allowance and migrate transport | PARTIAL |
+| 3 | TD-003 | One-use QR pairing ticket; no reusable session token in QR | PARTIAL |
 | 4 | TD-004 | Persistent trusted-peer cryptographic identity and secure key storage | PARTIAL |
 | 5 | TD-005 | Android permissions: least privilege, consent, denial/revocation | PARTIAL |
-| 6 | TD-006 | Vault key protection bound to Android Keystore / iOS Keychain | OPEN |
-| 7 | TD-007 | Persisted Vault failed-attempt lockout | OPEN |
-| 8 | TD-008 | Session credentials, QR and local HTTP endpoint threat review | OPEN |
+| 6 | TD-006 | Vault key protection bound to Android Keystore / iOS Keychain | PARTIAL |
+| 7 | TD-007 | Persisted Vault failed-attempt lockout | PARTIAL |
+| 8 | TD-008 | Session credentials, QR and local HTTP endpoint threat review | PARTIAL |
 | 9 | TD-009 | Modern Android foreground-service lifecycle and recovery | PARTIAL |
-| 10 | TD-010 | Live telemetry for adaptive QoS | OPEN |
-| 11 | TD-011 | Web Drop/Safari concurrency consistent with lane policy | OPEN |
+| 10 | TD-010 | Live telemetry for adaptive QoS | PARTIAL |
+| 11 | TD-011 | Web Drop/Safari concurrency consistent with lane policy | PARTIAL |
 | 12 | TD-012 | Honest distinction between application lanes and physical radio channels | OPEN |
 | 13 | TD-013 | Resume after process death/reboot with peer re-authentication | OPEN |
 | 14 | TD-014 | Multi-lane chunk accounting and write-serialization race proof | PARTIAL |
@@ -27,7 +27,7 @@
 | 19 | TD-019 | Document reader format support accurately scoped | OPEN |
 | 20 | TD-020 | RAR creation capability disclosure / supported archive behavior | PARTIAL |
 | 21 | TD-021 | Adversarial archive security and compatibility validation | PARTIAL |
-| 22 | TD-022 | Arabic OCR and scanned-PDF indexing integration | OPEN |
+| 22 | TD-022 | Arabic OCR and scanned-PDF indexing integration | PARTIAL |
 | 23 | TD-023 | Honest limits on phone migration and private app/message data | OPEN |
 | 24 | TD-024 | Trusted auto-accept backed by verified persistent peer identity | PARTIAL |
 | 25 | TD-025 | iOS/macOS builds and native behavior validation | OPEN |

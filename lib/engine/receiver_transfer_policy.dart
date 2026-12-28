@@ -61,13 +61,17 @@ enum ReceiverConnectionStage {
 /// Enforces the intended fallback order without auto-starting a hotspot.
 class ReceiverConnectionPlan {
   ReceiverConnectionStage _stage = ReceiverConnectionStage.nearbyDiscovery;
+  bool _nearbyPeerFound = false;
 
   ReceiverConnectionStage get stage => _stage;
-  bool get showQr => _stage != ReceiverConnectionStage.nearbyDiscovery;
-  bool get allowHotspotFallback => _stage == ReceiverConnectionStage.qrPairing;
+  // The receiver QR is visible immediately; this stage only gates hotspot fallback.
+  bool get showQr => _stage != ReceiverConnectionStage.connected;
+  bool get allowHotspotFallback =>
+      _stage == ReceiverConnectionStage.qrPairing && !_nearbyPeerFound;
 
-  void finishNearbyDiscovery() {
+  void finishNearbyDiscovery({required bool peersFound}) {
     if (_stage == ReceiverConnectionStage.nearbyDiscovery) {
+      _nearbyPeerFound = peersFound;
       _stage = ReceiverConnectionStage.qrPairing;
     }
   }
