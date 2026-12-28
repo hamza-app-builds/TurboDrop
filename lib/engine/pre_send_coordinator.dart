@@ -268,7 +268,7 @@ class PreSendState {
 class PreSendCoordinator {
   PreSendCoordinator({
     TransferMemory? memory,
-    GuestSessionAuthority? this._guestAuthority,
+    this._guestAuthority,
     this.schedulePolicy,
     int channelBudget = 20,
     DateTime Function()? clock,
