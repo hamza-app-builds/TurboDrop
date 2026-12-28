@@ -93,6 +93,7 @@ class TransferItem {
     required this.id,
     required this.fileName,
     required this.peerName,
+    this.peerId = '',
     required this.totalBytes,
     required this.transferredBytes,
     required this.speedMBps,
@@ -116,6 +117,7 @@ class TransferItem {
   final String id;
   final String fileName;
   final String peerName;
+  final String peerId;
   final int totalBytes;
   final int transferredBytes;
   final double speedMBps;
@@ -206,6 +208,7 @@ class TransferItem {
     TransferStatus? status,
     String? aiNote,
     String? localFilePath,
+    String? peerId,
     String? destinationFolder,
     String? checksumShort,
     bool? isVaulted,
@@ -215,6 +218,7 @@ class TransferItem {
       id: id,
       fileName: fileName,
       peerName: peerName,
+      peerId: peerId ?? this.peerId,
       totalBytes: totalBytes,
       transferredBytes: transferredBytes ?? this.transferredBytes,
       speedMBps: speedMBps ?? this.speedMBps,

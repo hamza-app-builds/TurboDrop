@@ -52,6 +52,7 @@ class RealTransferProgress {
     required this.transferId,
     required this.fileName,
     required this.peerName,
+    this.peerId = '',
     required this.transferredBytes,
     required this.totalBytes,
     required this.speedMBps,
@@ -67,6 +68,7 @@ class RealTransferProgress {
   final String transferId;
   final String fileName;
   final String peerName;
+  final String peerId;
   final int transferredBytes;
   final int totalBytes;
   final double speedMBps;

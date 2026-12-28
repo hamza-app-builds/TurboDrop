@@ -615,10 +615,12 @@ class AppController extends ChangeNotifier {
     final idx = sess.items.indexWhere(
       (i) =>
           i.id == item.id ||
-          (i.localFilePath != null &&
+          (i.peerId == item.peerId &&
+              i.localFilePath != null &&
               item.localFilePath != null &&
               i.localFilePath == item.localFilePath) ||
-          (i.localFilePath == null &&
+          (i.peerId == item.peerId &&
+              i.localFilePath == null &&
               item.localFilePath == null &&
               i.fileName == item.fileName),
     );
@@ -695,6 +697,7 @@ class AppController extends ChangeNotifier {
       id: prog.transferId,
       fileName: prog.fileName,
       peerName: prog.peerName,
+      peerId: prog.peerId,
       totalBytes: prog.totalBytes,
       transferredBytes: prog.transferredBytes,
       speedMBps: prog.paused ? 0.0 : prog.speedMBps,
