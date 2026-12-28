@@ -294,6 +294,93 @@ class NativePlatformBridge {
     return const [];
   }
 
+  static Future<({bool ok, String path, int sizeBytes, String? error})>
+  exportInstalledAppBundle(String packageName) async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final map = await _channel.invokeMapMethod<String, dynamic>(
+          'exportInstalledAppBundle',
+          {'packageName': packageName},
+        );
+        if (map != null) {
+          return (
+            ok: map['ok'] == true,
+            path: (map['path'] ?? '').toString(),
+            sizeBytes: (map['sizeBytes'] as num?)?.toInt() ?? 0,
+            error: map['error']?.toString(),
+          );
+        }
+      } catch (error) {
+        return (ok: false, path: '', sizeBytes: 0, error: error.toString());
+      }
+    }
+    return (
+      ok: false,
+      path: '',
+      sizeBytes: 0,
+      error: 'App package export is available on Android only',
+    );
+  }
+
+  static Future<({
+    bool valid,
+    String packageName,
+    String signerSha256,
+    int apkCount,
+    int obbCount,
+    String? error,
+  })> verifyReceivedAppBundle(String path) async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final map = await _channel.invokeMapMethod<String, dynamic>(
+          'verifyReceivedAppBundle',
+          {'path': path},
+        );
+        if (map != null) {
+          return (
+            valid: map['valid'] == true,
+            packageName: (map['packageName'] ?? '').toString(),
+            signerSha256: (map['signerSha256'] ?? '').toString(),
+            apkCount: (map['apkCount'] as num?)?.toInt() ?? 0,
+            obbCount: (map['obbCount'] as num?)?.toInt() ?? 0,
+            error: map['error']?.toString(),
+          );
+        }
+      } catch (error) {
+        return (
+          valid: false,
+          packageName: '',
+          signerSha256: '',
+          apkCount: 0,
+          obbCount: 0,
+          error: error.toString(),
+        );
+      }
+    }
+    return (
+      valid: false,
+      packageName: '',
+      signerSha256: '',
+      apkCount: 0,
+      obbCount: 0,
+      error: 'App bundle signature verification is available on Android only',
+    );
+  }
+
+  /// Returns the free bytes on the target filesystem; null means unsupported.
+  static Future<int?> getAvailableStorageBytes(String path) async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final value = await _channel.invokeMethod<int>(
+          'getAvailableStorageBytes',
+          {'path': path},
+        );
+        return value != null && value >= 0 ? value : null;
+      } catch (_) {}
+    }
+    return null;
+  }
+
   static Future<List<DeviceFileEntry>> listInstalledApps() async {
     if (!kIsWeb) {
       try {
