@@ -642,28 +642,23 @@ class PipelineReceiver {
     required this.session,
     required this.journal,
     required this.fileId,
-    required this.assembly,
+    this.assembly,
+    this.fileAssembly,
     required this._clock,
   });
 
   final MutualPairingSession session;
   final TransferSessionJournal journal;
   final String fileId;
-  final DeltaAssembly assembly;
+  final DeltaAssembly? assembly;
+  final FileDeltaAssembly? fileAssembly;
   final DateTime Function() _clock;
 
-  /// Verifies the reused blocks the receiver already holds (content
-  /// hash per block) before journaling any of them; a reused block
-  /// that does not hash to the manifest refuses the whole prepare.
-  static Future<PipelineReceiver> prepare({
-    required MutualPairingSession session,
+  static void _validateJournal({
     required TransferSessionJournal journal,
     required String fileId,
     required DeltaManifest manifest,
-    required DeltaPlan plan,
-    required Map<int, List<int>> reusedBlockBytes,
-    DateTime Function()? clock,
-  }) async {
+  }) {
     JournalFile? journalFile;
     for (final f in journal.files) {
       if (f.fileId == fileId) journalFile = f;
@@ -678,12 +673,28 @@ class PipelineReceiver {
         'بيانات الملف لا تطابق الجورنال، فتوقف الاستقبال.',
       );
     }
+  }
+
+  /// In-memory receiver retained for small files and deterministic tests.
+  static Future<PipelineReceiver> prepare({
+    required MutualPairingSession session,
+    required TransferSessionJournal journal,
+    required String fileId,
+    required DeltaManifest manifest,
+    required DeltaPlan plan,
+    required Map<int, List<int>> reusedBlockBytes,
+    DateTime Function()? clock,
+  }) async {
+    _validateJournal(journal: journal, fileId: fileId, manifest: manifest);
     const delta = DeltaBlocks();
     for (final index in plan.reusedBlocks) {
       final block = reusedBlockBytes[index];
       if (block == null ||
+          block.length != manifest.blockLength(index) ||
           await delta.contentHashHex(block) !=
-              manifest.contentHashesHex[index]) {
+              manifest.contentHashesHex[index] ||
+          await const ArchiveIntegrity().leafHashHex(index, block) !=
+              manifest.archive.blockHashesHex[index]) {
         throw StateError('reused block $index failed hash verification');
       }
     }
@@ -704,10 +715,40 @@ class PipelineReceiver {
     return receiver;
   }
 
-  /// Accepts one wire envelope. Returns true only when the AEAD chunk
-  /// opened and the block hash matched; only then is it journaled.
-  /// Tampered, replayed, mis-bound or unrequested blocks return false
-  /// and journal nothing.
+  /// File-backed receiver for large transfers. Reused blocks are fetched
+  /// individually and verified before any progress is journaled.
+  static Future<PipelineReceiver> prepareToFile({
+    required MutualPairingSession session,
+    required TransferSessionJournal journal,
+    required String fileId,
+    required DeltaManifest manifest,
+    required DeltaPlan plan,
+    required File outputFile,
+    required Future<List<int>?> Function(int blockIndex) readReusedBlock,
+    DateTime Function()? clock,
+  }) async {
+    _validateJournal(journal: journal, fileId: fileId, manifest: manifest);
+    final fileAssembly = await FileDeltaAssembly.create(
+      manifest: manifest,
+      plan: plan,
+      outputFile: outputFile,
+      readReusedBlock: readReusedBlock,
+    );
+    final receiver = PipelineReceiver._(
+      session: session,
+      journal: journal,
+      fileId: fileId,
+      fileAssembly: fileAssembly,
+      clock: clock ?? DateTime.now,
+    );
+    for (final index in plan.reusedBlocks) {
+      journal.markBlockVerified(fileId, index, now: receiver._clock());
+    }
+    return receiver;
+  }
+
+  /// Opens one authenticated envelope and journals only a block that passed
+  /// AEAD, position-bound hash, and manifest content-hash verification.
   Future<bool> acceptEnvelope(List<int> envelopeBytes) async {
     final SealedBlockEnvelope envelope;
     try {
@@ -726,22 +767,39 @@ class PipelineReceiver {
     } catch (_) {
       return false;
     }
-    final accepted = await assembly.acceptBlock(
-      envelope.blockIndex,
-      plaintext,
-    );
+    final accepted = fileAssembly != null
+        ? await fileAssembly!.acceptBlock(envelope.blockIndex, plaintext)
+        : await assembly!.acceptBlock(envelope.blockIndex, plaintext);
     if (accepted) {
       journal.markBlockVerified(fileId, envelope.blockIndex, now: _clock());
     }
     return accepted;
   }
 
-  /// Assembled bytes only when every block is present and the Merkle
-  /// root matches; completing the journal follows that verification.
+  /// Small-file in-memory assembly. Use [assembleVerifiedFile] for large files.
   Future<List<int>?> assembleVerified() async {
-    final bytes = await assembly.assembleVerified();
+    final memoryAssembly = assembly;
+    if (memoryAssembly == null) {
+      throw StateError('This receiver is file-backed; use assembleVerifiedFile.');
+    }
+    final bytes = await memoryAssembly.assembleVerified();
     if (bytes != null) journal.tryComplete(now: _clock());
     return bytes;
+  }
+
+  /// Commits journal completion only after the streamed file manifest matches.
+  Future<File?> assembleVerifiedFile() async {
+    final fileAssembly = this.fileAssembly;
+    if (fileAssembly == null) {
+      throw StateError('This receiver is memory-backed; use assembleVerified.');
+    }
+    final file = await fileAssembly.finalizeVerified();
+    if (file != null) journal.tryComplete(now: _clock());
+    return file;
+  }
+
+  Future<void> close() async {
+    await fileAssembly?.close();
   }
 }
 

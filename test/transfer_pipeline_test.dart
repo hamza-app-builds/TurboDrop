@@ -295,6 +295,63 @@ Future<_World> _buildWorld({
 }
 
 void main() {
+  test('pipeline receiver streams verified AEAD blocks to a file', () async {
+    final world = await _buildWorld();
+    final dir = await Directory.systemTemp.createTemp('td-pipeline-file-receiver-');
+    final output = File('${dir.path}/received.bin');
+    addTearDown(() => dir.delete(recursive: true));
+    final held = _heldBytes(world.bytes, const [2, 5]);
+    final journal = TransferSessionJournal(
+      sessionId: 'file-session',
+      peerFingerprint: world.alice.fingerprint,
+      files: [
+        JournalFile(
+          fileId: _fileId,
+          name: 'real.bin',
+          totalBytes: world.bytes.length,
+          blockSize: _blockSize,
+          merkleRootHex: world.manifest.archive.merkleRootHex,
+        ),
+      ],
+      createdAt: DateTime.now(),
+    );
+    final receiver = await PipelineReceiver.prepareToFile(
+      session: world.receiver.session,
+      journal: journal,
+      fileId: _fileId,
+      manifest: world.manifest,
+      plan: world.plan,
+      outputFile: output,
+      readReusedBlock: (index) async {
+        final start = index * _blockSize;
+        return held.sublist(start, start + world.manifest.blockLength(index));
+      },
+    );
+
+    for (final index in world.plan.missingBlocks) {
+      final start = index * _blockSize;
+      final plaintext = world.bytes.sublist(
+        start,
+        start + world.manifest.blockLength(index),
+      );
+      final sealed = await world.aliceSession.sealChunk(
+        fileId: _fileId,
+        chunkIndex: index,
+        plaintext: plaintext,
+      );
+      expect(
+        await receiver.acceptEnvelope(
+          encodeSealedBlockEnvelope(_fileId, index, sealed),
+        ),
+        isTrue,
+      );
+    }
+    final verifiedFile = await receiver.assembleVerifiedFile();
+    expect(verifiedFile, output);
+    expect(await output.readAsBytes(), world.bytes);
+    expect(journal.state, SessionState.completed);
+  });
+
   test('sendFile streams authenticated blocks from a file-backed source', () async {
     final world = await _buildWorld();
     final directory = await Directory.systemTemp.createTemp('td-pipeline-file-');
