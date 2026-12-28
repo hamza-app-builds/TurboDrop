@@ -273,6 +273,7 @@ class TurboEngine {
       '.webp',
       '.png',
       '.zip',
+      '.tdapp',
       '.rar',
       '.7z',
       '.apk',
