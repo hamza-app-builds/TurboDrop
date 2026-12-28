@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/models.dart';
-import '../core/qr_payload.dart';
 import '../core/themes.dart';
 import '../engine/turbo_engine.dart';
 import '../platform/native_bridge.dart';
@@ -41,6 +40,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
     with WidgetsBindingObserver {
   final TextEditingController _ipController = TextEditingController();
   bool _sendingNow = false;
+  final Set<String> _selectedRecipientIds = <String>{};
   bool _scanningQr = false;
   String? _statusNote;
 
@@ -307,50 +307,42 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
         return;
       }
 
-      final parsed = TurboQrPayload.tryParse(scanned);
-      final peerLabel = parsed?.deviceName ?? c.s.t('الجهاز الآخر', 'Peer');
-
-      // IMMEDIATELY open the SHAREit-style Live Transfer Screen right after QR scan!
-      c.beginSessionForUi(
-        isOutgoing: isSend,
-        peerName: peerLabel,
-        files: isSend ? widget.filesToSend : const [],
-        isConnecting: true,
-        stageMessage: parsed != null && parsed.hasHotspotCredentials
-            ? c.s.t(
-                '📡 جاري الاتصال التلقائي بهوتسبوت ${parsed.hotspotSsid}...',
-                '📡 Auto-joining Hotspot ${parsed.hotspotSsid}...',
-              )
-            : c.s.t(
-                '🔐 جاري المصادقة وبدء النقل مع $peerLabel...',
-                '🔐 Authenticating & starting transfer with $peerLabel...',
-              ),
-      );
-
+      c.clearActiveSessionForPairing();
       setState(() {
         _sendingNow = true;
       });
 
-      // Kick off real pairing & file transfer in parallel while showing TransferSessionScreen!
-      unawaited(
-        c
-            .handleScannedQrPayload(
-              scanned,
-              isSendMode: isSend,
-              filesToSend: widget.filesToSend,
-              vaultToVault: widget.vaultToVault,
-            )
-            .then((outcome) {
-              if (mounted) {
-                setState(() {
-                  _sendingNow = false;
-                  _statusNote = outcome.message;
-                });
-              }
-            }),
+      // The controller validates QR role and token synchronously before it
+      // creates a connecting session. Only open the transfer screen when that
+      // validation succeeded and a real session now exists.
+      final pairingFuture = c.handleScannedQrPayload(
+        scanned,
+        isSendMode: isSend,
+        filesToSend: widget.filesToSend,
+        vaultToVault: widget.vaultToVault,
       );
 
-      await _openLiveTransferSessionScreen();
+      if (c.activeSession != null) {
+        unawaited(
+          pairingFuture.then((outcome) {
+            if (mounted) {
+              setState(() {
+                _sendingNow = false;
+                _statusNote = outcome.message;
+              });
+            }
+          }),
+        );
+        await _openLiveTransferSessionScreen();
+      } else {
+        final outcome = await pairingFuture;
+        if (mounted) {
+          setState(() {
+            _sendingNow = false;
+            _statusNote = outcome.message;
+          });
+        }
+      }
     } finally {
       if (mounted) {
         setState(() {
@@ -401,6 +393,32 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
             }
           }),
     );
+    await _openLiveTransferSessionScreen();
+  }
+
+  Future<void> _sendToSelectedPeers() async {
+    if (_sendingNow || widget.filesToSend.isEmpty) return;
+    final c = widget.controller;
+    final selected = c.peers
+        .where((peer) => _selectedRecipientIds.contains(peer.id))
+        .toList(growable: false);
+    if (selected.length < 2) return;
+    setState(() => _sendingNow = true);
+    final sendFuture = c.sendFilesToPeers(
+      peers: selected,
+      files: widget.filesToSend,
+      vaultToVault: widget.vaultToVault,
+    );
+    unawaited(sendFuture.then((sentCount) {
+      if (!mounted) return;
+      setState(() {
+        _sendingNow = false;
+        _statusNote = c.s.t(
+          'اكتمل $sentCount من ${selected.length * widget.filesToSend.length} عملية نقل إلى الأجهزة المحددة.',
+          'Completed $sentCount of ${selected.length * widget.filesToSend.length} transfers to selected devices.',
+        );
+      });
+    }));
     await _openLiveTransferSessionScreen();
   }
 
@@ -702,7 +720,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
             children: [
               Expanded(
                 child: Text(
-                  '${formatBytes(topTx.transferredBytes)} / ${formatBytes(topTx.totalBytes)} • ⚡ ${topTx.speedMBps.toStringAsFixed(1)} MB/s • ${topTx.peerName}',
+                  '${formatBytes(topTx.transferredBytes)} / ${formatBytes(topTx.totalBytes)} • ⚡ ${topTx.speedMBps.toStringAsFixed(1)} MB/s • ${topTx.peerName}${topTx.isEncrypted ? " • 🔒 AES-256-GCM" : ""}',
                   style: TextStyle(fontSize: 11, color: theme.textSecondary),
                 ),
               ),
@@ -1323,8 +1341,8 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               'Hyper-Turbo (Maximum Overdrive)',
             ),
             subtitle: s.t(
-              '8x مسارات متوازية حقيقية • أولوية 5GHz • شرائح 1MB بأقصى سرعة فعلية',
-              '8x real parallel lanes • 5GHz priority • 1MB chunks max speed',
+              '24 مسار نقل متوازي فعلي • شرائح 1MB • استكمال آمن مع فحص سلامة كل شريحة',
+              '24 real parallel lanes • 1MB chunks • verified chunks and safe resume',
             ),
             accent: theme.primary,
             onTap: () => c.setSpeedProfile(SpeedProfile.hyperTurbo),
@@ -1339,8 +1357,8 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               'Turbo Standard (Balanced)',
             ),
             subtitle: s.t(
-              '4x مسارات متوازية حقيقية • شرائح 512KB سرعة عالية وثبات ممتاز',
-              '4x real parallel lanes • 512KB chunks for high speed & stability',
+              '16 مسار نقل متوازي فعلي • شرائح 768KB • توازن بين السرعة والثبات',
+              '16 real parallel lanes • 768KB chunks for balanced speed and stability',
             ),
             accent: theme.accent,
             onTap: () => c.setSpeedProfile(SpeedProfile.turboStandard),
@@ -1355,8 +1373,8 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               'Eco Background (Cool & Battery Safe)',
             ),
             subtitle: s.t(
-              '1x مسار هادئ • شرائح 256KB مثالي للملفات الطويلة وتقليل الحرارة',
-              '1x steady lane • 256KB chunks with minimal battery & heat',
+              'مساران اقتصاديان • شرائح 256KB • حمل أقل على البطارية والحرارة',
+              '2 efficient lanes • 256KB chunks to reduce battery and thermal load',
             ),
             accent: theme.success,
             onTap: () => c.setSpeedProfile(SpeedProfile.ecoBackground),
@@ -1444,18 +1462,51 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
                   style: TextStyle(fontSize: 11, color: theme.success),
                 ),
                 trailing: isSend
-                    ? FilledButton.icon(
-                        onPressed: _sendingNow
-                            ? null
-                            : () => _sendToPeer(peer),
-                        icon: const Icon(Icons.send_rounded, size: 15),
-                        label: Text(
-                          s.t('إرسال ⚡', 'Send ⚡'),
-                          style: const TextStyle(fontSize: 12),
-                        ),
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Checkbox(
+                            value: _selectedRecipientIds.contains(peer.id),
+                            onChanged: _sendingNow
+                                ? null
+                                : (selected) {
+                                    setState(() {
+                                      if (selected == true) {
+                                        _selectedRecipientIds.add(peer.id);
+                                      } else {
+                                        _selectedRecipientIds.remove(peer.id);
+                                      }
+                                    });
+                                  },
+                          ),
+                          FilledButton.icon(
+                            onPressed: _sendingNow ? null : () => _sendToPeer(peer),
+                            icon: const Icon(Icons.send_rounded, size: 15),
+                            label: Text(
+                              s.t('إرسال ⚡', 'Send ⚡'),
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
                       )
                     : Icon(Icons.check_circle_rounded, color: theme.success),
               ),
+          ],
+          if (isSend && _selectedRecipientIds.length >= 2) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _sendingNow ? null : _sendToSelectedPeers,
+                icon: const Icon(Icons.groups_rounded),
+                label: Text(
+                  s.t(
+                    'إرسال إلى ${_selectedRecipientIds.length} أجهزة معاً',
+                    'Send to ${_selectedRecipientIds.length} devices together',
+                  ),
+                ),
+              ),
+            ),
           ],
           if (isSend) ...[
             const SizedBox(height: 8),

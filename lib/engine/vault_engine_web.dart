@@ -3,7 +3,7 @@ import 'dart:typed_data';
 import 'vault_engine.dart';
 import 'vault_engine_stub.dart';
 
-VaultEngineDelegate createVaultEngineDelegate() => _WebVaultEngine();
+VaultEngineDelegate createVaultEngineDelegate({VaultMasterKeyStore? keyStore}) => _WebVaultEngine();
 
 class _WebVaultEngine implements VaultEngineDelegate {
   final List<VaultEntry> _entries = [];

@@ -1,5 +1,6 @@
 import 'dart:async';
 import '../core/models.dart';
+import 'multi_recipient_scheduler.dart';
 import 'turbo_engine.dart';
 
 abstract class TurboEnginePlatform {
@@ -39,6 +40,12 @@ abstract class TurboEnginePlatform {
     String sessionToken = '',
   });
 
+  Future<String?> redeemPairingTicket(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+  });
+
   Future<bool> notifySessionStart({
     required PeerDevice peer,
     required String sessionId,
@@ -52,14 +59,19 @@ abstract class TurboEnginePlatform {
     required String fileName,
     required String senderName,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
+    MultiRecipientChunkDispatcher? scheduleChunk,
+    String? schedulerSessionId,
+    String? transferIdOverride,
   });
 
   Future<int> pullQueuedFilesFromPeer({
     required PeerDevice peer,
     required String destinationFolder,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
     void Function(List<SessionManifestFile> manifest)? onManifestLoaded,
@@ -147,6 +159,13 @@ class _StubEngine implements TurboEnginePlatform {
   }) async => null;
 
   @override
+  Future<String?> redeemPairingTicket(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+  }) async => null;
+
+  @override
   Future<bool> notifySessionStart({
     required PeerDevice peer,
     required String sessionId,
@@ -161,8 +180,12 @@ class _StubEngine implements TurboEnginePlatform {
     required String fileName,
     required String senderName,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
+    MultiRecipientChunkDispatcher? scheduleChunk,
+    String? schedulerSessionId,
+    String? transferIdOverride,
   }) async {
     return const RealSendResult(
       success: false,
@@ -175,6 +198,7 @@ class _StubEngine implements TurboEnginePlatform {
     required PeerDevice peer,
     required String destinationFolder,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
     void Function(List<SessionManifestFile> manifest)? onManifestLoaded,

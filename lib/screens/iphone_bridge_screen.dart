@@ -110,11 +110,11 @@ class _IphoneBridgeScreenState extends State<IphoneBridgeScreen> {
         final r = c.hardwareReadiness;
         final ip = c.effectiveLocalIp;
         final port = c.webDropStatus.port;
-        final token = c.webDropStatus.sessionToken;
+        final ticket = c.webDropStatus.pairingTicket;
         final safariUrl = TurboQrPayload.buildIphoneBridgeUrl(
           ip: ip,
           port: port,
-          token: token,
+          ticket: ticket,
         );
         final wifiQr = r.hotspotActive
             ? TurboQrPayload.buildWifiQr(

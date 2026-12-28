@@ -4,13 +4,51 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'vault_engine.dart';
 import 'vault_engine_stub.dart';
 
-VaultEngineDelegate createVaultEngineDelegate() => _IoVaultEngine();
+VaultEngineDelegate createVaultEngineDelegate({VaultMasterKeyStore? keyStore}) =>
+    _IoVaultEngine(keyStore: keyStore);
+
+class _FlutterSecureVaultMasterKeyStore implements VaultMasterKeyStore {
+  static const _storageKey = 'turbodrop.vault.master-key.v1';
+  static const _storage = FlutterSecureStorage(
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.first_unlock_this_device,
+    ),
+  );
+
+  @override
+  Future<Uint8List?> readKey() async {
+    final encoded = await _storage.read(key: _storageKey);
+    if (encoded == null) return null;
+    final key = base64Decode(encoded);
+    if (key.length != 32) {
+      throw const FormatException('Stored vault master key has invalid length.');
+    }
+    return Uint8List.fromList(key);
+  }
+
+  @override
+  Future<void> writeKey(Uint8List key) async {
+    if (key.length != 32) {
+      throw ArgumentError.value(key.length, 'key.length', 'Expected 32 bytes');
+    }
+    await _storage.write(key: _storageKey, value: base64Encode(key));
+  }
+
+  @override
+  Future<void> deleteKey() => _storage.delete(key: _storageKey);
+}
 
 class _IoVaultEngine implements VaultEngineDelegate {
+  _IoVaultEngine({VaultMasterKeyStore? keyStore})
+      : _keyStore = keyStore ?? _FlutterSecureVaultMasterKeyStore();
+
+  final VaultMasterKeyStore _keyStore;
+  Uint8List? _vaultMasterKey;
   final Random _rng = Random.secure();
   Directory? _rootDir;
   HttpServer? _streamServer;
@@ -31,6 +69,25 @@ class _IoVaultEngine implements VaultEngineDelegate {
     }
     _rootDir = dir;
 
+    // Fail closed if secure storage is unavailable. Never fall back to a PIN-only
+    // key for TDV3 data or silently replace a missing device master key.
+    final storedMasterKey = await _keyStore.readKey();
+    if (storedMasterKey == null) {
+      if (await _containsV3VaultData(dir)) {
+        throw StateError(
+          'Vault master key is missing while TDV3 data exists; restore the key or use recovery.',
+        );
+      }
+      final generated = TurboVaultCipher.randomBytes(32);
+      await _keyStore.writeKey(generated);
+      _vaultMasterKey = generated;
+    } else {
+      if (storedMasterKey.length != 32) {
+        throw const FormatException('Vault master key must be 32 bytes.');
+      }
+      _vaultMasterKey = Uint8List.fromList(storedMasterKey);
+    }
+
     // Guarantee `.nomedia` exists so Android MediaStore NEVER indexes Vault files!
     final noMedia = File('${dir.path}${Platform.pathSeparator}.nomedia');
     if (!await noMedia.exists()) {
@@ -48,6 +105,24 @@ class _IoVaultEngine implements VaultEngineDelegate {
     }
 
     await _ensureStreamServer();
+  }
+
+  Future<bool> _containsV3VaultData(Directory dir) async {
+    await for (final entity in dir.list(followLinks: false)) {
+      if (entity is! File) continue;
+      if (!entity.path.endsWith('.tdv') &&
+          !entity.path.endsWith('.tdv2')) {
+        continue;
+      }
+      final raf = await entity.open();
+      try {
+        final header = await raf.read(4);
+        if (TurboVaultCipher.isV3Header(header)) return true;
+      } finally {
+        await raf.close();
+      }
+    }
+    return false;
   }
 
   File get _authFile =>
@@ -143,6 +218,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
       final plain = await TurboVaultCipher.decryptBytes(
         containerBytes: enc,
         pin: pin,
+        deviceKey: _vaultMasterKey,
       );
       final raw = jsonDecode(utf8.decode(plain)) as List<dynamic>;
       for (final item in raw) {
@@ -165,7 +241,11 @@ class _IoVaultEngine implements VaultEngineDelegate {
     final plain = Uint8List.fromList(
       utf8.encode(jsonEncode(_entries.map((e) => e.toJson()).toList())),
     );
-    final enc = await TurboVaultCipher.encryptBytes(plainBytes: plain, pin: pin);
+    final enc = await TurboVaultCipher.encryptBytes(
+      plainBytes: plain,
+      pin: pin,
+      deviceKey: _vaultMasterKey,
+    );
     await _indexFile(decoyMode).writeAsBytes(enc, flush: true);
   }
 
@@ -210,12 +290,20 @@ class _IoVaultEngine implements VaultEngineDelegate {
     }
 
     final raf = await encFile.open();
+    var burnAfterSuccessfulFullRead = false;
+    final pinForBurn = _activePin;
+    final decoyForBurn = _activeDecoy;
     try {
       final headerBytes = await raf.read(TurboVaultCipher.headerLength);
       final meta = TurboVaultCipher.parseHeader(headerBytes);
       final totalLen = meta.plainLength;
+      final fileSecret = TurboVaultCipher.vaultSecret(
+        pin: _activePin,
+        formatVersion: meta.formatVersion,
+        deviceKey: _vaultMasterKey,
+      );
       final fileKey = await TurboVaultCipher.deriveKey(
-        secret: _activePin,
+        secret: fileSecret,
         salt: meta.salt,
       );
 
@@ -289,12 +377,16 @@ class _IoVaultEngine implements VaultEngineDelegate {
       }
       await req.response.flush();
 
-      // Real Burn-After-View enforcement on media streams once final byte is served!
-      if (entry.burnAfterView && end >= totalLen - 1) {
-        Future<void>.delayed(const Duration(seconds: 2), () {
-          shredEntry(entry.id, pin: _activePin, decoyMode: _activeDecoy);
-        });
-      }
+      // A Range request that happens to include the final byte can be a seek,
+      // not a completed viewing session. Burn only after a successful full-body
+      // GET (no Range header) has been closed successfully.
+      burnAfterSuccessfulFullRead =
+          VaultPlaybackPolicy.shouldBurnAfterSuccessfulRead(
+        enabled: entry.burnAfterView,
+        method: req.method,
+        rangeHeader: range,
+        totalLength: totalLen,
+      );
     } on SecretBoxAuthenticationError {
       req.response.statusCode = HttpStatus.unauthorized;
     } catch (_) {
@@ -302,6 +394,11 @@ class _IoVaultEngine implements VaultEngineDelegate {
     } finally {
       await raf.close();
       await req.response.close();
+      if (burnAfterSuccessfulFullRead) {
+        Future<void>.delayed(const Duration(seconds: 2), () {
+          shredEntry(entry.id, pin: pinForBurn, decoyMode: decoyForBurn);
+        });
+      }
     }
   }
 
@@ -348,7 +445,15 @@ class _IoVaultEngine implements VaultEngineDelegate {
     final baseNonce8 = TurboVaultCipher.randomBytes(
       TurboVaultCipher.baseNonceLength,
     );
-    final fileKey = await TurboVaultCipher.deriveKey(secret: pin, salt: salt);
+    final fileSecret = TurboVaultCipher.vaultSecret(
+      pin: pin,
+      formatVersion: 3,
+      deviceKey: _vaultMasterKey,
+    );
+    final fileKey = await TurboVaultCipher.deriveKey(
+      secret: fileSecret,
+      salt: salt,
+    );
     final dst = _entryFile(id);
     final totalSize = await src.length();
 
@@ -361,6 +466,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
           salt: salt,
           baseNonce8: baseNonce8,
           plainLength: totalSize,
+          formatVersion: 3,
         ),
       );
       if (totalSize == 0) {
@@ -427,6 +533,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
     final enc = await TurboVaultCipher.encryptBytes(
       plainBytes: plainBytes,
       pin: pin,
+      deviceKey: _vaultMasterKey,
     );
     await _entryFile(id).writeAsBytes(enc, flush: true);
 
@@ -459,6 +566,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
       return await TurboVaultCipher.decryptBytes(
         containerBytes: enc,
         pin: pin,
+        deviceKey: _vaultMasterKey,
       );
     } catch (_) {
       return null;
@@ -487,17 +595,39 @@ class _IoVaultEngine implements VaultEngineDelegate {
 
     final dir = Directory(destinationDir);
     if (!await dir.exists()) await dir.create(recursive: true);
-    final outFile = File(
-      '${dir.path}${Platform.pathSeparator}${entry.fileName}',
-    );
 
+    // Treat vault metadata as untrusted when choosing a filesystem path.
+    final requestedName = entry.fileName.replaceAll(String.fromCharCode(92), '/').split('/').last.trim();
+    final safeName = requestedName
+        .replaceAll(RegExp(r'[\x00-\x1F<>:"/\\|?*]'), '_')
+        .replaceAll(RegExp(r'^\.+'), '')
+        .trim();
+    if (safeName.isEmpty) return null;
+    final dot = safeName.lastIndexOf('.');
+    final stem = dot > 0 ? safeName.substring(0, dot) : safeName;
+    final extension = dot > 0 ? safeName.substring(dot) : '';
+    var outputName = safeName;
+    var suffix = 2;
+    var outFile = File('${dir.path}${Platform.pathSeparator}$outputName');
+    while (await outFile.exists() || await Directory(outFile.path).exists()) {
+      outputName = '$stem ($suffix)$extension';
+      suffix++;
+      outFile = File('${dir.path}${Platform.pathSeparator}$outputName');
+    }
+
+    final tempFile = File('${outFile.path}.tdrestore-${_rng.nextInt(1 << 32)}.tmp');
     final raf = await encFile.open();
-    final sink = outFile.openWrite(mode: FileMode.write);
+    final sink = tempFile.openWrite(mode: FileMode.write);
     try {
       final headerBytes = await raf.read(TurboVaultCipher.headerLength);
       final meta = TurboVaultCipher.parseHeader(headerBytes);
+      final fileSecret = TurboVaultCipher.vaultSecret(
+        pin: pin,
+        formatVersion: meta.formatVersion,
+        deviceKey: _vaultMasterKey,
+      );
       final fileKey = await TurboVaultCipher.deriveKey(
-        secret: pin,
+        secret: fileSecret,
         salt: meta.salt,
       );
 
@@ -511,6 +641,9 @@ class _IoVaultEngine implements VaultEngineDelegate {
         final encChunk = await raf.read(
           expectedPlain + TurboVaultCipher.macLength,
         );
+        if (encChunk.length != expectedPlain + TurboVaultCipher.macLength) {
+          throw const FormatException('Vault entry is truncated.');
+        }
         final plain = await TurboVaultCipher.decryptChunk(
           encChunkWithMac: encChunk,
           key: fileKey,
@@ -522,11 +655,16 @@ class _IoVaultEngine implements VaultEngineDelegate {
         chunkIdx++;
       }
       await sink.flush();
+      await sink.close();
+      if (await outFile.exists()) {
+        throw const FileSystemException('Restore destination already exists.');
+      }
+      await tempFile.rename(outFile.path);
       return outFile.path;
     } catch (_) {
       try {
         await sink.close();
-        if (await outFile.exists()) await outFile.delete();
+        if (await tempFile.exists()) await tempFile.delete();
       } catch (_) {}
       return null;
     } finally {
@@ -537,8 +675,9 @@ class _IoVaultEngine implements VaultEngineDelegate {
     }
   }
 
-  /// Full-file cryptographic shred: overwrites ENTIRE encrypted file with
-  /// random bytes + zeros before unlinking so recovery tools cannot reconstruct it.
+  /// Best-effort logical overwrite before unlinking. Flash storage controllers,
+  /// wear-leveling, snapshots, and backups can retain old physical blocks; this
+  /// operation is NOT a guarantee of secure erasure.
   @override
   Future<void> shredEntry(
     String entryId, {
@@ -549,7 +688,7 @@ class _IoVaultEngine implements VaultEngineDelegate {
     if (await f.exists()) {
       try {
         final len = await f.length();
-        final raf = await f.open(mode: FileMode.writeOnlyAppend);
+        final raf = await f.open(mode: FileMode.writeOnly);
         try {
           await raf.setPosition(0);
           final wipeBuf = Uint8List(256 * 1024);
@@ -575,5 +714,9 @@ class _IoVaultEngine implements VaultEngineDelegate {
   @override
   Future<void> dispose() async {
     await _streamServer?.close(force: true);
+    _vaultMasterKey?.fillRange(0, _vaultMasterKey!.length, 0);
+    _vaultMasterKey = null;
+    _activePin = '';
+    _sessionToken = '';
   }
 }

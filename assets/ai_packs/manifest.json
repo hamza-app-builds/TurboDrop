@@ -1,31 +1,57 @@
 {
-  "engine": "TurboDrop On-Device AI Suite",
-  "version": "1.0.0",
+  "engine": "TurboDrop On-Device Tools",
+  "version": "1.1.0",
   "offline": true,
   "packs": [
     {
       "id": "core_turbo_ai",
+      "execution": "deterministic_heuristics",
+      "modelBacked": false,
       "bundledInLite": true,
       "bundledInUltra": true,
-      "modules": ["auto_tuner", "link_medic", "apk_shield", "clone_doctor", "predictive_drop", "smart_compat"]
+      "modules": [
+        "auto_tuner",
+        "link_medic",
+        "apk_permission_review",
+        "command_routing"
+      ]
     },
     {
       "id": "vision_pack",
-      "bundledInLite": false,
+      "execution": "tesseract_lstm",
+      "modelBacked": true,
+      "modelFile": "assets/tessdata/ara.traineddata",
+      "languages": [
+        "ara"
+      ],
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "maxImageBytes": 20971520,
+      "bundledInLite": true,
       "bundledInUltra": true,
-      "modules": ["face_pick", "smart_redact", "photo_cleaner", "ocr_ar_en"]
-    },
-    {
-      "id": "audio_doc_pack",
-      "bundledInLite": false,
-      "bundledInUltra": true,
-      "modules": ["doc_summarizer", "local_stt", "offline_translate"]
-    },
-    {
-      "id": "neural_shrink_pack",
-      "bundledInLite": false,
-      "bundledInUltra": true,
-      "modules": ["perceptual_video_shrink", "heic_transcoder"]
+      "modules": [
+        "ocr_ar"
+      ]
     }
+  ],
+  "notBundled": [
+    "face_detection",
+    "face_embeddings",
+    "english_ocr",
+    "scanned_pdf_indexing",
+    "document_summarization",
+    "speech_to_text",
+    "offline_translation",
+    "perceptual_video_compression",
+    "heic_transcoding",
+    "arabic_semantic_search",
+    "ml_kit_models_unverified",
+    "mobilefacenet",
+    "efficientnet_lite",
+    "mini_clip",
+    "whisper",
+    "arabic_embedding_model"
   ]
 }

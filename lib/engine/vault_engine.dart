@@ -5,10 +5,29 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 
 import 'vault_engine_stub.dart';
+import 'vault_master_key_store.dart';
+
+export 'vault_master_key_store.dart';
 import 'vault_engine_stub.dart'
     if (dart.library.io) 'vault_engine_io.dart'
     if (dart.library.js_interop) 'vault_engine_web.dart'
     as impl;
+
+
+/// Pure policy for burn-after-view. A media seek/range request is not a
+/// completed viewing session; only a full-body GET is eligible.
+class VaultPlaybackPolicy {
+  static bool shouldBurnAfterSuccessfulRead({
+    required bool enabled,
+    required String method,
+    required String? rangeHeader,
+    required int totalLength,
+  }) =>
+      enabled &&
+      method.toUpperCase() == 'GET' &&
+      rangeHeader == null &&
+      totalLength > 0;
+}
 
 enum VaultMediaKind { image, video, audio, document }
 
@@ -104,6 +123,7 @@ class VaultAuthConfig {
 ///   writing plaintext to disk, while rejecting any single-bit tampering or wrong PIN!
 class TurboVaultCipher {
   static const List<int> magicV2 = [0x54, 0x44, 0x56, 0x32]; // "TDV2"
+  static const List<int> magicV3 = [0x54, 0x44, 0x56, 0x33]; // "TDV3"
   static const int saltLength = 16;
   static const int baseNonceLength = 8;
   static const int headerLength = 36; // 4 magic + 16 salt + 8 baseNonce + 8 plainLen
@@ -174,30 +194,65 @@ class TurboVaultCipher {
     required Uint8List salt,
     required Uint8List baseNonce8,
     required int plainLength,
+    int formatVersion = 2,
   }) {
+    final magic = switch (formatVersion) {
+      2 => magicV2,
+      3 => magicV3,
+      _ => throw ArgumentError.value(formatVersion, 'formatVersion'),
+    };
     final header = Uint8List(headerLength);
-    header.setRange(0, 4, magicV2);
+    header.setRange(0, 4, magic);
     header.setRange(4, 20, salt);
     header.setRange(20, 28, baseNonce8);
     ByteData.sublistView(header, 28, 36).setUint64(0, plainLength, Endian.big);
     return header;
   }
 
-  static ({Uint8List salt, Uint8List baseNonce8, int plainLength}) parseHeader(
+  static bool _matchesMagic(Uint8List header, List<int> magic) {
+    if (header.length < magic.length) return false;
+    for (var i = 0; i < magic.length; i++) {
+      if (header[i] != magic[i]) return false;
+    }
+    return true;
+  }
+
+  static bool isV3Header(Uint8List header) => _matchesMagic(header, magicV3);
+
+  static ({int formatVersion, Uint8List salt, Uint8List baseNonce8, int plainLength}) parseHeader(
     Uint8List header,
   ) {
     if (header.length < headerLength) {
-      throw const FormatException('Invalid TDV2 vault header (too short)');
+      throw const FormatException('Invalid vault header (too short)');
     }
-    for (var i = 0; i < 4; i++) {
-      if (header[i] != magicV2[i]) {
-        throw const FormatException('Invalid TDV2 vault magic bytes');
-      }
+    final isV2 = _matchesMagic(header, magicV2);
+    final isV3 = _matchesMagic(header, magicV3);
+    if (!isV2 && !isV3) {
+      throw const FormatException('Invalid vault magic bytes');
     }
     final salt = Uint8List.fromList(header.sublist(4, 20));
     final baseNonce8 = Uint8List.fromList(header.sublist(20, 28));
     final plainLen = ByteData.sublistView(header, 28, 36).getUint64(0, Endian.big);
-    return (salt: salt, baseNonce8: baseNonce8, plainLength: plainLen);
+    return (
+      formatVersion: isV3 ? 3 : 2,
+      salt: salt,
+      baseNonce8: baseNonce8,
+      plainLength: plainLen,
+    );
+  }
+
+  /// Combines the user PIN with a random 256-bit platform-protected device key.
+  /// TDV2 remains PIN-only for backwards compatibility; TDV3 requires both.
+  static String vaultSecret({
+    required String pin,
+    required int formatVersion,
+    Uint8List? deviceKey,
+  }) {
+    if (formatVersion == 2) return pin;
+    if (formatVersion != 3 || deviceKey == null || deviceKey.length != 32) {
+      throw StateError('TDV3 requires the original platform vault master key.');
+    }
+    return 'TurboDropVault/v3\u0000$pin\u0000${base64Encode(deviceKey)}';
   }
 
   /// Encrypts one plaintext chunk with AES-256-GCM + chunk index AAD binding
@@ -249,14 +304,22 @@ class TurboVaultCipher {
   static Future<Uint8List> encryptBytes({
     required Uint8List plainBytes,
     required String pin,
+    Uint8List? deviceKey,
   }) async {
+    final formatVersion = deviceKey == null ? 2 : 3;
     final salt = randomBytes(saltLength);
     final baseNonce8 = randomBytes(baseNonceLength);
-    final key = await deriveKey(secret: pin, salt: salt);
+    final secret = vaultSecret(
+      pin: pin,
+      formatVersion: formatVersion,
+      deviceKey: deviceKey,
+    );
+    final key = await deriveKey(secret: secret, salt: salt);
     final header = buildHeader(
       salt: salt,
       baseNonce8: baseNonce8,
       plainLength: plainBytes.length,
+      formatVersion: formatVersion,
     );
     final builder = BytesBuilder(copy: false)..add(header);
     if (plainBytes.isEmpty) {
@@ -294,9 +357,15 @@ class TurboVaultCipher {
   static Future<Uint8List> decryptBytes({
     required Uint8List containerBytes,
     required String pin,
+    Uint8List? deviceKey,
   }) async {
     final meta = parseHeader(containerBytes);
-    final key = await deriveKey(secret: pin, salt: meta.salt);
+    final secret = vaultSecret(
+      pin: pin,
+      formatVersion: meta.formatVersion,
+      deviceKey: deviceKey,
+    );
+    final key = await deriveKey(secret: secret, salt: meta.salt);
     final builder = BytesBuilder(copy: false);
     var offset = headerLength;
     var chunkIdx = 0;
@@ -368,7 +437,8 @@ class TurboVaultCipher {
 }
 
 class VaultEngine {
-  VaultEngine() : _delegate = impl.createVaultEngineDelegate();
+  VaultEngine({VaultMasterKeyStore? keyStore})
+      : _delegate = impl.createVaultEngineDelegate(keyStore: keyStore);
 
   final VaultEngineDelegate _delegate;
 

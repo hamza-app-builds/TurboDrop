@@ -1,7 +1,7 @@
 import 'models.dart';
 
 /// Bi-directional Authenticated QR Pairing Payload shared between Sender & Receiver.
-/// Encodes direct LAN/Hotspot IP, port, cryptographic per-session token (`tok`),
+/// Encodes direct LAN/Hotspot IP, port, one-use 60-second pairing ticket,
 /// optional LocalOnlyHotspot SSID/password, device name, role, speed profile, and vault flag.
 class TurboQrPayload {
   const TurboQrPayload({
@@ -11,6 +11,7 @@ class TurboQrPayload {
     required this.role,
     required this.speedProfile,
     this.sessionToken = '',
+    this.pairingTicket = '',
     this.hotspotSsid = '',
     this.hotspotPassword = '',
     this.vaultToVault = false,
@@ -21,7 +22,9 @@ class TurboQrPayload {
   final String deviceName;
   final String role;
   final SpeedProfile speedProfile;
+  /// Legacy-only compatibility field; newly encoded QR codes never include it.
   final String sessionToken;
+  final String pairingTicket;
   final String hotspotSsid;
   final String hotspotPassword;
   final bool vaultToVault;
@@ -36,7 +39,7 @@ class TurboQrPayload {
       'name': deviceName,
       'role': role,
       'mode': _encodeSpeed(speedProfile),
-      if (sessionToken.isNotEmpty) 'tok': sessionToken,
+      if (pairingTicket.isNotEmpty) 'ticket': pairingTicket,
       if (hotspotSsid.isNotEmpty) 'ssid': hotspotSsid,
       if (hotspotPassword.isNotEmpty) 'pass': hotspotPassword,
       if (vaultToVault) 'vault': '1',
@@ -65,9 +68,9 @@ class TurboQrPayload {
   static String buildIphoneBridgeUrl({
     required String ip,
     required int port,
-    required String token,
+    required String ticket,
   }) {
-    return 'http://$ip:$port/ios?token=${Uri.encodeQueryComponent(token)}';
+    return 'http://$ip:$port/ios?ticket=${Uri.encodeQueryComponent(ticket)}';
   }
 
   static TurboQrPayload? tryParse(String raw) {
@@ -78,10 +81,12 @@ class TurboQrPayload {
     final ipMatch = RegExp(
       r'^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?$',
     ).firstMatch(trimmed);
-    if (ipMatch != null) {
+    if (ipMatch != null && _isValidIpv4(ipMatch.group(1)!)) {
+      final rawPort = int.tryParse(ipMatch.group(2) ?? '') ?? 53318;
+      if (rawPort < 1 || rawPort > 65535) return null;
       return TurboQrPayload(
         ip: ipMatch.group(1)!,
-        port: int.tryParse(ipMatch.group(2) ?? '') ?? 53318,
+        port: rawPort,
         deviceName: 'TurboDrop Peer',
         role: 'receive',
         speedProfile: SpeedProfile.hyperTurbo,
@@ -96,9 +101,16 @@ class TurboQrPayload {
       if (ip.isEmpty) return null;
       final port = int.tryParse(uri.queryParameters['port'] ?? '') ?? 53318;
       final name = (uri.queryParameters['name'] ?? 'TurboDrop Peer').trim();
-      final role = (uri.queryParameters['role'] ?? 'receive').trim();
+      final role = (uri.queryParameters['role'] ?? '').trim();
+      if (role != 'send' && role != 'receive') return null;
+      final parsedPort = int.tryParse(uri.queryParameters['port'] ?? '');
+      if (parsedPort == null || parsedPort < 1 || parsedPort > 65535) {
+        return null;
+      }
+      if (!_isValidIpv4(ip)) return null;
       final mode = _decodeSpeed(uri.queryParameters['mode'] ?? '');
       final tok = (uri.queryParameters['tok'] ?? '').trim();
+      final ticket = (uri.queryParameters['ticket'] ?? '').trim();
       final ssid = (uri.queryParameters['ssid'] ?? '').trim();
       final pass = (uri.queryParameters['pass'] ?? '').trim();
       final vault = uri.queryParameters['vault'] == '1';
@@ -106,16 +118,17 @@ class TurboQrPayload {
         ip: ip,
         port: port,
         deviceName: name.isEmpty ? 'TurboDrop Peer' : name,
-        role: role == 'send' ? 'send' : 'receive',
+        role: role,
         speedProfile: mode,
         sessionToken: tok,
+        pairingTicket: ticket,
         hotspotSsid: ssid,
         hotspotPassword: pass,
         vaultToVault: vault,
       );
     }
 
-    // Also support scanning a plain http://<ip>:<port>/ios?token=... URL!
+    // Support the new one-use ticket URL and legacy token URLs during migration.
     if ((uri.scheme == 'http' || uri.scheme == 'https') &&
         uri.host.isNotEmpty) {
       return TurboQrPayload(
@@ -125,10 +138,24 @@ class TurboQrPayload {
         role: 'receive',
         speedProfile: SpeedProfile.hyperTurbo,
         sessionToken: (uri.queryParameters['token'] ?? '').trim(),
+        pairingTicket: (uri.queryParameters['ticket'] ?? '').trim(),
       );
     }
 
     return null;
+  }
+
+
+  static bool _isValidIpv4(String value) {
+    final parts = value.split('.');
+    if (parts.length != 4) return false;
+    for (final part in parts) {
+      final octet = int.tryParse(part);
+      if (octet == null || octet < 0 || octet > 255 || part.isEmpty) {
+        return false;
+      }
+    }
+    return true;
   }
 
   static String _encodeSpeed(SpeedProfile profile) => switch (profile) {

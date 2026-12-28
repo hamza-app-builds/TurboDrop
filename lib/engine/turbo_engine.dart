@@ -1,5 +1,6 @@
 import 'dart:async';
 import '../core/models.dart';
+import 'multi_recipient_scheduler.dart';
 import 'turbo_engine_stub.dart';
 import 'turbo_engine_stub.dart'
     if (dart.library.io) 'turbo_engine_io.dart'
@@ -14,6 +15,7 @@ class WebDropStatus {
     required this.port,
     required this.receivedFilesCount,
     this.sessionToken = '',
+    this.pairingTicket = '',
   });
 
   final bool isRunning;
@@ -22,10 +24,11 @@ class WebDropStatus {
   final int port;
   final int receivedFilesCount;
   final String sessionToken;
+  final String pairingTicket;
 
-  String get iphoneBridgeUrl => sessionToken.isEmpty
+  String get iphoneBridgeUrl => pairingTicket.isEmpty
       ? 'http://$localIp:$port/ios'
-      : 'http://$localIp:$port/ios?token=$sessionToken';
+      : 'http://$localIp:$port/ios?ticket=$pairingTicket';
 }
 
 class IncomingWebFile {
@@ -51,6 +54,7 @@ class RealTransferProgress {
     required this.transferId,
     required this.fileName,
     required this.peerName,
+    this.peerId = '',
     required this.transferredBytes,
     required this.totalBytes,
     required this.speedMBps,
@@ -60,11 +64,13 @@ class RealTransferProgress {
     this.paused = false,
     this.failed = false,
     this.errorMessage,
+    this.isEncrypted = false,
   });
 
   final String transferId;
   final String fileName;
   final String peerName;
+  final String peerId;
   final int transferredBytes;
   final int totalBytes;
   final double speedMBps;
@@ -74,6 +80,7 @@ class RealTransferProgress {
   final bool paused;
   final bool failed;
   final String? errorMessage;
+  final bool isEncrypted;
 
   double get progress =>
       totalBytes <= 0 ? 0.0 : (transferredBytes / totalBytes).clamp(0.0, 1.0);
@@ -178,6 +185,12 @@ class TurboEngine {
     String sessionToken = '',
   }) => _delegate.probePeerByIp(ip, port: port, sessionToken: sessionToken);
 
+  Future<String?> redeemPairingTicket(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+  }) => _delegate.redeemPairingTicket(ip, port: port, ticket: ticket);
+
   Future<bool> notifySessionStart({
     required PeerDevice peer,
     required String sessionId,
@@ -196,22 +209,31 @@ class TurboEngine {
     required String fileName,
     required String senderName,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
+    MultiRecipientChunkDispatcher? scheduleChunk,
+    String? schedulerSessionId,
+    String? transferIdOverride,
   }) => _delegate.sendRealFileToPeer(
     peer: peer,
     filePath: filePath,
     fileName: fileName,
     senderName: senderName,
     speedProfile: speedProfile,
+    maxParallelStreams: maxParallelStreams,
     vaultToVault: vaultToVault,
     onProgress: onProgress,
+    scheduleChunk: scheduleChunk,
+    schedulerSessionId: schedulerSessionId,
+    transferIdOverride: transferIdOverride,
   );
 
   Future<int> pullQueuedFilesFromPeer({
     required PeerDevice peer,
     required String destinationFolder,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
     void Function(List<SessionManifestFile> manifest)? onManifestLoaded,
@@ -219,6 +241,7 @@ class TurboEngine {
     peer: peer,
     destinationFolder: destinationFolder,
     speedProfile: speedProfile,
+    maxParallelStreams: maxParallelStreams,
     vaultToVault: vaultToVault,
     onProgress: onProgress,
     onManifestLoaded: onManifestLoaded,
