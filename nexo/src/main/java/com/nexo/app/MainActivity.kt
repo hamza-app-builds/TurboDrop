@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.media.MediaPlayer
 import android.net.Uri
@@ -489,11 +490,36 @@ class MainActivity : Activity() {
             MediaKind.DOCUMENT -> "▤"
             else -> "↗"
         }
+        val coverImage = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = rounded(AdaptiveThemes.detect(item).accent, 16)
+            contentDescription = "غلاف ${item.title}"
+        }
+        cover.addView(coverImage, FrameLayout.LayoutParams(-1, -1))
         cover.addView(TextView(this).apply {
             text = symbol; textSize = 42f; gravity = Gravity.CENTER
             setTextColor(AdaptiveThemes.detect(item).onAccent)
             typeface = Typeface.DEFAULT_BOLD
+            alpha = if (item.coverUrl.isBlank()) 1f else 0.16f
         }, FrameLayout.LayoutParams(-1, -1))
+        if (item.coverUrl.startsWith("https://")) {
+            executor.execute {
+                try {
+                    val connection = URL(item.coverUrl).openConnection().apply {
+                        connectTimeout = 10000
+                        readTimeout = 12000
+                        setRequestProperty("User-Agent", "NEXO/1.1 Android")
+                    }
+                    val options = BitmapFactory.Options().apply { inSampleSize = 2 }
+                    val bitmap = connection.getInputStream().use {
+                        BitmapFactory.decodeStream(it, null, options)
+                    }
+                    if (bitmap != null) runOnUiThread {
+                        if (coverImage.parent != null) coverImage.setImageBitmap(bitmap)
+                    }
+                } catch (_: Exception) { }
+            }
+        }
         cover.addView(TextView(this).apply {
             text = "NEXO  •  ${AdaptiveThemes.detect(item).name}"
             textSize = 10f; setTextColor(AdaptiveThemes.detect(item).onAccent)
@@ -953,7 +979,8 @@ class MainActivity : Activity() {
                                 status = if (kind == MediaKind.LINK_ONLY) "اكتشاف — افتح المصدر" else "جاهز للتحميل من الناشر",
                                 source = NexoCore.hostOf(sourceUrl) + if (pageUrl != url) " • $pageUrl" else "",
                                 rights = NexoCore.rightsFor(kind, downloadUrl.isNotBlank()),
-                                language = language, section = section
+                                language = language, section = section,
+                                coverUrl = NexoCore.resolveUrl(sourceUrl, e.image)
                             ))
                             added++
                         }
