@@ -61,5 +61,5 @@ abstract class VaultEngineDelegate {
   Future<void> dispose();
 }
 
-VaultEngineDelegate createVaultEngineDelegate() =>
+VaultEngineDelegate createVaultEngineDelegate({VaultMasterKeyStore? keyStore}) =>
     throw UnsupportedError('VaultEngine requires IO or Web platform.');

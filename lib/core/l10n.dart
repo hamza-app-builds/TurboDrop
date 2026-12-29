@@ -25,12 +25,12 @@ class S {
   // Speed profiles
   String get speedHyperTitle => t('تربو التربو 🔥', 'Hyper-Turbo 🔥');
   String get speedHyperDesc => t(
-    '16 قناة متوازية + 5GHz مباشر + تجميع لحظي للملفات الصغيرة',
-    '16 parallel streams + 5GHz Direct + micro-file bundling',
+    'حتى 20 مسارًا تطبيقيًا متزامنًا (طلبات نقل، ليست قنوات راديو مستقلة)',
+    'Up to 20 concurrent application lanes (transfer requests, not independent radio channels)',
   );
   String get speedTurboTitle => t('تربو قياسي ⚡', 'Turbo Standard ⚡');
   String get speedTurboDesc =>
-      t('8 قنوات متوازية متوازنة للأداء والحرارة', '8 balanced parallel streams');
+      t('حتى 16 مسارًا تطبيقيًا متزامنًا متوازنًا للأداء والحرارة', 'Up to 16 concurrent application lanes, balanced for performance and heat');
   String get speedEcoTitle => t('اقتصادي هادئ 🌿', 'Eco Background 🌿');
   String get speedEcoDesc =>
       t('نقل في الخلفية بأقل استهلاك للبطارية', 'Low-power background transfer');

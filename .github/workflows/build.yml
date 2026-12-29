@@ -1,0 +1,66 @@
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Run ID of the build-all-platforms workflow whose platform artifacts should be verified"
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  verify-checksums:
+    name: Verify platform artifact checksums
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run_id }}
+
+      - name: Verify SHA-256 checksums for every platform artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          checksum_files=(
+            "release-assets/TurboDrop-Android-SHA256SUMS/TurboDrop-Android-SHA256SUMS.txt"
+            "release-assets/TurboDrop-Windows-SHA256SUMS/TurboDrop-Windows-SHA256SUMS.txt"
+            "release-assets/TurboDrop-Linux-SHA256SUMS/TurboDrop-Linux-SHA256SUMS.txt"
+            "release-assets/TurboDrop-Web-SHA256SUMS/TurboDrop-Web-SHA256SUMS.txt"
+          )
+          for checksum_file in "${checksum_files[@]}"; do
+            if [ ! -s "$checksum_file" ]; then
+              echo "::error::Missing or empty checksum file: $checksum_file"
+              exit 1
+            fi
+          done
+
+          # Android APKs are uploaded as separate artifacts from their checksums.
+          android_dir="$(mktemp -d)"
+          cp release-assets/TurboDrop-Android-*/TurboDrop-*.apk "$android_dir"/
+          (
+            cd "$android_dir"
+            sha256sum -c "$GITHUB_WORKSPACE/release-assets/TurboDrop-Android-SHA256SUMS/TurboDrop-Android-SHA256SUMS.txt"
+          )
+
+          (
+            cd release-assets/TurboDrop-Windows
+            sha256sum -c ../TurboDrop-Windows-SHA256SUMS/TurboDrop-Windows-SHA256SUMS.txt
+          )
+          (
+            cd release-assets/TurboDrop-Linux
+            sha256sum -c ../TurboDrop-Linux-SHA256SUMS/TurboDrop-Linux-SHA256SUMS.txt
+          )
+          (
+            cd release-assets/TurboDrop-Web
+            sha256sum -c ../TurboDrop-Web-SHA256SUMS/TurboDrop-Web-SHA256SUMS.txt
+          )
+
+          echo "SHA-256 verification passed for every platform artifact."

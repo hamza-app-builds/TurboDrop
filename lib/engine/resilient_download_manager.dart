@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:cryptography/cryptography.dart';
+
 /// IEEE 802.3 CRC32 (matches ZIP/APK/RAR checksums) in pure Dart.
 class Crc32 {
   static final Uint32List _table = _buildTable();
@@ -128,9 +130,18 @@ class ArchiveIntegrityValidator {
   }) async {
     if (!await file.exists()) return false;
     final len = await file.length();
-    if (len <= 0) return false;
-    if (expectedSize != null && expectedSize > 0 && len != expectedSize) {
+    if (len < 0) return false;
+    if (expectedSize != null && len != expectedSize) {
       return false;
+    }
+    // A genuinely empty payload is valid; only archive-structure checks
+    // below may still reject it under an explicit archive extension.
+    if (len == 0) {
+      final lower = file.path.toLowerCase();
+      return !(lower.endsWith('.zip') ||
+          lower.endsWith('.apk') ||
+          lower.endsWith('.xapk') ||
+          lower.endsWith('.tdapp'));
     }
 
     final lower = file.path.toLowerCase();
@@ -139,6 +150,7 @@ class ArchiveIntegrityValidator {
         lower.endsWith('.apk') ||
         lower.endsWith('.xapk') ||
         lower.endsWith('.ipa') ||
+        lower.endsWith('.tdapp') ||
         lower.endsWith('.jar') ||
         lower.endsWith('.tdpart');
 
@@ -160,7 +172,8 @@ class ArchiveIntegrityValidator {
       final explicitArchive =
           lower.endsWith('.zip') ||
           lower.endsWith('.apk') ||
-          lower.endsWith('.xapk');
+          lower.endsWith('.xapk') ||
+          lower.endsWith('.tdapp');
       if (!isPkHeader && !explicitArchive) return true;
       if (!isPkHeader && explicitArchive) return false;
 
@@ -192,20 +205,42 @@ class ArchiveIntegrityValidator {
 /// 5. Exponential-backoff auto-reconnect on dropped Wi-Fi / 4G / TCP reset.
 /// 6. Full-file CRC32 + ZIP/APK EOCD structural verification before atomic rename.
 class ResilientDownloadManager {
+  Future<File> _availableDestination(File requested) async {
+    if (!await requested.exists()) return requested;
+    final name = requested.uri.pathSegments.last;
+    final dot = name.lastIndexOf('.');
+    final stem = dot > 0 ? name.substring(0, dot) : name;
+    final extension = dot > 0 ? name.substring(dot) : '';
+    var suffix = 1;
+    File candidate;
+    do {
+      candidate = File(
+        '${requested.parent.path}${Platform.pathSeparator}$stem (${suffix++})$extension',
+      );
+    } while (await candidate.exists());
+    return candidate;
+  }
+
   ResilientDownloadManager({
     this.chunkSizeBytes = 1024 * 1024, // 1 MB chunks for fast 4G recovery
     this.maxRetriesPerChunk = 6,
     this.retryBaseDelay = const Duration(milliseconds: 300),
-  });
+    int maxParallelChunks = 24,
+  }) : maxParallelChunks = max(1, min(maxParallelChunks, 32));
 
   final int chunkSizeBytes;
   final int maxRetriesPerChunk;
   final Duration retryBaseDelay;
 
+  /// Maximum simultaneous, independently verified HTTP byte-range requests.
+  /// Hyper-Turbo defaults to 24; callers may lower it for battery/thermal limits.
+  final int maxParallelChunks;
+
   final Map<String, bool> _pausedFlags = {};
   final Map<String, bool> _cancelledFlags = {};
 
   void pause(String id) => _pausedFlags[id] = true;
+  void resume(String id) => _pausedFlags[id] = false;
   void cancel(String id) => _cancelledFlags[id] = true;
 
   Future<ResilientDownloadSnapshot> download({
@@ -214,6 +249,9 @@ class ResilientDownloadManager {
     required String destinationDir,
     String? fileName,
     String? expectedShaOrCrc32,
+    Map<String, String> requestHeaders = const {},
+    Future<List<int>> Function(int chunkIndex, List<int> wireBytes)?
+    decryptChunk,
     void Function(ResilientDownloadSnapshot snapshot)? onProgress,
   }) async {
     _pausedFlags[id] = false;
@@ -231,7 +269,10 @@ class ResilientDownloadManager {
       await dir.create(recursive: true);
     }
 
-    final finalFile = File('${dir.path}${Platform.pathSeparator}$resolvedName');
+    final requestedFile = File(
+      '${dir.path}${Platform.pathSeparator}$resolvedName',
+    );
+    final finalFile = await _availableDestination(requestedFile);
     final partFile = File('${finalFile.path}.tdpart');
     final metaFile = File('${finalFile.path}.tdmeta.json');
 
@@ -285,26 +326,38 @@ class ResilientDownloadManager {
 
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15)
-      ..idleTimeout = const Duration(seconds: 20);
+      ..idleTimeout = const Duration(seconds: 20)
+      ..maxConnectionsPerHost = maxParallelChunks + 2;
 
     try {
       // Step 1: Probe metadata via HEAD (with retry).
       int totalBytes = -1;
       String? serverEtag;
       bool supportsRange = false;
+      // Keep query parameters (including signed URL tokens) in the resource
+      // identity; fragments are not sent in HTTP requests.
+      final sourceIdentityDigest = await Sha256().hash(
+        utf8.encode(uri.replace(fragment: '').toString()),
+      );
+      // Persist only a digest, never a signed URL or query-string credential.
+      final sourceIdentity = sourceIdentityDigest.bytes
+          .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+          .join();
 
       for (var attempt = 0; attempt < maxRetriesPerChunk; attempt++) {
         try {
           final headReq = await client.headUrl(uri);
           headReq.headers.set(HttpHeaders.userAgentHeader, 'TurboDrop/1.1');
+          requestHeaders.forEach(headReq.headers.set);
           final headRes = await headReq.close();
           await headRes.drain<void>();
 
           if (headRes.statusCode >= 200 && headRes.statusCode < 400) {
             totalBytes = headRes.contentLength;
-            serverEtag =
-                headRes.headers.value(HttpHeaders.etagHeader) ??
-                headRes.headers.value(HttpHeaders.lastModifiedHeader);
+            // ETag is the only accepted resume validator. Last-Modified
+            // is intentionally not mixed into this field because it has
+            // different semantics and can change independently.
+            serverEtag = headRes.headers.value(HttpHeaders.etagHeader);
             final acceptRanges =
                 headRes.headers.value(HttpHeaders.acceptRangesHeader) ?? '';
             supportsRange =
@@ -321,18 +374,24 @@ class ResilientDownloadManager {
       List<ChunkCheckpoint> chunks = [];
       if (supportsRange && totalBytes > 0) {
         var canReuse = false;
-        if (await metaFile.exists() && await partFile.exists()) {
+        if (await metaFile.exists()) {
           try {
-            final saved =
-                jsonDecode(await metaFile.readAsString())
-                    as Map<String, dynamic>;
+            final saved = jsonDecode(
+              await metaFile.readAsString(),
+            ) as Map<String, dynamic>;
             final savedTotal = saved['totalBytes'] as int?;
+            final savedSource = saved['sourceIdentity']?.toString();
             final savedEtag = saved['etag']?.toString();
-            final etagMatches =
-                serverEtag == null ||
-                savedEtag == null ||
+            final sourceMatches = savedSource == sourceIdentity;
+            // Missing validators and legacy manifests are never safe resume
+            // points, even when the reported file size happens to match.
+            final validatorMatches =
+                serverEtag != null &&
+                serverEtag.isNotEmpty &&
+                savedEtag != null &&
+                savedEtag.isNotEmpty &&
                 savedEtag == serverEtag;
-            if (savedTotal == totalBytes && etagMatches) {
+            if (savedTotal == totalBytes && sourceMatches && validatorMatches) {
               chunks = (saved['chunks'] as List<dynamic>)
                   .map(
                     (e) => ChunkCheckpoint.fromJson(e as Map<String, dynamic>),
@@ -365,7 +424,13 @@ class ResilientDownloadManager {
               ),
             );
           }
-          await _saveManifest(metaFile, totalBytes, serverEtag, chunks);
+          await _saveManifest(
+            metaFile,
+            totalBytes,
+            serverEtag,
+            sourceIdentity,
+            chunks,
+          );
         }
 
         return await _runChunkedDownload(
@@ -377,13 +442,21 @@ class ResilientDownloadManager {
           finalFile: finalFile,
           totalBytes: totalBytes,
           serverEtag: serverEtag,
+          sourceIdentity: sourceIdentity,
           chunks: chunks,
           expectedChecksum: expectedShaOrCrc32,
+          requestHeaders: requestHeaders,
+          decryptChunk: decryptChunk,
           onRetryIncrement: () => retriesCount++,
           onChunkRepaired: () => repairedChunks++,
           emit: emit,
         );
       } else {
+        if (decryptChunk != null) {
+          throw const HttpException(
+            'Encrypted peer downloads require verified HTTP Range support.',
+          );
+        }
         // Fallback single-stream atomic download with auto-retry if server
         // does not support HTTP Range.
         return await _runFallbackAtomicDownload(
@@ -393,6 +466,7 @@ class ResilientDownloadManager {
           finalFile: finalFile,
           expectedSize: totalBytes > 0 ? totalBytes : null,
           expectedChecksum: expectedShaOrCrc32,
+          requestHeaders: requestHeaders,
           onRetryIncrement: () => retriesCount++,
           emit: emit,
         );
@@ -421,8 +495,12 @@ class ResilientDownloadManager {
     required File finalFile,
     required int totalBytes,
     required String? serverEtag,
+    required String sourceIdentity,
     required List<ChunkCheckpoint> chunks,
     required String? expectedChecksum,
+    required Map<String, String> requestHeaders,
+    Future<List<int>> Function(int chunkIndex, List<int> wireBytes)?
+    decryptChunk,
     required void Function() onRetryIncrement,
     required void Function() onChunkRepaired,
     required ResilientDownloadSnapshot Function({
@@ -447,174 +525,299 @@ class ResilientDownloadManager {
       await chunkDir.create(recursive: true);
     }
 
-    int doneBytes = 0;
+    // A persisted "completed" flag is not proof that the chunk still exists
+    // or is intact. Revalidate every checkpointed chunk after process restart
+    // before skipping its range; otherwise a deleted/modified staging file could
+    // be assembled into the final download without being fetched again.
+    final expectedChunkCount =
+        (totalBytes + chunkSizeBytes - 1) ~/ chunkSizeBytes;
+    if (chunks.length != expectedChunkCount) {
+      throw const FormatException(
+        'ملف استكمال التحميل غير متوافق مع حجم الملف الحالي.',
+      );
+    }
+
+    var doneBytes = 0;
     for (var i = 0; i < chunks.length; i++) {
-      final c = chunks[i];
-      final cf = File('${chunkDir.path}${Platform.pathSeparator}chunk_${c.index}.bin');
-      if (c.completed && await cf.exists()) {
-        final expectedLen = c.endByte - c.startByte + 1;
-        final existing = await cf.readAsBytes();
-        if (existing.length == expectedLen &&
-            (c.crc32Hex.isEmpty || Crc32.hex(existing) == c.crc32Hex)) {
-          doneBytes += expectedLen;
-          continue;
+      final checkpoint = chunks[i];
+      final expectedStart = i * chunkSizeBytes;
+      final expectedEnd = min(
+        expectedStart + chunkSizeBytes - 1,
+        totalBytes - 1,
+      );
+      if (checkpoint.index != i ||
+          checkpoint.startByte != expectedStart ||
+          checkpoint.endByte != expectedEnd) {
+        throw const FormatException('بيانات شرائح الاستكمال غير صالحة.');
+      }
+      if (!checkpoint.completed) continue;
+
+      final chunkFile = File(
+        '${chunkDir.path}${Platform.pathSeparator}chunk_${checkpoint.index}.bin',
+      );
+      final expectedLength = checkpoint.endByte - checkpoint.startByte + 1;
+      var chunkIsValid = false;
+      try {
+        final stat = await chunkFile.stat();
+        if (stat.type == FileSystemEntityType.file &&
+            stat.size == expectedLength) {
+          final actualCrc = Crc32.hex(await chunkFile.readAsBytes());
+          chunkIsValid =
+              checkpoint.crc32Hex.isNotEmpty &&
+              actualCrc == checkpoint.crc32Hex.toUpperCase();
         }
-        // Existing chunk was damaged on disk — mark incomplete to auto-repair!
+      } on FileSystemException {
+        chunkIsValid = false;
+      } on FormatException {
+        chunkIsValid = false;
+      }
+
+      if (chunkIsValid) {
+        doneBytes += expectedLength;
+      } else {
+        onChunkRepaired();
         chunks[i] = ChunkCheckpoint(
-          index: c.index,
-          startByte: c.startByte,
-          endByte: c.endByte,
+          index: checkpoint.index,
+          startByte: checkpoint.startByte,
+          endByte: checkpoint.endByte,
           completed: false,
           crc32Hex: '',
         );
-        onChunkRepaired();
+        if (await chunkFile.exists()) await chunkFile.delete();
       }
+    }
+    await _saveManifest(
+      metaFile,
+      totalBytes,
+      serverEtag,
+      sourceIdentity,
+      chunks,
+    );
+
+    // Fetch independent ranges concurrently. Each chunk is written to its own
+    // staging file, fsynced, CRC-checked, then checkpointed before it is counted.
+    // Manifest writes are serialized so simultaneous lanes cannot overwrite a
+    // newer checkpoint with an older snapshot.
+    var manifestQueue = Future<void>.value();
+    Future<void> persistManifest() {
+      final snapshot = List<ChunkCheckpoint>.from(chunks);
+      manifestQueue = manifestQueue.then(
+        (_) => _saveManifest(
+          metaFile,
+          totalBytes,
+          serverEtag,
+          sourceIdentity,
+          snapshot,
+        ),
+      );
+      return manifestQueue;
     }
 
     final sw = Stopwatch()..start();
     var bytesThisSession = 0;
 
-    for (var i = 0; i < chunks.length; i++) {
-      if (_cancelledFlags[id] == true) {
-        return emit(
-          state: DownloadState.failed,
-          totalBytes: totalBytes,
-          downloadedBytes: doneBytes,
-          speedMBps: 0,
-          etag: serverEtag,
-          ar: 'تم إلغاء التحميل.',
-          en: 'Download cancelled.',
-        );
+    // Work-stealing lanes: a finished lane immediately takes the next
+    // missing chunk instead of idling at a batch barrier behind the
+    // slowest lane (the old behaviour on lossy hotspots).
+    final pending = chunks.where((chunk) => !chunk.completed).toList();
+    var nextPending = 0;
+    var lastSpeedBytes = 0;
+    var lastSpeedMs = sw.elapsedMilliseconds;
+    var rollingSpeedMBps = 0.0;
+
+    double measureRollingSpeed() {
+      final nowMs = sw.elapsedMilliseconds;
+      final deltaBytes = bytesThisSession - lastSpeedBytes;
+      final deltaMs = nowMs - lastSpeedMs;
+      if (deltaBytes > 0 && deltaMs >= 120) {
+        final instant = (deltaBytes / (1024 * 1024)) / (deltaMs / 1000.0);
+        rollingSpeedMBps = rollingSpeedMBps <= 0
+            ? instant
+            : rollingSpeedMBps * 0.55 + instant * 0.45;
+        lastSpeedBytes = bytesThisSession;
+        lastSpeedMs = nowMs;
       }
-      if (_pausedFlags[id] == true) {
-        return emit(
-          state: DownloadState.paused,
-          totalBytes: totalBytes,
-          downloadedBytes: doneBytes,
-          speedMBps: 0,
-          etag: serverEtag,
-          ar: 'تم الإيقاف المؤقت — جميع الشرائح المكتملة محفوظة ومؤمّنة للاستكمال.',
-          en: 'Paused — all verified chunks checkpointed safely for instant resume.',
-        );
-      }
+      return rollingSpeedMBps;
+    }
 
-      final c = chunks[i];
-      if (c.completed) continue;
-
-      final expectedLen = c.endByte - c.startByte + 1;
-      final cf = File('${chunkDir.path}${Platform.pathSeparator}chunk_${c.index}.bin');
-      var chunkOk = false;
-
-      for (var attempt = 0; attempt < maxRetriesPerChunk; attempt++) {
-        try {
-          final req = await client.getUrl(uri);
-          req.headers.set(HttpHeaders.userAgentHeader, 'TurboDrop/1.1');
-          req.headers.set(
-            HttpHeaders.rangeHeader,
-            'bytes=${c.startByte}-${c.endByte}',
-          );
-          if (serverEtag != null && serverEtag.isNotEmpty) {
-            req.headers.set('If-Range', serverEtag);
-          }
-
-          final res = await req.close();
-
-          // Detect ETag/file change mid-download (server returns 200 instead of 206).
-          if (res.statusCode == HttpStatus.ok && c.startByte > 0) {
-            await res.drain<void>();
-            throw const HttpException(
-              'Server returned 200 instead of 206 (ETag changed mid-download)',
-            );
-          }
-          if (res.statusCode != HttpStatus.partialContent &&
-              res.statusCode != HttpStatus.ok) {
-            await res.drain<void>();
-            throw HttpException('Unexpected HTTP ${res.statusCode}');
-          }
-
-          final serverChunkCrc =
-              res.headers.value('x-chunk-crc32')?.toUpperCase();
-          final builder = BytesBuilder(copy: false);
-          await for (final data in res) {
-            builder.add(data);
-          }
-          final bytes = builder.takeBytes();
-
-          // Strict length check prevents silent truncation!
-          if (bytes.length != expectedLen) {
-            onChunkRepaired();
-            throw HttpException(
-              'Truncated chunk ${c.index}: got ${bytes.length}/$expectedLen bytes',
-            );
-          }
-
-          // Strict per-chunk CRC32 check if provided by TurboDrop server!
-          final actualCrc = Crc32.hex(bytes);
-          if (serverChunkCrc != null &&
-              serverChunkCrc.isNotEmpty &&
-              serverChunkCrc != actualCrc) {
-            onChunkRepaired();
-            throw HttpException(
-              'Corrupted chunk ${c.index} CRC mismatch ($actualCrc != $serverChunkCrc)',
-            );
-          }
-
-          // Write chunk atomically and update checkpoint manifest.
-          await cf.writeAsBytes(bytes, flush: true);
-          chunks[i] = ChunkCheckpoint(
-            index: c.index,
-            startByte: c.startByte,
-            endByte: c.endByte,
-            completed: true,
-            crc32Hex: actualCrc,
-          );
-          await _saveManifest(metaFile, totalBytes, serverEtag, chunks);
-
-          doneBytes += expectedLen;
-          bytesThisSession += expectedLen;
-          final elapsedSec = max(sw.elapsedMilliseconds / 1000.0, 0.05);
-          final speedMBps = (bytesThisSession / (1024 * 1024)) / elapsedSec;
-
+    Future<void> laneWorker() async {
+      while (true) {
+        if (_cancelledFlags[id] == true) return;
+        if (_pausedFlags[id] == true) {
           emit(
-            state: DownloadState.downloading,
-            totalBytes: totalBytes,
-            downloadedBytes: doneBytes,
-            speedMBps: speedMBps,
-            etag: serverEtag,
-            ar: 'جاري التحميل الآمن (${i + 1}/${chunks.length} شريحة سليمة CRC32)...',
-            en: 'Resilient download (${i + 1}/${chunks.length} CRC32-verified chunks)...',
-          );
-
-          chunkOk = true;
-          break;
-        } catch (err) {
-          onRetryIncrement();
-          emit(
-            state: DownloadState.reconnecting,
+            state: DownloadState.paused,
             totalBytes: totalBytes,
             downloadedBytes: doneBytes,
             speedMBps: 0,
             etag: serverEtag,
-            ar: 'انقطع الاتصال أو شريحة تالفة — إعادة المحاولة تلقائياً للشريحة #${c.index + 1} (${attempt + 1}/$maxRetriesPerChunk)...',
-            en: 'Connection drop/corrupt chunk — auto-retrying chunk #${c.index + 1} (${attempt + 1}/$maxRetriesPerChunk)...',
-            err: err.toString(),
+            ar: 'متوقف مؤقتًا — الشرائح السليمة محفوظة. اضغط استكمال للمتابعة.',
+            en: 'Paused — verified chunks are safely checkpointed. Resume to continue.',
           );
-          await Future<void>.delayed(retryBaseDelay * (attempt + 1));
+          while (_pausedFlags[id] == true && _cancelledFlags[id] != true) {
+            await Future<void>.delayed(const Duration(milliseconds: 180));
+          }
+          if (_cancelledFlags[id] == true) return;
+        }
+        if (nextPending >= pending.length) return;
+        final c = pending[nextPending++];
+        final expectedLen = c.endByte - c.startByte + 1;
+        final cf = File(
+          '${chunkDir.path}${Platform.pathSeparator}chunk_${c.index}.bin',
+        );
+        var chunkOk = false;
+
+        for (var attempt = 0; attempt < maxRetriesPerChunk; attempt++) {
+          if (_cancelledFlags[id] == true) return;
+          try {
+            final req = await client.getUrl(uri);
+            req.headers.set(HttpHeaders.userAgentHeader, 'TurboDrop/1.1');
+            requestHeaders.forEach(req.headers.set);
+            req.headers.set(
+              HttpHeaders.rangeHeader,
+              'bytes=${c.startByte}-${c.endByte}',
+            );
+            if (serverEtag != null && serverEtag.isNotEmpty) {
+              req.headers.set('If-Range', serverEtag);
+            }
+
+            final res = await req.close().timeout(const Duration(seconds: 20));
+            if (res.statusCode == HttpStatus.gone) {
+              await res.drain<void>();
+              throw const HttpException('Transfer cancelled by sender.');
+            }
+            if (res.statusCode != HttpStatus.partialContent) {
+              await res.drain<void>();
+              throw HttpException('Unexpected HTTP ${res.statusCode}');
+            }
+
+            final contentRange = res.headers.value(
+              HttpHeaders.contentRangeHeader,
+            );
+            final rangeMatch = contentRange == null
+                ? null
+                : RegExp(r'^bytes (\d+)-(\d+)/(\d+)$').firstMatch(contentRange);
+            if (rangeMatch == null ||
+                int.tryParse(rangeMatch.group(1)!) != c.startByte ||
+                int.tryParse(rangeMatch.group(2)!) != c.endByte ||
+                int.tryParse(rangeMatch.group(3)!) != totalBytes) {
+              await res.drain<void>();
+              throw HttpException(
+                'Invalid Content-Range for chunk ${c.index}: $contentRange',
+              );
+            }
+
+            final responseEtag = res.headers.value(HttpHeaders.etagHeader);
+            if (serverEtag != null &&
+                (responseEtag == null || responseEtag != serverEtag)) {
+              await res.drain<void>();
+              throw const HttpException(
+                'Missing or changed resource validator during ranged transfer',
+              );
+            }
+            final serverChunkCrc = res.headers
+                .value('x-chunk-crc32')
+                ?.toUpperCase();
+            final builder = BytesBuilder(copy: false);
+            await for (final data in res.timeout(const Duration(seconds: 30))) {
+              builder.add(data);
+              if (builder.length > expectedLen + 28) {
+                throw HttpException(
+                  'Oversized chunk ${c.index}: ${builder.length} bytes',
+                );
+              }
+            }
+            final wireBytes = builder.takeBytes();
+            final bytes = decryptChunk == null
+                ? wireBytes
+                : await decryptChunk(c.index, wireBytes);
+
+            if (bytes.length != expectedLen) {
+              onChunkRepaired();
+              throw HttpException(
+                'Truncated chunk ${c.index}: got ${bytes.length}/$expectedLen bytes',
+              );
+            }
+
+            final actualCrc = Crc32.hex(bytes);
+            if (serverChunkCrc != null &&
+                serverChunkCrc.isNotEmpty &&
+                serverChunkCrc != actualCrc) {
+              onChunkRepaired();
+              throw HttpException('Corrupted chunk ${c.index} CRC mismatch');
+            }
+
+            await cf.writeAsBytes(bytes, flush: true);
+            chunks[c.index] = ChunkCheckpoint(
+              index: c.index,
+              startByte: c.startByte,
+              endByte: c.endByte,
+              completed: true,
+              crc32Hex: actualCrc,
+            );
+            doneBytes += expectedLen;
+            bytesThisSession += expectedLen;
+            await persistManifest();
+
+            emit(
+              state: DownloadState.downloading,
+              totalBytes: totalBytes,
+              downloadedBytes: doneBytes,
+              speedMBps: measureRollingSpeed(),
+              etag: serverEtag,
+              ar: 'نقل متوازٍ آمن: ${chunks.where((x) => x.completed).length}/${chunks.length} شريحة سليمة.',
+              en: 'Parallel verified transfer: ${chunks.where((x) => x.completed).length}/${chunks.length} chunks.',
+            );
+            chunkOk = true;
+            break;
+          } catch (err) {
+            if (_cancelledFlags[id] == true) return;
+            if (err.toString().contains('cancelled by sender')) {
+              _cancelledFlags[id] = true;
+              return;
+            }
+            onRetryIncrement();
+            emit(
+              state: DownloadState.reconnecting,
+              totalBytes: totalBytes,
+              downloadedBytes: doneBytes,
+              speedMBps: 0,
+              etag: serverEtag,
+              ar: 'انقطاع أو شريحة تالفة — إعادة المحاولة للشريحة #${c.index + 1} (${attempt + 1}/$maxRetriesPerChunk).',
+              en: 'Connection drop/corrupt chunk — retrying chunk #${c.index + 1} (${attempt + 1}/$maxRetriesPerChunk).',
+              err: err.toString(),
+            );
+            await Future<void>.delayed(retryBaseDelay * (attempt + 1));
+          }
+        }
+
+        if (!chunkOk) {
+          throw HttpException(
+            'Could not complete chunk ${c.index}; verified chunks remain saved for resume.',
+          );
         }
       }
-
-      if (!chunkOk) {
-        return emit(
-          state: DownloadState.failed,
-          totalBytes: totalBytes,
-          downloadedBytes: doneBytes,
-          speedMBps: 0,
-          etag: serverEtag,
-          ar: 'تعذر إكمال الشريحة #${c.index + 1} — الشرائح السليمة محفوظة لاستكمالها عند عودة النت.',
-          en: 'Could not finish chunk #${c.index + 1} — verified chunks saved for later resume.',
-        );
-      }
     }
+
+    if (pending.isNotEmpty) {
+      await Future.wait(
+        List.generate(min(maxParallelChunks, pending.length), (_) {
+          return laneWorker();
+        }),
+      );
+    }
+    if (_cancelledFlags[id] == true) {
+      return emit(
+        state: DownloadState.failed,
+        totalBytes: totalBytes,
+        downloadedBytes: doneBytes,
+        speedMBps: 0,
+        etag: serverEtag,
+        ar: 'تم إلغاء التحميل. الشرائح السليمة محفوظة للاستكمال.',
+        en: 'Download cancelled. Verified chunks are preserved for resume.',
+      );
+    }
+
+    await manifestQueue;
 
     // Step 4: Assemble all verified chunks into atomic `.tdpart`, compute full
     // CRC32, and verify ZIP/APK archive structure BEFORE renaming to final path!
@@ -644,7 +847,10 @@ class ResilientDownloadManager {
       await sink.close();
     }
 
-    final fullCrcHex = rollingCrc.toRadixString(16).padLeft(8, '0').toUpperCase();
+    final fullCrcHex = rollingCrc
+        .toRadixString(16)
+        .padLeft(8, '0')
+        .toUpperCase();
     if (expectedChecksum != null &&
         expectedChecksum.isNotEmpty &&
         expectedChecksum.toUpperCase() != fullCrcHex) {
@@ -678,10 +884,7 @@ class ResilientDownloadManager {
       );
     }
 
-    // Atomic commit: replace destination only after 100% verification passes!
-    if (await finalFile.exists()) {
-      await finalFile.delete();
-    }
+    // Atomic commit to a collision-free path; never silently delete user data.
     await partFile.rename(finalFile.path);
     if (await metaFile.exists()) await metaFile.delete();
     if (await chunkDir.exists()) await chunkDir.delete(recursive: true);
@@ -709,6 +912,7 @@ class ResilientDownloadManager {
     required File finalFile,
     required int? expectedSize,
     required String? expectedChecksum,
+    required Map<String, String> requestHeaders,
     required void Function() onRetryIncrement,
     required ResilientDownloadSnapshot Function({
       required DownloadState state,
@@ -728,6 +932,7 @@ class ResilientDownloadManager {
     for (var attempt = 0; attempt < maxRetriesPerChunk; attempt++) {
       try {
         final req = await client.getUrl(uri);
+        requestHeaders.forEach(req.headers.set);
         final res = await req.close();
         final builder = BytesBuilder(copy: false);
         await for (final chunk in res) {
@@ -753,7 +958,6 @@ class ResilientDownloadManager {
         if (!ok) {
           throw const HttpException('Archive structural check failed');
         }
-        if (await finalFile.exists()) await finalFile.delete();
         await partFile.rename(finalFile.path);
         return emit(
           state: DownloadState.completed,
@@ -779,12 +983,14 @@ class ResilientDownloadManager {
     File metaFile,
     int totalBytes,
     String? etag,
+    String sourceIdentity,
     List<ChunkCheckpoint> chunks,
   ) async {
     await metaFile.writeAsString(
       jsonEncode({
         'totalBytes': totalBytes,
         'etag': etag,
+        'sourceIdentity': sourceIdentity,
         'updatedAt': DateTime.now().toIso8601String(),
         'chunks': chunks.map((c) => c.toJson()).toList(),
       }),

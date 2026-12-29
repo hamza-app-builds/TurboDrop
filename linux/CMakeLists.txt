@@ -9,6 +9,12 @@ set(BINARY_NAME "turbodrop")
 # https://wiki.gnome.org/HowDoI/ChooseApplicationID
 set(APPLICATION_ID "com.turbodrop.turbodrop")
 
+# Pin the PDFium binary used by the printing plugin to its documented
+# Linux x64-compatible release. This avoids relying on the plugin's implicit
+# version/architecture defaults in clean CI environments.
+set(PDFIUM_VERSION "4929" CACHE STRING "" FORCE)
+set(PDFIUM_ARCH "x64" CACHE STRING "" FORCE)
+
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
 cmake_policy(SET CMP0063 NEW)

@@ -3,7 +3,10 @@ import 'package:material_ui/material_ui.dart';
 import '../core/models.dart';
 import '../platform/native_bridge.dart';
 import '../screens/file_browser_screen.dart';
+import '../screens/document_reader_screen.dart';
+import '../screens/image_preview_screen.dart';
 import '../state/app_controller.dart';
+import 'app_icon_image.dart';
 import 'file_thumb.dart';
 
 /// Opens a rich, contextual Action Sheet for any transferred file or folder:
@@ -75,7 +78,14 @@ Future<void> showTransferredFileActionsSheet({
                               fallbackIcon: Icons.image_rounded,
                               color: theme.primary,
                             )
-                          : Icon(
+                          : tx.isApk && filePath.isNotEmpty && !tx.isVaulted
+                              ? AppIconImage(
+                                  apkPath: filePath,
+                                  size: 52,
+                                  fallbackColor: theme.primary,
+                                  borderRadius: 14,
+                                )
+                              : Icon(
                               tx.isVaulted
                                   ? Icons.lock_rounded
                                   : tx.isVideo
@@ -254,8 +264,8 @@ Future<void> showTransferredFileActionsSheet({
                           if (res == 'permission_requested') {
                             showSnack(
                               s.t(
-                                '⚙️ فعّل خيار «السماح بتثبيت التطبيقات» ثم اضغط على الملف مجدداً للتثبيت فوراً!',
-                                '⚙️ Enable "Allow installing apps" then tap the APK again to install!',
+                                '⚙️ أندرويد يطلب إذن «تثبيت تطبيقات غير معروفة» لـTurboDrop لهذا الـAPK فقط، وسيؤكد التثبيت بنفسه. فعّله من الإعدادات ثم اضغط على الملف مجدداً — لا تعطّل Play Protect أو حماية الهاتف.',
+                                '⚙️ Android needs the per-app install permission for this APK only and confirms the install itself. Allow it in Settings, then tap the APK again — do not turn off Play Protect or phone protection.',
                               ),
                             );
                           } else if (res != 'launched') {
@@ -276,6 +286,61 @@ Future<void> showTransferredFileActionsSheet({
                     ),
                     const SizedBox(height: 8),
                   ],
+
+                  // BUILT-IN IMAGE VIEWER
+                  if (filePath.isNotEmpty &&
+                      canOpenImageInBuiltInViewer(tx.fileName) &&
+                      !tx.isVaulted)
+                    _ActionTile(
+                      icon: Icons.image_search_rounded,
+                      color: theme.accent,
+                      title: s.t(
+                        '🖼️ عرض الصورة داخل TurboDrop',
+                        '🖼️ View image in TurboDrop',
+                      ),
+                      subtitle: s.t(
+                        'تكبير وتصغير وفحص الصورة محليًا',
+                        'Zoom and inspect the image locally',
+                      ),
+                      onTap: () async {
+                        Navigator.pop(ctx);
+                        await Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                            builder: (_) => ImagePreviewScreen(
+                              fileName: tx.fileName,
+                              filePath: filePath,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+
+                  // BUILT-IN OFFICE / PDF DOCUMENT READER
+                  if (filePath.isNotEmpty &&
+                      canOpenInBuiltInDocumentReader(tx.fileName))
+                    _ActionTile(
+                      icon: Icons.menu_book_rounded,
+                      color: theme.accent,
+                      title: s.t(
+                        '📖 فتح في قارئ TurboDrop المدمج',
+                        '📖 Open in TurboDrop Document Reader',
+                      ),
+                      subtitle: s.t(
+                        'قراءة وبحث وتكبير ونسخ دون رفع المستند للخارج',
+                        'Read, search, zoom and copy locally',
+                      ),
+                      onTap: () async {
+                        Navigator.pop(ctx);
+                        await Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                            builder: (_) => DocumentReaderScreen(
+                              fileName: tx.fileName,
+                              filePath: filePath,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
 
                   // OPEN FILE WITH SYSTEM / EXTERNAL APP
                   _ActionTile(

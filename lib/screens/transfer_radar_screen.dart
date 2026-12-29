@@ -1,11 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/models.dart';
-import '../core/qr_payload.dart';
 import '../core/themes.dart';
 import '../engine/turbo_engine.dart';
+import '../engine/receiver_transfer_policy.dart';
 import '../platform/native_bridge.dart';
 import '../state/app_controller.dart';
 import '../widgets/file_actions_sheet.dart';
@@ -40,7 +41,9 @@ class TransferRadarScreen extends StatefulWidget {
 class _TransferRadarScreenState extends State<TransferRadarScreen>
     with WidgetsBindingObserver {
   final TextEditingController _ipController = TextEditingController();
+  final TextEditingController _manualQrController = TextEditingController();
   bool _sendingNow = false;
+  final Set<String> _selectedRecipientIds = <String>{};
   bool _scanningQr = false;
   String? _statusNote;
 
@@ -55,12 +58,16 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
   // Auto-open TransferSessionScreen on Receiver when Sender connects!
   late int _lastHandledSessionCounter;
   bool _sessionScreenOpen = false;
+  bool _startedFallbackHotspot = false;
+  final ReceiverConnectionPlan _receiverConnectionPlan =
+      ReceiverConnectionPlan();
 
   void _onControllerChanged() {
     if (!mounted || _sessionScreenOpen) return;
     final c = widget.controller;
     if (c.sessionOpenCounter > _lastHandledSessionCounter &&
         c.activeSession != null) {
+      _receiverConnectionPlan.markConnected();
       _lastHandledSessionCounter = c.sessionOpenCounter;
       _openLiveTransferSessionScreen();
     }
@@ -87,12 +94,23 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
       final c = widget.controller;
       if (widget.mode == TransferRadarMode.send) {
         await c.stageSelectedFilesForWebDrop(widget.filesToSend);
+      } else {
+        // The receiver listener and its QR ticket are available immediately;
+        // complete nearby discovery before exposing QR as the second path.
+        // startReceiveRadar completes a bounded nearby scan before returning.
+        // Keep QR visible; offer hotspot only if this fresh scan found no peer.
+        await c.startReceiveRadar();
+        _receiverConnectionPlan.finishNearbyDiscovery(
+          peersFound: c.lastScanPeers.isNotEmpty,
+        );
       }
       final r = await c.refreshHardwareReadiness();
       if (!mounted) return;
 
-      // Automatically trigger missing permissions & toggles sequentially!
-      if (!r.isReadyForPairing || !r.bluetoothEnabled) {
+      // Pairing wizard covers only what Wi-Fi pairing needs. Storage,
+      // camera and Bluetooth are on-demand features (file browser, QR
+      // scanner tap, Bluetooth invite tap) and are never auto-asked.
+      if (!r.isReadyForPairing) {
         setState(() {
           _autoWizardActive = true;
           _autoWizardCompleted = false;
@@ -132,35 +150,13 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
         final r = await c.refreshHardwareReadiness();
         if (!mounted || !_autoWizardActive) return;
 
-        // 1. Storage Permission (for saving received files / reading send files)
-        if (!r.storageGranted && !_attemptedSteps.contains('storage')) {
-          _attemptedSteps.add('storage');
-          setState(() {
-            _currentWizardLabel = s.t(
-              'خطوة 1/5: تفعيل صلاحية الملفات والوسائط تلقائياً...',
-              'Step 1/5: Enabling Storage & Media permission...',
-            );
-          });
-          _awaitingSettingsResume = true;
-          await c.activateStoragePermission();
-          await Future<void>.delayed(const Duration(milliseconds: 350));
-          final after = await c.refreshHardwareReadiness();
-          // If granted via runtime dialog without leaving app, keep chaining immediately!
-          if (after.storageGranted) {
-            _awaitingSettingsResume = false;
-            continue;
-          }
-          // Otherwise wait for user to come back from Android All-Files Settings
-          return;
-        }
-
-        // 2. Camera, Location & Nearby Devices runtime permissions
+        // 1. Nearby Devices runtime permission (Wi-Fi discovery only)
         if (!r.permissionsGranted && !_attemptedSteps.contains('perms')) {
           _attemptedSteps.add('perms');
           setState(() {
             _currentWizardLabel = s.t(
-              'خطوة 2/5: تفعيل صلاحيات الكاميرا والموقع والأجهزة القريبة...',
-              'Step 2/5: Enabling Camera, Location & Nearby permissions...',
+              'خطوة 1/3: إذن الأجهزة القريبة لاكتشاف الهاتف الآخر عبر الواي فاي...',
+              'Step 1/3: Nearby Devices permission to discover the other phone over Wi-Fi...',
             );
           });
           await c.activateTransferPermissions();
@@ -168,29 +164,15 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
           continue;
         }
 
-        // 3. Bluetooth enable dialog (awaits actual Android dialog result!)
-        if (!r.bluetoothEnabled && !_attemptedSteps.contains('bluetooth')) {
-          _attemptedSteps.add('bluetooth');
-          setState(() {
-            _currentWizardLabel = s.t(
-              'خطوة 3/5: تفعيل البلوتوث تلقائياً...',
-              'Step 3/5: Enabling Bluetooth automatically...',
-            );
-          });
-          await c.activateBluetooth();
-          await Future<void>.delayed(const Duration(milliseconds: 250));
-          continue;
-        }
-
-        // 4. Wi-Fi quick panel (waits for user to close panel & return)
+        // 2. Wi-Fi quick panel (waits for user to close panel & return)
         if (!r.wifiEnabled &&
             !r.hotspotActive &&
             !_attemptedSteps.contains('wifi')) {
           _attemptedSteps.add('wifi');
           setState(() {
             _currentWizardLabel = s.t(
-              'خطوة 4/5: تفعيل الواي فاي (Wi-Fi)...',
-              'Step 4/5: Enabling Wi-Fi...',
+              'خطوة 2/3: تفعيل الواي فاي (Wi-Fi)...',
+              'Step 2/3: Enabling Wi-Fi...',
             );
           });
           _awaitingSettingsResume = true;
@@ -204,13 +186,13 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
           return;
         }
 
-        // 5. Location GPS toggle (required by Android for Hotspot & Nearby)
+        // 3. Location GPS toggle (required by Android for Hotspot & Nearby)
         if (!r.locationEnabled && !_attemptedSteps.contains('location')) {
           _attemptedSteps.add('location');
           setState(() {
             _currentWizardLabel = s.t(
-              'خطوة 5/5: تفعيل الموقع (GPS) لاكتشاف الأجهزة والهوتسبوت...',
-              'Step 5/5: Enabling Location (GPS) for Hotspot & Radar...',
+              'خطوة 3/3: تفعيل الموقع (GPS) لاكتشاف الأجهزة والهوتسبوت...',
+              'Step 3/3: Enabling Location (GPS) for Hotspot & Radar...',
             );
           });
           _awaitingSettingsResume = true;
@@ -243,10 +225,9 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
     });
     final c = widget.controller;
     if (widget.mode == TransferRadarMode.receive) {
-      // Just like SHAREit: if Receive phone is on 4G (no Wi-Fi router),
-      // auto-start LocalOnlyHotspot so QR ALWAYS embeds reachable Hotspot credentials!
-      await c.ensureHotspotActiveIfOffline();
-      await c.startReceiveRadar();
+      // Discovery is the first connection path. QR is already visible as the
+      // second path; a local hotspot is deliberately an explicit last resort.
+      await c.scanRadar();
     } else {
       await c.stageSelectedFilesForWebDrop(widget.filesToSend);
       await c.scanRadar();
@@ -258,8 +239,12 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
     widget.controller.removeListener(_onControllerChanged);
     WidgetsBinding.instance.removeObserver(this);
     _ipController.dispose();
+    _manualQrController.dispose();
     if (widget.mode == TransferRadarMode.receive) {
       widget.controller.stopReceiveRadar();
+      if (_startedFallbackHotspot) {
+        unawaited(NativePlatformBridge.stopLocalHotspot());
+      }
     }
     super.dispose();
   }
@@ -272,17 +257,17 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
     setState(() {
       _scanningQr = true;
       _statusNote = c.s.t(
-        '📷 جاري التحقق من أذونات الكاميرا وفتح كاشف الباركود...',
-        '📷 Checking camera permissions & opening QR scanner...',
+        '📷 الكاميرا تُستخدم لمسح باركود الربط فقط — جاري طلب إذنها وفتح الماسح...',
+        '📷 Camera is used only to scan the pairing QR — requesting it and opening the scanner...',
       );
     });
 
     try {
-      var readiness = await c.refreshHardwareReadiness();
-      if (!readiness.permissionsGranted) {
-        await c.activateTransferPermissions();
-        readiness = await c.refreshHardwareReadiness();
-      }
+      // Camera is asked only here, at QR-scan tap time — never bundled
+      // into pairing. If declined, the scanner still opens and Android
+      // shows its own prompt; manual/IP pairing remains available.
+      await NativePlatformBridge.requestCameraPermission();
+      if (!mounted) return;
 
       final scanned = await NativePlatformBridge.scanQrCode(
         prompt: isSend
@@ -307,50 +292,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
         return;
       }
 
-      final parsed = TurboQrPayload.tryParse(scanned);
-      final peerLabel = parsed?.deviceName ?? c.s.t('الجهاز الآخر', 'Peer');
-
-      // IMMEDIATELY open the SHAREit-style Live Transfer Screen right after QR scan!
-      c.beginSessionForUi(
-        isOutgoing: isSend,
-        peerName: peerLabel,
-        files: isSend ? widget.filesToSend : const [],
-        isConnecting: true,
-        stageMessage: parsed != null && parsed.hasHotspotCredentials
-            ? c.s.t(
-                '📡 جاري الاتصال التلقائي بهوتسبوت ${parsed.hotspotSsid}...',
-                '📡 Auto-joining Hotspot ${parsed.hotspotSsid}...',
-              )
-            : c.s.t(
-                '🔐 جاري المصادقة وبدء النقل مع $peerLabel...',
-                '🔐 Authenticating & starting transfer with $peerLabel...',
-              ),
-      );
-
-      setState(() {
-        _sendingNow = true;
-      });
-
-      // Kick off real pairing & file transfer in parallel while showing TransferSessionScreen!
-      unawaited(
-        c
-            .handleScannedQrPayload(
-              scanned,
-              isSendMode: isSend,
-              filesToSend: widget.filesToSend,
-              vaultToVault: widget.vaultToVault,
-            )
-            .then((outcome) {
-              if (mounted) {
-                setState(() {
-                  _sendingNow = false;
-                  _statusNote = outcome.message;
-                });
-              }
-            }),
-      );
-
-      await _openLiveTransferSessionScreen();
+      await _pairWithQrText(scanned);
     } finally {
       if (mounted) {
         setState(() {
@@ -358,6 +300,51 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
         });
       }
     }
+  }
+
+  /// Single pairing contract for camera scans and the manual fallback:
+  /// the same payload validation, candidate selection, authentication and
+  /// transfer path runs regardless of how the QR text arrived.
+  Future<void> _pairWithQrText(String scanned) async {
+    final c = widget.controller;
+    final isSend = widget.mode == TransferRadarMode.send;
+    c.clearActiveSessionForPairing();
+    setState(() {
+      _sendingNow = true;
+    });
+    final pairingFuture = c.handleScannedQrPayload(
+      scanned,
+      isSendMode: isSend,
+      filesToSend: widget.filesToSend,
+      vaultToVault: widget.vaultToVault,
+    );
+    if (c.activeSession != null) {
+      unawaited(
+        pairingFuture.then((outcome) {
+          if (mounted) {
+            setState(() {
+              _sendingNow = false;
+              _statusNote = outcome.message;
+            });
+          }
+        }),
+      );
+      await _openLiveTransferSessionScreen();
+    } else {
+      final outcome = await pairingFuture;
+      if (mounted) {
+        setState(() {
+          _sendingNow = false;
+          _statusNote = outcome.message;
+        });
+      }
+    }
+  }
+
+  Future<void> _pairManualQr() async {
+    final text = _manualQrController.text.trim();
+    if (text.isEmpty || _sendingNow || _scanningQr) return;
+    await _pairWithQrText(text);
   }
 
   Future<void> _sendToPeer(PeerDevice peer) async {
@@ -400,6 +387,34 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               });
             }
           }),
+    );
+    await _openLiveTransferSessionScreen();
+  }
+
+  Future<void> _sendToSelectedPeers() async {
+    if (_sendingNow || widget.filesToSend.isEmpty) return;
+    final c = widget.controller;
+    final selected = c.peers
+        .where((peer) => _selectedRecipientIds.contains(peer.id))
+        .toList(growable: false);
+    if (selected.length < 2) return;
+    setState(() => _sendingNow = true);
+    final sendFuture = c.sendFilesToPeers(
+      peers: selected,
+      files: widget.filesToSend,
+      vaultToVault: widget.vaultToVault,
+    );
+    unawaited(
+      sendFuture.then((sentCount) {
+        if (!mounted) return;
+        setState(() {
+          _sendingNow = false;
+          _statusNote = c.s.t(
+            'اكتمل $sentCount من ${selected.length * widget.filesToSend.length} عملية نقل إلى الأجهزة المحددة.',
+            'Completed $sentCount of ${selected.length * widget.filesToSend.length} transfers to selected devices.',
+          );
+        });
+      }),
     );
     await _openLiveTransferSessionScreen();
   }
@@ -539,7 +554,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
 
               // While automatic sequential permissions are popping up, wait cleanly
               // before unveiling QR & Radar (with an always-available Skip button!)
-              if (_autoWizardActive && !_autoWizardCompleted) ...[
+              if (_autoWizardActive && !_autoWizardCompleted && isSend) ...[
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
@@ -590,10 +605,15 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
                 ),
               ] else ...[
                 // 2. BI-DIRECTIONAL QR CODE & CAMERA AUTHENTICATION PANEL
+                // Connection path 1: discover peers on the current local network.
+                _buildLiveRadarPanel(c, isSend),
+                const SizedBox(height: 12),
+
+                // Connection path 2: QR pairing remains available if discovery misses.
                 _buildQrAuthenticationPanel(c, readiness, qrData, isSend),
                 const SizedBox(height: 12),
 
-                // 3. TRANSFER SPEED MODES DIRECTLY BELOW AUTHENTICATION PANEL
+                // Transfer speed controls follow pairing choices.
                 _buildSpeedProfileSelector(c, isSend),
                 const SizedBox(height: 12),
 
@@ -617,9 +637,6 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
                       ),
                     ),
                   ),
-
-                // 4. LIVE 5GHz RADAR & MANUAL IP FALLBACK
-                _buildLiveRadarPanel(c, isSend),
               ],
             ],
           ),
@@ -702,7 +719,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
             children: [
               Expanded(
                 child: Text(
-                  '${formatBytes(topTx.transferredBytes)} / ${formatBytes(topTx.totalBytes)} • ⚡ ${topTx.speedMBps.toStringAsFixed(1)} MB/s • ${topTx.peerName}',
+                  '${formatBytes(topTx.transferredBytes)} / ${formatBytes(topTx.totalBytes)} • ⚡ ${topTx.speedMBps.toStringAsFixed(1)} MB/s • ${topTx.peerName}${topTx.isEncrypted ? " • 🔒 AES-256-GCM" : ""}',
                   style: TextStyle(fontSize: 11, color: theme.textSecondary),
                 ),
               ),
@@ -960,9 +977,8 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
-                  color: (allReady ? theme.success : const Color(0xFFFFB020)).withValues(
-                    alpha: 0.16,
-                  ),
+                  color: (allReady ? theme.success : const Color(0xFFFFB020))
+                      .withValues(alpha: 0.16),
                   borderRadius: BorderRadius.circular(99),
                 ),
                 child: Text(
@@ -1001,7 +1017,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               _ActivationChip(
                 theme: theme,
                 icon: Icons.camera_alt_rounded,
-                label: s.t('الكاميرا والأذونات', 'Camera & Perms'),
+                label: s.t('الأجهزة القريبة', 'Nearby Devices'),
                 active: r.permissionsGranted,
                 onTap: c.activateTransferPermissions,
               ),
@@ -1102,10 +1118,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [
-            theme.primary.withValues(alpha: 0.14),
-            theme.surface,
-          ],
+          colors: [theme.primary.withValues(alpha: 0.14), theme.surface],
         ),
         borderRadius: BorderRadius.circular(22),
         border: Border.all(
@@ -1215,9 +1228,144 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
           ),
           const SizedBox(height: 12),
 
-          // REAL ISO-18004 ZXING SCANNABLE QR CODE
-          QrMatrixView(data: qrData, size: 192),
+          if (qrData.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: theme.surfaceElevated,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: theme.primary.withValues(alpha: 0.5)),
+              ),
+              child: Text(
+                s.t(
+                  'لسه مفيش عنوان شبكة حقيقي لعرض QR. وصّل الجهاز بنفس الواي فاي أو شغّل الهوتسبوت، وهيظهر الباركود تلقائيًا.',
+                  'No real LAN address yet, so no QR is shown. Join the same Wi-Fi or start the hotspot and the QR will appear.',
+                ),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  color: theme.textPrimary,
+                ),
+              ),
+            )
+          else
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final qrSize = constraints.maxWidth.clamp(220.0, 272.0);
+                return Center(
+                  child: QrMatrixView(data: qrData, size: qrSize),
+                );
+              },
+            ),
           const SizedBox(height: 10),
+          if (qrData.isNotEmpty)
+            OutlinedButton.icon(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: qrData));
+                if (!mounted) return;
+                setState(() {
+                  _statusNote = s.t(
+                    'تم نسخ رمز الربط. الصقه في الجهاز الآخر لو الكاميرا لم تقرأ الباركود.',
+                    'Pairing code copied. Paste it on the other device if its camera cannot read the QR.',
+                  );
+                });
+              },
+              icon: const Icon(Icons.copy_rounded, size: 16),
+              label: Text(
+                s.t(
+                  'نسخ رمز الربط كبديل يدوي',
+                  'Copy pairing code as manual fallback',
+                ),
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _manualQrController,
+                  minLines: 1,
+                  maxLines: 2,
+                  decoration: InputDecoration(
+                    hintText: s.t(
+                      'الكاميرا مش قارية؟ الصق رمز ربط الجهاز الآخر هنا',
+                      'Camera cannot read it? Paste the other device pairing code here',
+                    ),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonal(
+                onPressed: (_sendingNow || _scanningQr) ? null : _pairManualQr,
+                child: Text(s.t('ربط', 'Pair')),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+
+          if (!isSend &&
+              c.capabilities.osName.startsWith('Android') &&
+              _receiverConnectionPlan.allowHotspotFallback &&
+              c.lastScanPeers.isEmpty &&
+              !r.hotspotActive)
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _sendingNow
+                    ? null
+                    : () async {
+                        if (!_receiverConnectionPlan.startHotspotFallback()) {
+                          return;
+                        }
+                        final info = await c.toggleLocalHotspot();
+                        if (!mounted) return;
+                        if (info.active) _startedFallbackHotspot = true;
+                        setState(() {
+                          _statusNote = info.active
+                              ? s.t(
+                                  'تم تشغيل الشبكة المحلية الاحتياطية. امسح رمز QR المحدث للاتصال بها.',
+                                  'Fallback local hotspot is active. Scan the refreshed QR code to join it.',
+                                )
+                              : (info.error ??
+                                    s.t(
+                                      'تعذر تشغيل الهوتسبوت.',
+                                      'Could not start hotspot.',
+                                    ));
+                        });
+                      },
+                icon: const Icon(Icons.wifi_tethering_rounded),
+                label: Text(
+                  s.t(
+                    'لم يظهر الجهاز؟ تشغيل هوتسبوت احتياطي',
+                    'No device found? Start fallback hotspot',
+                  ),
+                ),
+              ),
+            ),
+          if (!isSend &&
+              c.capabilities.osName.startsWith('Android') &&
+              _receiverConnectionPlan.allowHotspotFallback &&
+              !r.hotspotActive)
+            const SizedBox(height: 8),
+          if (!isSend && c.capabilities.osName.startsWith('iPhone'))
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                s.t(
+                  'على الآيفون: إذا تعذر الاكتشاف عبر الشبكة، فعّل نقطة الاتصال الشخصية من إعدادات iOS يدويًا ثم أعد مسح رمز QR.',
+                  'On iPhone, if local discovery fails, enable Personal Hotspot in iOS Settings manually, then scan the QR again.',
+                ),
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: theme.textSecondary),
+              ),
+            ),
 
           if (r.hotspotActive)
             Container(
@@ -1261,7 +1409,9 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
             ),
           const SizedBox(height: 6),
           SelectableText(
-            'IP: ${c.effectiveLocalIp}:${c.webDropStatus.port}',
+            c.effectiveLocalIp.isEmpty
+                ? s.t('العنوان: لسه غير جاهز', 'Address: not ready yet')
+                : 'IP: ${c.effectiveLocalIp}:${c.webDropStatus.port}',
             style: TextStyle(
               fontWeight: FontWeight.w800,
               fontSize: 12,
@@ -1323,8 +1473,8 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               'Hyper-Turbo (Maximum Overdrive)',
             ),
             subtitle: s.t(
-              '8x مسارات متوازية حقيقية • أولوية 5GHz • شرائح 1MB بأقصى سرعة فعلية',
-              '8x real parallel lanes • 5GHz priority • 1MB chunks max speed',
+              'حتى 20 مسارًا تطبيقيًا متزامنًا (طلبات نقل، ليست قنوات راديو Wi-Fi مستقلة) • شرائح 1MB • استكمال آمن مع فحص سلامة كل شريحة',
+              'Up to 20 concurrent application lanes (transfer requests, not independent Wi-Fi radio channels) • 1MB chunks • verified chunks and safe resume',
             ),
             accent: theme.primary,
             onTap: () => c.setSpeedProfile(SpeedProfile.hyperTurbo),
@@ -1339,8 +1489,8 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               'Turbo Standard (Balanced)',
             ),
             subtitle: s.t(
-              '4x مسارات متوازية حقيقية • شرائح 512KB سرعة عالية وثبات ممتاز',
-              '4x real parallel lanes • 512KB chunks for high speed & stability',
+              'حتى 16 مسارًا تطبيقيًا متزامنًا (طلبات نقل، ليست قنوات راديو مستقلة) • شرائح 768KB • توازن بين السرعة والثبات',
+              'Up to 16 concurrent application lanes (transfer requests, not independent radio channels) • 768KB chunks for balanced speed and stability',
             ),
             accent: theme.accent,
             onTap: () => c.setSpeedProfile(SpeedProfile.turboStandard),
@@ -1355,8 +1505,8 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               'Eco Background (Cool & Battery Safe)',
             ),
             subtitle: s.t(
-              '1x مسار هادئ • شرائح 256KB مثالي للملفات الطويلة وتقليل الحرارة',
-              '1x steady lane • 256KB chunks with minimal battery & heat',
+              'مساران تطبيقيان متزامنان كحد أقصى • شرائح 256KB • حمل أقل على البطارية والحرارة',
+              'Up to 2 concurrent application lanes • 256KB chunks to reduce battery and thermal load',
             ),
             accent: theme.success,
             onTap: () => c.setSpeedProfile(SpeedProfile.ecoBackground),
@@ -1444,18 +1594,53 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
                   style: TextStyle(fontSize: 11, color: theme.success),
                 ),
                 trailing: isSend
-                    ? FilledButton.icon(
-                        onPressed: _sendingNow
-                            ? null
-                            : () => _sendToPeer(peer),
-                        icon: const Icon(Icons.send_rounded, size: 15),
-                        label: Text(
-                          s.t('إرسال ⚡', 'Send ⚡'),
-                          style: const TextStyle(fontSize: 12),
-                        ),
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Checkbox(
+                            value: _selectedRecipientIds.contains(peer.id),
+                            onChanged: _sendingNow
+                                ? null
+                                : (selected) {
+                                    setState(() {
+                                      if (selected == true) {
+                                        _selectedRecipientIds.add(peer.id);
+                                      } else {
+                                        _selectedRecipientIds.remove(peer.id);
+                                      }
+                                    });
+                                  },
+                          ),
+                          FilledButton.icon(
+                            onPressed: _sendingNow
+                                ? null
+                                : () => _sendToPeer(peer),
+                            icon: const Icon(Icons.send_rounded, size: 15),
+                            label: Text(
+                              s.t('إرسال ⚡', 'Send ⚡'),
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
                       )
                     : Icon(Icons.check_circle_rounded, color: theme.success),
               ),
+          ],
+          if (isSend && _selectedRecipientIds.length >= 2) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _sendingNow ? null : _sendToSelectedPeers,
+                icon: const Icon(Icons.groups_rounded),
+                label: Text(
+                  s.t(
+                    'إرسال إلى ${_selectedRecipientIds.length} أجهزة معاً',
+                    'Send to ${_selectedRecipientIds.length} devices together',
+                  ),
+                ),
+              ),
+            ),
           ],
           if (isSend) ...[
             const SizedBox(height: 8),
@@ -1566,9 +1751,7 @@ class _SpeedModeTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: selected
-          ? accent.withValues(alpha: 0.16)
-          : theme.surfaceElevated,
+      color: selected ? accent.withValues(alpha: 0.16) : theme.surfaceElevated,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
         side: BorderSide(

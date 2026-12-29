@@ -4,11 +4,49 @@ import '../core/models.dart';
 import '../engine/ai_engine.dart';
 import '../platform/native_bridge.dart';
 import '../state/app_controller.dart';
+import '../widgets/app_icon_image.dart';
 import '../widgets/file_thumb.dart';
 import 'iphone_bridge_screen.dart';
 import 'transfer_radar_screen.dart';
 
 enum FileBrowserMode { sendFiles, importToVault, pickDestinationFolder }
+
+/// Data seam for the file browser. Production uses [FileBrowserDataSource.native]
+/// (controller + platform channel); widget tests inject a fake so the
+/// storage tab can be exercised without a device.
+class FileBrowserDataSource {
+  const FileBrowserDataSource({
+    required this.loadOverview,
+    required this.loadVolumes,
+    required this.loadDirectory,
+    required this.loadMedia,
+    required this.loadApps,
+    required this.requestAccess,
+  });
+
+  factory FileBrowserDataSource.native(AppController controller) {
+    return FileBrowserDataSource(
+      loadOverview: () async {
+        await controller.refreshDeviceStorage();
+        return controller.storageOverview;
+      },
+      loadVolumes: NativePlatformBridge.listStorageVolumes,
+      loadDirectory: NativePlatformBridge.listDirectory,
+      loadMedia: (category, limit) =>
+          NativePlatformBridge.listMediaItems(category, limit: limit),
+      loadApps: NativePlatformBridge.listInstalledApps,
+      requestAccess: controller.requestStorageAccessAndRefresh,
+    );
+  }
+
+  final Future<DeviceStorageOverview> Function() loadOverview;
+  final Future<List<StorageVolume>> Function() loadVolumes;
+  final Future<List<DeviceFileEntry>> Function(String path) loadDirectory;
+  final Future<List<DeviceFileEntry>> Function(String category, int limit)
+  loadMedia;
+  final Future<List<DeviceFileEntry>> Function() loadApps;
+  final Future<bool> Function() requestAccess;
+}
 
 class DeviceFileBrowserScreen extends StatefulWidget {
   const DeviceFileBrowserScreen({
@@ -18,6 +56,7 @@ class DeviceFileBrowserScreen extends StatefulWidget {
     this.initialTabIndex = 0,
     this.initialDirectory,
     this.returnSelectedOnly = false,
+    this.dataSource,
   });
 
   final AppController controller;
@@ -26,24 +65,39 @@ class DeviceFileBrowserScreen extends StatefulWidget {
   final String? initialDirectory;
   final bool returnSelectedOnly;
 
+  /// Test seam; null in production (native bridge via [controller]).
+  final FileBrowserDataSource? dataSource;
+
   @override
   State<DeviceFileBrowserScreen> createState() =>
       _DeviceFileBrowserScreenState();
 }
 
 class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final TabController _tabController;
   final TextEditingController _searchController = TextEditingController();
 
   bool _loading = true;
-  bool _hasPermission = false;
+  bool _dirLoading = false;
+  bool _dirLoadFailed = false;
+
+  /// All-files access (browse-capable). Media permission alone does not
+  /// make directory listing work on Android 11+, so the two are tracked
+  /// separately and the banner keys off all-files access only.
+  bool _hasAllFilesAccess = false;
+  bool _hasMediaPermission = false;
   bool _hideOriginalFromGallery = true;
   bool _burnAfterView = false;
   String _searchQuery = '';
   String _aiFilter = 'all'; // all | today | no_screenshots | large
 
-  final Map<String, DeviceFileEntry> _selected = {};
+  /// Keyed by absolute path; survives switching storage roots so files
+  /// can be picked from device storage and the SD card together.
+  final CrossRootSelection _selected = CrossRootSelection();
+
+  List<StorageVolume> _volumes = [];
+  StorageVolume? _activeVolume;
 
   List<DeviceFileEntry> _photos = [];
   List<DeviceFileEntry> _videos = [];
@@ -69,31 +123,148 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
             widget.initialDirectory!.startsWith('/'))
         ? widget.initialDirectory!
         : widget.controller.capabilities.internalStorageRoot;
+    WidgetsBinding.instance.addObserver(this);
     _loadAll();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _tabController.dispose();
     _searchController.dispose();
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Returning from the all-files-access settings screen (or inserting
+    // / removing an SD card while away) must refresh roots, permission
+    // state and the current folder without reopening the browser.
+    if (state == AppLifecycleState.resumed) {
+      _refreshStorageRoots();
+    }
+  }
+
+  FileBrowserDataSource get _data =>
+      widget.dataSource ?? FileBrowserDataSource.native(widget.controller);
+
+  void _applyPermissionState(DeviceStorageOverview overview) {
+    // All-files access only. OR-ing a generic permission flag here is
+    // how a media-only grant could hide the banner while every folder
+    // listed empty on Android 11+.
+    _hasAllFilesAccess = overview.hasAllFilesAccess;
+    _hasMediaPermission = overview.hasMediaPermission;
+  }
+
+  void _syncActiveVolumeWithCurrentDir() {
+    StorageVolume? match;
+    final active = _activeVolume;
+    if (active != null && active.id.isNotEmpty) {
+      match = _volumes.where((v) => v.id == active.id).firstOrNull;
+    }
+    if (match == null) {
+      for (final volume in _volumes) {
+        if (volume.path.isNotEmpty &&
+            _currentDirPath.startsWith(volume.path) &&
+            (match == null || volume.path.length > match.path.length)) {
+          match = volume;
+        }
+      }
+    }
+    match ??=
+        _volumes.where((v) => v.isPrimary).firstOrNull ?? _volumes.firstOrNull;
+    _activeVolume = match;
+  }
+
+  /// Loads one folder, recording failure instead of letting it look
+  /// like a genuinely empty folder.
+  Future<List<DeviceFileEntry>> _loadDirectory(String path) async {
+    try {
+      final entries = await _data.loadDirectory(path);
+      _dirLoadFailed = false;
+      return entries;
+    } catch (_) {
+      _dirLoadFailed = true;
+      return const [];
+    }
+  }
+
+  Future<void> _refreshStorageRoots() async {
+    try {
+      final overview = await _data.loadOverview();
+      final volumes = await _data.loadVolumes();
+      if (!mounted) return;
+      setState(() {
+        _volumes = volumes;
+        _applyPermissionState(overview);
+        _syncActiveVolumeWithCurrentDir();
+        // Card removed while browsing it: fall back to a mounted root
+        // instead of showing a dead path as an empty folder.
+        final insideMounted = _volumes.any(
+          (v) =>
+              v.isMounted &&
+              v.path.isNotEmpty &&
+              _currentDirPath.startsWith(v.path),
+        );
+        if (!insideMounted &&
+            _activeVolume != null &&
+            _activeVolume!.isMounted &&
+            _activeVolume!.path.isNotEmpty) {
+          _dirStack.clear();
+          _currentDirPath = _activeVolume!.path;
+        }
+      });
+    } catch (_) {
+      _dirLoadFailed = true;
+    }
+    final entries = await _loadDirectory(_currentDirPath);
+    if (mounted) setState(() => _dirEntries = entries);
+  }
+
+  Future<void> _grantStorageAccess() async {
+    await _data.requestAccess();
+    await _loadAll();
+  }
+
+  /// Switches the explorer root (device storage <-> SD card), resetting
+  /// the navigation stack. The current selection is kept on purpose.
+  Future<void> _switchRoot(StorageVolume volume) async {
+    if (!volume.isPresent || !volume.isMounted || volume.path.isEmpty) {
+      return;
+    }
+    _activeVolume = volume;
+    _dirStack.clear();
+    _currentDirPath = volume.path;
+    setState(() => _dirLoading = true);
+    _dirEntries = await _loadDirectory(volume.path);
+    if (mounted) setState(() => _dirLoading = false);
+  }
+
   Future<void> _loadAll() async {
     setState(() => _loading = true);
-    await widget.controller.refreshDeviceStorage();
-    _hasPermission = widget.controller.storageOverview.hasPermission;
+    try {
+      await _loadAllInner();
+    } catch (_) {
+      _dirLoadFailed = true;
+    }
+    if (mounted) setState(() => _loading = false);
+  }
 
-    final dirFuture = NativePlatformBridge.listDirectory(_currentDirPath);
+  Future<void> _loadAllInner() async {
+    _applyPermissionState(await _data.loadOverview());
+    _volumes = await _data.loadVolumes();
+    _syncActiveVolumeWithCurrentDir();
+
+    final dirFuture = _loadDirectory(_currentDirPath);
     if (widget.mode == FileBrowserMode.pickDestinationFolder) {
       _dirEntries = await dirFuture;
     } else {
       final results = await Future.wait([
-        NativePlatformBridge.listMediaItems('photos', limit: 200),
-        NativePlatformBridge.listMediaItems('videos', limit: 120),
-        NativePlatformBridge.listInstalledApps(),
-        NativePlatformBridge.listMediaItems('audio', limit: 150),
-        NativePlatformBridge.listMediaItems('docs', limit: 150),
+        _data.loadMedia('photos', 200),
+        _data.loadMedia('videos', 120),
+        _data.loadApps(),
+        _data.loadMedia('audio', 150),
+        _data.loadMedia('docs', 150),
         dirFuture,
       ]);
       _photos = results[0];
@@ -103,35 +274,26 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
       _docs = results[4];
       _dirEntries = results[5];
     }
-
-    if (mounted) setState(() => _loading = false);
   }
 
   Future<void> _openDirectory(String path) async {
     _dirStack.add(_currentDirPath);
     _currentDirPath = path;
-    setState(() => _loading = true);
-    _dirEntries = await NativePlatformBridge.listDirectory(path);
-    if (mounted) setState(() => _loading = false);
+    setState(() => _dirLoading = true);
+    _dirEntries = await _loadDirectory(path);
+    if (mounted) setState(() => _dirLoading = false);
   }
 
   Future<void> _navigateUp() async {
     if (_dirStack.isEmpty) return;
     _currentDirPath = _dirStack.removeLast();
-    setState(() => _loading = true);
-    _dirEntries = await NativePlatformBridge.listDirectory(_currentDirPath);
-    if (mounted) setState(() => _loading = false);
+    setState(() => _dirLoading = true);
+    _dirEntries = await _loadDirectory(_currentDirPath);
+    if (mounted) setState(() => _dirLoading = false);
   }
 
   void _toggleSelect(DeviceFileEntry item) {
-    if (item.isDirectory) return;
-    setState(() {
-      if (_selected.containsKey(item.path)) {
-        _selected.remove(item.path);
-      } else {
-        _selected[item.path] = item;
-      }
-    });
+    setState(() => _selected.toggle(item));
   }
 
   List<DeviceFileEntry> _applyFilters(List<DeviceFileEntry> list) {
@@ -156,8 +318,7 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
     }).toList();
   }
 
-  int get _selectedTotalBytes =>
-      _selected.values.fold<int>(0, (sum, e) => sum + e.sizeBytes);
+  int get _selectedTotalBytes => _selected.totalBytes;
 
   @override
   Widget build(BuildContext context) {
@@ -181,160 +342,192 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
       ),
     };
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          title,
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.w800,
-            color: theme.textPrimary,
-          ),
-        ),
-        actions: [
-          IconButton(
-            tooltip: s.t('تحديث الملفات', 'Refresh'),
-            onPressed: _loadAll,
-            icon: Icon(Icons.refresh_rounded, color: theme.primary),
-          ),
-        ],
-        bottom: isFolderMode
-            ? null
-            : TabBar(
-                controller: _tabController,
-                isScrollable: true,
-                labelColor: theme.primary,
-                unselectedLabelColor: theme.textSecondary,
-                indicatorColor: theme.primary,
-                tabs: [
-                  Tab(text: '${s.t("صور", "Photos")} (${_photos.length})'),
-                  Tab(text: '${s.t("فيديو", "Videos")} (${_videos.length})'),
-                  Tab(text: '${s.t("تطبيقات", "Apps")} (${_apps.length})'),
-                  Tab(text: '${s.t("صوتيات", "Audio")} (${_audio.length})'),
-                  Tab(text: '${s.t("مستندات", "Docs")} (${_docs.length})'),
-                  Tab(text: s.t('مدير الملفات', 'Storage')),
-                ],
-              ),
-      ),
-      body: Column(
-        children: [
-          // Permission banner if Android hasn't granted storage access yet
-          if (!_hasPermission)
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.fromLTRB(12, 10, 12, 4),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: theme.primary.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: theme.primary.withValues(alpha: 0.45)),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.folder_special_rounded, color: theme.primary),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      s.t(
-                        'امنح صلاحية الوصول للملفات والوسائط لعرض جميع صورك وتطبيقاتك ومجلدات الذاكرة الداخلية.',
-                        'Grant storage & media permission to browse all your real photos, videos, apps, and folders.',
-                      ),
-                      style: TextStyle(fontSize: 12, color: theme.textPrimary),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: () async {
-                      await c.requestStorageAccessAndRefresh();
-                      await _loadAll();
-                    },
-                    child: Text(s.t('منح الصلاحية', 'Allow')),
-                  ),
-                ],
-              ),
+    return PopScope(
+      canPop: _dirStack.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _dirStack.isNotEmpty) _navigateUp();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(
+            title,
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w800,
+              color: theme.textPrimary,
             ),
-
-          // Search + AI Smart Filter Chips
-          if (!isFolderMode)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-              child: Column(
-                children: [
-                  TextField(
-                    controller: _searchController,
-                    onChanged: (v) => setState(() => _searchQuery = v.trim()),
-                    decoration: InputDecoration(
-                      prefixIcon: Icon(
-                        Icons.search_rounded,
-                        color: theme.primary,
-                      ),
-                      hintText: s.t(
-                        'ابحث في ملفات موبايلك بالاسم أو المجلد...',
-                        'Search your phone files by name or folder...',
-                      ),
-                      isDense: true,
-                    ),
+          ),
+          actions: [
+            IconButton(
+              tooltip: s.t('تحديث الملفات', 'Refresh'),
+              onPressed: _loadAll,
+              icon: Icon(Icons.refresh_rounded, color: theme.primary),
+            ),
+          ],
+          bottom: isFolderMode
+              ? null
+              : TabBar(
+                  controller: _tabController,
+                  isScrollable: true,
+                  labelColor: theme.primary,
+                  unselectedLabelColor: theme.textSecondary,
+                  indicatorColor: theme.primary,
+                  tabs: [
+                    Tab(text: '${s.t("صور", "Photos")} (${_photos.length})'),
+                    Tab(text: '${s.t("فيديو", "Videos")} (${_videos.length})'),
+                    Tab(text: '${s.t("تطبيقات", "Apps")} (${_apps.length})'),
+                    Tab(text: '${s.t("صوتيات", "Audio")} (${_audio.length})'),
+                    Tab(text: '${s.t("مستندات", "Docs")} (${_docs.length})'),
+                    Tab(text: s.t('مدير الملفات', 'Storage')),
+                  ],
+                ),
+        ),
+        body: Column(
+          children: [
+            // Permission banner while all-files access is missing. A
+            // media-only grant must not hide it: folders would list empty.
+            if (!_hasAllFilesAccess)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: theme.primary.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: theme.primary.withValues(alpha: 0.45),
                   ),
-                  const SizedBox(height: 8),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (final f in [
-                          ('all', s.t('الكل', 'All')),
-                          ('today', s.t('✨ ملفات اليوم (AI)', '✨ Today (AI)')),
-                          (
-                            'no_screenshots',
-                            s.t('✨ بدون سكرين شوت', '✨ No Screenshots'),
-                          ),
-                          ('large', s.t('✨ أكبر من 10MB', '✨ >10MB Large')),
-                        ])
-                          Padding(
-                            padding: const EdgeInsets.only(left: 6, right: 6),
-                            child: ChoiceChip(
-                              label: Text(
-                                f.$2,
-                                style: const TextStyle(fontSize: 11),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.folder_special_rounded, color: theme.primary),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _hasMediaPermission
+                            ? s.t(
+                                'الصور والوسائط ظاهرة، لكن تصفح مجلدات ذاكرة الجهاز والميموري كارد يحتاج صلاحية «الوصول لكل الملفات».',
+                                'Photos & media are visible, but browsing device-storage and SD-card folders needs All Files Access.',
+                              )
+                            : s.t(
+                                'امنح صلاحية «الوصول لكل الملفات» والوسائط لتصفح مجلدات ذاكرة الجهاز والميموري كارد وكل ملفاتك.',
+                                'Grant All Files Access & media permission to browse device-storage and SD-card folders and all your files.',
                               ),
-                              selected: _aiFilter == f.$1,
-                              onSelected: (_) =>
-                                  setState(() => _aiFilter = f.$1),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: theme.textPrimary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: _grantStorageAccess,
+                      child: Text(s.t('منح الصلاحية', 'Allow')),
+                    ),
+                  ],
+                ),
+              ),
+
+            // Search + AI Smart Filter Chips
+            if (!isFolderMode)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+                child: Column(
+                  children: [
+                    TextField(
+                      controller: _searchController,
+                      onChanged: (v) => setState(() => _searchQuery = v.trim()),
+                      decoration: InputDecoration(
+                        prefixIcon: Icon(
+                          Icons.search_rounded,
+                          color: theme.primary,
+                        ),
+                        hintText: s.t(
+                          'ابحث في ملفات موبايلك بالاسم أو المجلد...',
+                          'Search your phone files by name or folder...',
+                        ),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (final f in [
+                            ('all', s.t('الكل', 'All')),
+                            (
+                              'today',
+                              s.t('✨ ملفات اليوم (AI)', '✨ Today (AI)'),
                             ),
-                          ),
+                            (
+                              'no_screenshots',
+                              s.t('✨ بدون سكرين شوت', '✨ No Screenshots'),
+                            ),
+                            ('large', s.t('✨ أكبر من 10MB', '✨ >10MB Large')),
+                          ])
+                            Padding(
+                              padding: const EdgeInsets.only(left: 6, right: 6),
+                              child: ChoiceChip(
+                                label: Text(
+                                  f.$2,
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                                selected: _aiFilter == f.$1,
+                                onSelected: (_) =>
+                                    setState(() => _aiFilter = f.$1),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+            // Main Content
+            Expanded(
+              child: _loading
+                  ? Center(
+                      child: CircularProgressIndicator(color: theme.primary),
+                    )
+                  : isFolderMode
+                  ? _buildDirectoryExplorer(theme, s)
+                  : TabBarView(
+                      controller: _tabController,
+                      children: [
+                        _buildPhotosGrid(theme, s),
+                        _buildFileList(
+                          _applyFilters(_videos),
+                          theme,
+                          s,
+                          Icons.movie_rounded,
+                        ),
+                        _buildAppsList(_applyFilters(_apps), theme, s),
+                        _buildFileList(
+                          _applyFilters(_audio),
+                          theme,
+                          s,
+                          Icons.music_note_rounded,
+                        ),
+                        _buildFileList(
+                          _applyFilters(_docs),
+                          theme,
+                          s,
+                          Icons.description_rounded,
+                        ),
+                        _buildDirectoryExplorer(theme, s),
                       ],
                     ),
-                  ),
-                ],
-              ),
             ),
 
-          // Main Content
-          Expanded(
-            child: _loading
-                ? Center(
-                    child: CircularProgressIndicator(color: theme.primary),
-                  )
-                : isFolderMode
-                ? _buildDirectoryExplorer(theme, s)
-                : TabBarView(
-                    controller: _tabController,
-                    children: [
-                      _buildPhotosGrid(theme, s),
-                      _buildFileList(_applyFilters(_videos), theme, s, Icons.movie_rounded),
-                      _buildAppsList(_applyFilters(_apps), theme, s),
-                      _buildFileList(_applyFilters(_audio), theme, s, Icons.music_note_rounded),
-                      _buildFileList(_applyFilters(_docs), theme, s, Icons.description_rounded),
-                      _buildDirectoryExplorer(theme, s),
-                    ],
-                  ),
-          ),
-
-          // Bottom Action Bar
-          if (isFolderMode)
-            _buildFolderConfirmBar(theme, s)
-          else if (_selected.isNotEmpty)
-            _buildSelectionBottomBar(theme, s),
-        ],
+            // Bottom Action Bar
+            if (isFolderMode)
+              _buildFolderConfirmBar(theme, s)
+            else if (_selected.isNotEmpty)
+              _buildSelectionBottomBar(theme, s),
+          ],
+        ),
       ),
     );
   }
@@ -361,7 +554,7 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
       itemCount: items.length,
       itemBuilder: (ctx, i) {
         final item = items[i];
-        final picked = _selected.containsKey(item.path);
+        final picked = _selected.contains(item.path);
         return GestureDetector(
           onTap: () => _toggleSelect(item),
           child: Stack(
@@ -451,11 +644,9 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (ctx, i) {
         final item = items[i];
-        final picked = _selected.containsKey(item.path);
+        final picked = _selected.contains(item.path);
         return Material(
-          color: picked
-              ? theme.primary.withValues(alpha: 0.14)
-              : theme.surface,
+          color: picked ? theme.primary.withValues(alpha: 0.14) : theme.surface,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
             side: BorderSide(color: picked ? theme.primary : theme.border),
@@ -473,7 +664,19 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
                 borderRadius: BorderRadius.circular(10),
               ),
               child: item.isImage
-                  ? buildFileThumbnail(item.path, size: 44, color: theme.primary)
+                  ? buildFileThumbnail(
+                      item.path,
+                      size: 44,
+                      color: theme.primary,
+                    )
+                  : (item.packageName?.isNotEmpty == true ||
+                        item.name.toLowerCase().endsWith('.apk'))
+                  ? AppIconImage(
+                      packageName: item.packageName,
+                      apkPath: item.path,
+                      size: 44,
+                      fallbackColor: theme.primary,
+                    )
                   : Icon(icon, color: theme.primary),
             ),
             title: Text(
@@ -513,16 +716,14 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (ctx, i) {
         final app = apps[i];
-        final picked = _selected.containsKey(app.path);
+        final picked = _selected.contains(app.path);
         final shield = TurboAiEngine.inspectApk(
           appName: app.name,
           packageName: app.packageName ?? '',
           permissions: app.permissions,
         );
         return Material(
-          color: picked
-              ? theme.primary.withValues(alpha: 0.14)
-              : theme.surface,
+          color: picked ? theme.primary.withValues(alpha: 0.14) : theme.surface,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
             side: BorderSide(color: picked ? theme.primary : theme.border),
@@ -532,18 +733,43 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
             value: picked,
             activeColor: theme.primary,
             onChanged: (_) => _toggleSelect(app),
-            secondary: CircleAvatar(
-              backgroundColor:
-                  (shield.trustScore >= 80 ? theme.success : theme.danger)
-                      .withValues(alpha: 0.16),
-              child: Text(
-                '${shield.trustScore}',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w900,
-                  color: shield.trustScore >= 80 ? theme.success : theme.danger,
+            secondary: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                AppIconImage(
+                  packageName: app.packageName,
+                  apkPath: app.path,
+                  size: 46,
+                  fallbackColor: theme.primary,
+                  backgroundColor: theme.surfaceElevated,
+                  borderRadius: 12,
                 ),
-              ),
+                PositionedDirectional(
+                  end: -5,
+                  bottom: -5,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: shield.trustScore >= 80
+                          ? theme.success
+                          : theme.danger,
+                      borderRadius: BorderRadius.circular(99),
+                      border: Border.all(color: theme.surface, width: 1.5),
+                    ),
+                    child: Text(
+                      '${shield.trustScore}',
+                      style: const TextStyle(
+                        fontSize: 9,
+                        fontWeight: FontWeight.w900,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
             title: Text(
               app.name,
@@ -634,9 +860,179 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
     }
   }
 
+  String _volumeStateText(StorageVolume volume, dynamic s) {
+    return switch (volume.state) {
+      StorageVolumeState.notPresent => s.t(
+        'لا يوجد كارت ميموري',
+        'No SD card inserted',
+      ),
+      StorageVolumeState.unmounted ||
+      StorageVolumeState.removed ||
+      StorageVolumeState.badRemoval => s.t(
+        'غير مركّب — ركّب الكارت من إعدادات التخزين',
+        'Not mounted — mount it in storage settings',
+      ),
+      StorageVolumeState.checking => s.t('جاري فحص الكارت…', 'Checking card…'),
+      StorageVolumeState.ejecting => s.t('جاري إخراج الكارت…', 'Ejecting…'),
+      StorageVolumeState.shared => s.t(
+        'الكارت مستخدم من الكمبيوتر',
+        'Card in use by computer',
+      ),
+      StorageVolumeState.mounted || StorageVolumeState.mountedReadOnly =>
+        volume.totalBytes > 0
+            ? s.t(
+                'متاح ${formatBytes(volume.freeBytes)} من ${formatBytes(volume.totalBytes)}',
+                '${formatBytes(volume.freeBytes)} free of ${formatBytes(volume.totalBytes)}',
+              )
+            : s.t('مركّب', 'Mounted'),
+      StorageVolumeState.unknown => s.t('حالة غير معروفة', 'Unknown state'),
+    };
+  }
+
+  Widget _buildStorageRootCards(dynamic theme, dynamic s) {
+    // Always show device storage + SD card (or its honest absent
+    // state), even if the native volume list came back empty.
+    final volumes = _volumes.isEmpty
+        ? normalizeStorageVolumes(const [])
+        : _volumes;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+      // IntrinsicHeight is load-bearing: this Row sits in a Column, so
+      // CrossAxisAlignment.stretch without a bounded height throws
+      // "BoxConstraints forces an infinite height" and blanks the
+      // whole storage tab in release builds.
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final volume in volumes) ...[
+              Expanded(child: _buildStorageRootCard(volume, theme, s)),
+              if (volume != volumes.last) const SizedBox(width: 8),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStorageRootCard(StorageVolume volume, dynamic theme, dynamic s) {
+    final isActive =
+        _activeVolume != null &&
+        volume.path.isNotEmpty &&
+        volume.path == _activeVolume!.path;
+    final openable =
+        volume.isPresent && volume.isMounted && volume.path.isNotEmpty;
+    final needsPermission = openable && !_hasAllFilesAccess;
+    return Material(
+      color: isActive ? theme.primary.withValues(alpha: 0.14) : theme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: isActive ? theme.primary : theme.border,
+          width: isActive ? 1.8 : 1,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          if (openable) {
+            _switchRoot(volume);
+          } else {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  '${s.t(volume.labelAr, volume.labelEn)}: '
+                  '${_volumeStateText(volume, s)}',
+                ),
+              ),
+            );
+          }
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    volume.kind == StorageVolumeKind.internal
+                        ? Icons.smartphone_rounded
+                        : Icons.sd_card_rounded,
+                    size: 20,
+                    color: openable ? theme.primary : theme.textSecondary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      s.t(volume.labelAr, volume.labelEn),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: openable
+                            ? theme.textPrimary
+                            : theme.textSecondary,
+                      ),
+                    ),
+                  ),
+                  if (isActive)
+                    Icon(
+                      Icons.check_circle_rounded,
+                      size: 16,
+                      color: theme.primary,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                needsPermission
+                    ? s.t(
+                        'يحتاج صلاحية «الوصول لكل الملفات»',
+                        'Needs All Files Access',
+                      )
+                    : _volumeStateText(volume, s),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: theme.textSecondary),
+              ),
+              if (volume.isMounted && volume.totalBytes > 0) ...[
+                const SizedBox(height: 6),
+                LinearProgressIndicator(
+                  value: volume.usedRatio,
+                  minHeight: 4,
+                  color: theme.primary,
+                  backgroundColor: theme.border,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildDirectoryExplorer(dynamic theme, dynamic s) {
+    final viewState = classifyDirectoryView(
+      volume: _activeVolume,
+      hasAllFilesAccess: _hasAllFilesAccess,
+      entryCount: _dirEntries.length,
+    );
+    // Search applies inside the current folder too, not only to the
+    // media category tabs.
+    final visibleEntries = _searchQuery.isEmpty
+        ? _dirEntries
+        : _dirEntries
+              .where(
+                (e) =>
+                    e.name.toLowerCase().contains(_searchQuery.toLowerCase()),
+              )
+              .toList();
     return Column(
       children: [
+        _buildStorageRootCards(theme, s),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           color: theme.surface,
@@ -663,7 +1059,12 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
+              IconButton(
+                onPressed: _refreshStorageRoots,
+                icon: Icon(Icons.refresh_rounded, color: theme.primary),
+                tooltip: s.t('تحديث', 'Refresh'),
+                visualDensity: VisualDensity.compact,
+              ),
               FilledButton.tonalIcon(
                 onPressed: _showCreateFolderDialog,
                 icon: const Icon(Icons.create_new_folder_rounded, size: 16),
@@ -676,21 +1077,76 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
           ),
         ),
         Expanded(
-          child: _dirEntries.isEmpty
+          child: _dirLoading
+              ? Center(child: CircularProgressIndicator(color: theme.primary))
+              : _dirLoadFailed && _dirEntries.isEmpty
+              ? _EmptyHint(
+                  icon: Icons.error_outline_rounded,
+                  text: s.t(
+                    'تعذر قراءة هذا المجلد — اضغط تحديث للمحاولة مرة أخرى.',
+                    'Could not read this folder — tap refresh to retry.',
+                  ),
+                  theme: theme,
+                  actionLabel: s.t('تحديث', 'Refresh'),
+                  onAction: _refreshStorageRoots,
+                )
+              : viewState == DirectoryViewState.permissionDenied
+              ? _EmptyHint(
+                  icon: Icons.lock_outline_rounded,
+                  text: s.t(
+                    'صلاحية «الوصول لكل الملفات» غير ممنوحة، فلا يمكن عرض مجلدات ذاكرة الجهاز أو الميموري كارد.',
+                    'All Files Access is not granted, so device-storage and SD-card folders cannot be listed.',
+                  ),
+                  theme: theme,
+                  actionLabel: s.t('منح الصلاحية', 'Grant Access'),
+                  onAction: _grantStorageAccess,
+                )
+              : viewState == DirectoryViewState.sdCardAbsent
+              ? _EmptyHint(
+                  icon: Icons.sd_card_outlined,
+                  text: s.t(
+                    'لا يوجد كارت ميموري مركّب في الجهاز.',
+                    'No SD card is inserted in this device.',
+                  ),
+                  theme: theme,
+                )
+              : viewState == DirectoryViewState.volumeUnmounted
+              ? _EmptyHint(
+                  icon: Icons.sd_card_alert_outlined,
+                  text: s.t(
+                    'الكارت موجود لكنه غير مركّب — ركّبه من إعدادات التخزين ثم اضغط تحديث.',
+                    'The card is present but not mounted — mount it in storage settings, then refresh.',
+                  ),
+                  theme: theme,
+                  actionLabel: s.t('تحديث', 'Refresh'),
+                  onAction: _refreshStorageRoots,
+                )
+              : visibleEntries.isEmpty && _searchQuery.isNotEmpty
+              ? _EmptyHint(
+                  icon: Icons.search_off_rounded,
+                  text: s.t(
+                    'لا نتائج لبحث «$_searchQuery» في هذا المجلد.',
+                    'No results for "$_searchQuery" in this folder.',
+                  ),
+                  theme: theme,
+                  actionLabel: s.t('مسح البحث', 'Clear Search'),
+                  onAction: () => setState(() {
+                    _searchController.clear();
+                    _searchQuery = '';
+                  }),
+                )
+              : _dirEntries.isEmpty
               ? _EmptyHint(
                   icon: Icons.folder_off_outlined,
-                  text: s.t(
-                    'المجلد فارغ أو يحتاج صلاحية «الوصول لكل الملفات» من الزر بالأعلى.',
-                    'Folder is empty or requires All Files Access permission above.',
-                  ),
+                  text: s.t('المجلد فارغ.', 'This folder is empty.'),
                   theme: theme,
                 )
               : ListView.separated(
                   padding: const EdgeInsets.all(12),
-                  itemCount: _dirEntries.length,
+                  itemCount: visibleEntries.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 6),
                   itemBuilder: (ctx, i) {
-                    final e = _dirEntries[i];
+                    final e = visibleEntries[i];
                     if (e.isDirectory) {
                       return Material(
                         color: theme.surface,
@@ -751,7 +1207,7 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
                         ),
                       );
                     }
-                    final picked = _selected.containsKey(e.path);
+                    final picked = _selected.contains(e.path);
                     return Material(
                       color: picked
                           ? theme.primary.withValues(alpha: 0.14)
@@ -928,7 +1384,7 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
               child: FilledButton.icon(
                 onPressed: () async {
                   final imported = await c.importFilesIntoVault(
-                    _selected.values.toList(),
+                    _selected.values,
                     hideOriginalFromGallery: _hideOriginalFromGallery,
                     burnAfterView: _burnAfterView,
                   );
@@ -948,7 +1404,7 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
               width: double.infinity,
               child: FilledButton.icon(
                 onPressed: () {
-                  Navigator.pop(context, _selected.values.toList());
+                  Navigator.pop(context, _selected.values);
                 },
                 icon: const Icon(Icons.check_circle_rounded),
                 label: Text(
@@ -965,7 +1421,7 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
                 Expanded(
                   child: FilledButton.icon(
                     onPressed: () {
-                      final picked = _selected.values.toList();
+                      final picked = _selected.values;
                       Navigator.of(context).pushReplacement<Object?, Object?>(
                         MaterialPageRoute<Object?>(
                           builder: (_) => TransferRadarScreen(
@@ -989,7 +1445,7 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
                 const SizedBox(width: 6),
                 FilledButton.tonalIcon(
                   onPressed: () {
-                    final picked = _selected.values.toList();
+                    final picked = _selected.values;
                     Navigator.of(context).pushReplacement<Object?, Object?>(
                       MaterialPageRoute<Object?>(
                         builder: (_) => IphoneBridgeScreen(
@@ -1008,7 +1464,7 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
                 const SizedBox(width: 6),
                 OutlinedButton(
                   onPressed: () {
-                    final picked = _selected.values.toList();
+                    final picked = _selected.values;
                     Navigator.of(context).pushReplacement<Object?, Object?>(
                       MaterialPageRoute<Object?>(
                         builder: (_) => TransferRadarScreen(
@@ -1020,7 +1476,11 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
                       ),
                     );
                   },
-                  child: Icon(Icons.shield_rounded, color: theme.accent, size: 18),
+                  child: Icon(
+                    Icons.shield_rounded,
+                    color: theme.accent,
+                    size: 18,
+                  ),
                 ),
               ],
             ),
@@ -1036,11 +1496,15 @@ class _EmptyHint extends StatelessWidget {
     required this.icon,
     required this.text,
     required this.theme,
+    this.actionLabel,
+    this.onAction,
   });
 
   final IconData icon;
   final String text;
   final dynamic theme;
+  final String? actionLabel;
+  final VoidCallback? onAction;
 
   @override
   Widget build(BuildContext context) {
@@ -1057,6 +1521,10 @@ class _EmptyHint extends StatelessWidget {
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 13, color: theme.textSecondary),
             ),
+            if (actionLabel != null && onAction != null) ...[
+              const SizedBox(height: 14),
+              FilledButton(onPressed: onAction, child: Text(actionLabel!)),
+            ],
           ],
         ),
       ),

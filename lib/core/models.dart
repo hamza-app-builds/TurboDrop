@@ -4,14 +4,17 @@ enum SpeedProfile {
   ecoBackground;
 
   int get maxStreams => switch (this) {
-    SpeedProfile.hyperTurbo => 8,
-    SpeedProfile.turboStandard => 4,
-    SpeedProfile.ecoBackground => 1,
+    SpeedProfile.hyperTurbo => 20,
+    SpeedProfile.turboStandard => 16,
+    SpeedProfile.ecoBackground => 2,
   };
 
   int get chunkSizeKb => switch (this) {
-    SpeedProfile.hyperTurbo => 1024,
-    SpeedProfile.turboStandard => 512,
+    // 2 MiB chunks: half the HTTP/AEAD/checkpoint operations of 1 MiB
+    // while keeping per-lane memory bounded on phones. Larger chunks
+    // mainly hurt resume granularity and memory, not radio throughput.
+    SpeedProfile.hyperTurbo => 2048,
+    SpeedProfile.turboStandard => 1024,
     SpeedProfile.ecoBackground => 256,
   };
 
@@ -31,7 +34,14 @@ enum CompatMode {
 
 enum DevicePlatformKind { android, ios, windows, macos, linux, web }
 
-enum TransferStatus { queued, transferring, paused, verifying, completed, failed }
+enum TransferStatus {
+  queued,
+  transferring,
+  paused,
+  verifying,
+  completed,
+  failed,
+}
 
 class PeerDevice {
   const PeerDevice({
@@ -44,6 +54,7 @@ class PeerDevice {
     required this.linkBand,
     required this.estimatedMbps,
     this.sessionToken = '',
+    this.maxParallelStreams = 20,
     this.isTrusted = false,
     this.supports5Ghz = true,
     this.supportsWebDrop = true,
@@ -58,6 +69,7 @@ class PeerDevice {
   final String linkBand;
   final int estimatedMbps;
   final String sessionToken;
+  final int maxParallelStreams;
   final bool isTrusted;
   final bool supports5Ghz;
   final bool supportsWebDrop;
@@ -78,6 +90,7 @@ class PeerDevice {
       linkBand: linkBand ?? this.linkBand,
       estimatedMbps: estimatedMbps ?? this.estimatedMbps,
       sessionToken: sessionToken ?? this.sessionToken,
+      maxParallelStreams: maxParallelStreams,
       isTrusted: isTrusted ?? this.isTrusted,
       supports5Ghz: supports5Ghz,
       supportsWebDrop: supportsWebDrop,
@@ -90,6 +103,7 @@ class TransferItem {
     required this.id,
     required this.fileName,
     required this.peerName,
+    this.peerId = '',
     required this.totalBytes,
     required this.transferredBytes,
     required this.speedMBps,
@@ -107,11 +121,13 @@ class TransferItem {
     this.aiSafetyScore = 99,
     this.aiNote,
     this.microBundledCount = 1,
+    this.isEncrypted = false,
   });
 
   final String id;
   final String fileName;
   final String peerName;
+  final String peerId;
   final int totalBytes;
   final int transferredBytes;
   final double speedMBps;
@@ -129,6 +145,7 @@ class TransferItem {
   final int aiSafetyScore;
   final String? aiNote;
   final int microBundledCount;
+  final bool isEncrypted;
 
   double get progress =>
       totalBytes <= 0 ? 0.0 : (transferredBytes / totalBytes).clamp(0.0, 1.0);
@@ -201,14 +218,17 @@ class TransferItem {
     TransferStatus? status,
     String? aiNote,
     String? localFilePath,
+    String? peerId,
     String? destinationFolder,
     String? checksumShort,
     bool? isVaulted,
+    bool? isEncrypted,
   }) {
     return TransferItem(
       id: id,
       fileName: fileName,
       peerName: peerName,
+      peerId: peerId ?? this.peerId,
       totalBytes: totalBytes,
       transferredBytes: transferredBytes ?? this.transferredBytes,
       speedMBps: speedMBps ?? this.speedMBps,
@@ -226,6 +246,7 @@ class TransferItem {
       aiSafetyScore: aiSafetyScore,
       aiNote: aiNote ?? this.aiNote,
       microBundledCount: microBundledCount,
+      isEncrypted: isEncrypted ?? this.isEncrypted,
     );
   }
 }

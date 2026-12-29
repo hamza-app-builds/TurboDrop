@@ -1,5 +1,7 @@
 import 'dart:async';
+
 import '../core/models.dart';
+import 'multi_recipient_scheduler.dart';
 import 'turbo_engine.dart';
 
 abstract class TurboEnginePlatform {
@@ -11,7 +13,9 @@ abstract class TurboEnginePlatform {
   String get sessionToken;
 
   void setTransferPaused(String transferId, bool paused);
+  void setWebLaneLimit(int lanes);
   bool isTransferPaused(String transferId);
+  void cancelTransfer(String transferId);
 
   Future<WebDropStatus> startLocalServer({
     required String deviceName,
@@ -39,6 +43,27 @@ abstract class TurboEnginePlatform {
     String sessionToken = '',
   });
 
+  Future<String?> redeemPairingTicket(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+    String claimId = '',
+  });
+
+  Future<PairingRedeemResult> redeemPairingTicketDetailed(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+    required String claimId,
+  });
+
+  Future<bool> confirmPairingTicket(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+    required String claimId,
+  });
+
   Future<bool> notifySessionStart({
     required PeerDevice peer,
     required String sessionId,
@@ -52,14 +77,32 @@ abstract class TurboEnginePlatform {
     required String fileName,
     required String senderName,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
+    MultiRecipientChunkDispatcher? scheduleChunk,
+    String? schedulerSessionId,
+    String? transferIdOverride,
   });
+
+  Future<SmallFileBatchResult> sendSmallFilesBatchToPeer({
+    required PeerDevice peer,
+    required List<SmallFileBatchInput> files,
+    required String senderName,
+    required SpeedProfile speedProfile,
+    int? maxParallelStreams,
+    bool vaultToVault = false,
+    void Function(SmallFileBatchInput file, RealTransferProgress progress)?
+    onFileProgress,
+  });
+
+  Map<String, int> get debugRequestCounts;
 
   Future<int> pullQueuedFilesFromPeer({
     required PeerDevice peer,
     required String destinationFolder,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
     void Function(List<SessionManifestFile> manifest)? onManifestLoaded,
@@ -76,6 +119,7 @@ class _StubEngine implements TurboEnginePlatform {
   final _inProgress = StreamController<RealTransferProgress>.broadcast();
   final _sessions = StreamController<IncomingTransferSession>.broadcast();
   final Set<String> _paused = {};
+  final Set<String> _cancelled = {};
 
   @override
   Stream<PeerDevice> get onPeerDiscovered => _peers.stream;
@@ -93,6 +137,10 @@ class _StubEngine implements TurboEnginePlatform {
   String get sessionToken => '';
 
   @override
+  @override
+  void setWebLaneLimit(int lanes) {}
+
+  @override
   void setTransferPaused(String transferId, bool paused) {
     if (paused) {
       _paused.add(transferId);
@@ -105,6 +153,12 @@ class _StubEngine implements TurboEnginePlatform {
   bool isTransferPaused(String transferId) => _paused.contains(transferId);
 
   @override
+  void cancelTransfer(String transferId) {
+    _cancelled.add(transferId);
+    _paused.remove(transferId);
+  }
+
+  @override
   Future<WebDropStatus> startLocalServer({
     required String deviceName,
     required String destinationFolder,
@@ -113,8 +167,8 @@ class _StubEngine implements TurboEnginePlatform {
   }) async {
     return WebDropStatus(
       isRunning: false,
-      url: 'http://127.0.0.1:$preferredPort',
-      localIp: '127.0.0.1',
+      url: '',
+      localIp: '',
       port: preferredPort,
       receivedFilesCount: 0,
     );
@@ -147,6 +201,31 @@ class _StubEngine implements TurboEnginePlatform {
   }) async => null;
 
   @override
+  Future<String?> redeemPairingTicket(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+    String claimId = '',
+  }) async => null;
+
+  @override
+  Future<PairingRedeemResult> redeemPairingTicketDetailed(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+    required String claimId,
+  }) async =>
+      const PairingRedeemResult(failure: PairingRedeemFailure.unreachable);
+
+  @override
+  Future<bool> confirmPairingTicket(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+    required String claimId,
+  }) async => false;
+
+  @override
   Future<bool> notifySessionStart({
     required PeerDevice peer,
     required String sessionId,
@@ -161,8 +240,12 @@ class _StubEngine implements TurboEnginePlatform {
     required String fileName,
     required String senderName,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
+    MultiRecipientChunkDispatcher? scheduleChunk,
+    String? schedulerSessionId,
+    String? transferIdOverride,
   }) async {
     return const RealSendResult(
       success: false,
@@ -171,10 +254,38 @@ class _StubEngine implements TurboEnginePlatform {
   }
 
   @override
+  Future<SmallFileBatchResult> sendSmallFilesBatchToPeer({
+    required PeerDevice peer,
+    required List<SmallFileBatchInput> files,
+    required String senderName,
+    required SpeedProfile speedProfile,
+    int? maxParallelStreams,
+    bool vaultToVault = false,
+    void Function(SmallFileBatchInput file, RealTransferProgress progress)?
+    onFileProgress,
+  }) async {
+    return SmallFileBatchResult(
+      results: files
+          .map(
+            (f) => SmallFileBatchFileResult(
+              input: f,
+              success: false,
+              errorMessage: 'Native socket I/O unavailable on this platform',
+            ),
+          )
+          .toList(),
+    );
+  }
+
+  @override
+  Map<String, int> get debugRequestCounts => const {};
+
+  @override
   Future<int> pullQueuedFilesFromPeer({
     required PeerDevice peer,
     required String destinationFolder,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
     void Function(List<SessionManifestFile> manifest)? onManifestLoaded,

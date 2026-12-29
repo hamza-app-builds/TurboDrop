@@ -1,14 +1,17 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/models.dart';
+import '../engine/transfer_policy.dart';
 import '../platform/native_bridge.dart';
 import '../state/app_controller.dart';
+import '../widgets/app_icon_image.dart';
 import '../widgets/file_actions_sheet.dart';
 import '../widgets/qr_matrix.dart';
 import '../widgets/radar_speedometer.dart';
 import 'file_browser_screen.dart';
 import 'iphone_bridge_screen.dart';
 import 'transfer_radar_screen.dart';
+import 'installed_apps_share_screen.dart';
 
 class HomeTransferScreen extends StatelessWidget {
   const HomeTransferScreen({super.key, required this.controller});
@@ -276,7 +279,63 @@ class HomeTransferScreen extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 14),
+        if (controller.capabilities.osName.startsWith('Android')) ...[
+          const SizedBox(height: 10),
+          Material(
+            color: theme.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(color: theme.primary.withValues(alpha: 0.45)),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () {
+                Navigator.of(context).push<Object?>(
+                  MaterialPageRoute<Object?>(
+                    builder: (_) => InstalledAppsShareScreen(controller: controller),
+                  ),
+                );
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 19,
+                      backgroundColor: theme.primary.withValues(alpha: 0.14),
+                      child: Icon(Icons.apps_rounded, color: theme.primary, size: 21),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            s.t('إرسال التطبيقات المثبتة 📦', 'Send installed apps 📦'),
+                            style: TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 13,
+                              color: theme.textPrimary,
+                            ),
+                          ),
+                          Text(
+                            s.t(
+                              'APK الأساسي وملفات Split وبيانات OBB مع فحص التوقيع',
+                              'Base APK, split APKs and OBB with signature verification',
+                            ),
+                            style: TextStyle(fontSize: 11, color: theme.textSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(Icons.chevron_right_rounded, color: theme.primary),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+        ],
 
         // 2. MODERN AI PHONE FILE HUB (Zero Ads! Real Device Categories + Internal Storage)
         Container(
@@ -509,7 +568,7 @@ class HomeTransferScreen extends StatelessWidget {
             _SpeedChip(
               selected: controller.speedProfile == SpeedProfile.hyperTurbo,
               title: s.speedHyperTitle,
-              subtitle: '16x • 5GHz',
+              subtitle: '20x',
               theme: theme,
               highlight: true,
               onTap: () => controller.setSpeedProfile(SpeedProfile.hyperTurbo),
@@ -518,7 +577,7 @@ class HomeTransferScreen extends StatelessWidget {
             _SpeedChip(
               selected: controller.speedProfile == SpeedProfile.turboStandard,
               title: s.speedTurboTitle,
-              subtitle: '8x',
+              subtitle: '16x',
               theme: theme,
               onTap: () =>
                   controller.setSpeedProfile(SpeedProfile.turboStandard),
@@ -536,15 +595,110 @@ class HomeTransferScreen extends StatelessWidget {
         ),
         const SizedBox(height: 12),
 
+        // User-controlled network fairness and application-level lanes.
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: theme.surfaceElevated,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: theme.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                s.t('أولوية النقل والإنترنت', 'Transfer & Internet Priority'),
+                style: TextStyle(
+                  color: theme.textPrimary,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 13,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                s.t(
+                  'اختار مين له الأولوية وقت النقل. وضع الإنترنت يقلل ضغط النقل، لكنه لا يضمن انعدام التأثير على نفس شبكة Wi-Fi.',
+                  'Choose what gets priority during transfer. Internet-first reduces transfer pressure but cannot guarantee zero impact on shared Wi-Fi.',
+                ),
+                style: TextStyle(color: theme.textSecondary, fontSize: 10.5),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final priority in TransferPriority.values)
+                    ChoiceChip(
+                      label: Text(s.t(
+                        priority == TransferPriority.transferFirst
+                            ? 'أولوية النقل'
+                            : priority == TransferPriority.internetFirst
+                                ? 'أولوية الإنترنت'
+                                : 'متوازن',
+                        priority == TransferPriority.transferFirst
+                            ? 'Transfer first'
+                            : priority == TransferPriority.internetFirst
+                                ? 'Internet first'
+                                : 'Balanced',
+                      )),
+                      selected: controller.transferPriority == priority,
+                      onSelected: (_) => controller.setTransferPriority(priority),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                s.t('عدد مسارات النقل', 'Transfer lanes'),
+                style: TextStyle(
+                  color: theme.textPrimary,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 12,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final selection in TransferLaneSelection.values)
+                    ChoiceChip(
+                      label: Text(
+                        selection == TransferLaneSelection.automatic
+                            ? s.t('تلقائي', 'Auto')
+                            : '${selection.requestedLanes}',
+                      ),
+                      selected: controller.laneSelection == selection,
+                      onSelected: (_) => controller.setLaneSelection(selection),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                s.t(
+                  'المسارات التطبيقية الفعلية: ${controller.transferPolicy.applicationLanes} طلب نقل متزامن (ليست قنوات راديو Wi-Fi مستقلة) • حسب قدرة الجهازين والأولوية',
+                  'Effective application lanes: ${controller.transferPolicy.applicationLanes} concurrent transfer requests (not independent Wi-Fi radio channels) • limited by both devices and priority',
+                ),
+                style: TextStyle(
+                  color: theme.primary,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 11,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
         // 4. Live Hyper-Turbo Speedometer
         HyperTurboSpeedometer(
           theme: theme,
           speedMBps: controller.currentSpeedMBps,
           peakPredictedMBps: tuner.predictedSpeedMBps,
           activeStreams: controller.activeStreamCount,
-          maxStreams: controller.speedProfile.maxStreams,
+          maxStreams: controller.transferPolicy.applicationLanes,
           history: controller.speedHistory,
-          bandLabel: peer?.linkBand ?? '5GHz Wi-Fi 6 Direct',
+          bandLabel: peer?.linkBand ?? 'Local Wi-Fi',
           isAr: s.isAr,
         ),
         const SizedBox(height: 14),
@@ -671,26 +825,14 @@ class HomeTransferScreen extends StatelessWidget {
                       ),
                     ),
                     TextButton.icon(
-                      onPressed: () => controller.toggleTrustedPeer(peer.id),
-                      icon: Icon(
-                        peer.isTrusted
-                            ? Icons.verified_user_rounded
-                            : Icons.add_moderator_outlined,
-                        size: 16,
-                        color: peer.isTrusted
-                            ? theme.success
-                            : theme.textSecondary,
-                      ),
+                      // A visual trust toggle is not cryptographic identity.
+                      // Keep it unavailable until persistent verification and
+                      // revocation are implemented end-to-end.
+                      onPressed: null,
+                      icon: const Icon(Icons.lock_outline_rounded, size: 16),
                       label: Text(
-                        peer.isTrusted
-                            ? s.t('دائرة ثقة', 'Trusted')
-                            : s.t('إضافة للثقة', 'Trust'),
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: peer.isTrusted
-                              ? theme.success
-                              : theme.textSecondary,
-                        ),
+                        s.t('الثقة الآمنة غير متاحة بعد', 'Secure trust unavailable'),
+                        style: const TextStyle(fontSize: 11),
                       ),
                     ),
                   ],
@@ -1314,8 +1456,8 @@ class _TransferCard extends StatelessWidget {
           SnackBar(
             content: Text(
               controller.s.t(
-                '⚙️ فعّل السماح بتثبيت التطبيقات ثم اضغط تثبيت مجدداً!',
-                '⚙️ Enable Allow Installing Apps then tap Install again!',
+                '⚙️ أندرويد يطلب إذن «تثبيت تطبيقات غير معروفة» لـTurboDrop لهذا الـAPK فقط، وسيؤكد التثبيت بنفسه. فعّله من الإعدادات ثم اضغط تثبيت مجدداً — لا تعطّل Play Protect أو حماية الهاتف.',
+                '⚙️ Android needs the per-app install permission for this APK only and confirms the install itself. Allow it in Settings, then tap Install again — do not turn off Play Protect or phone protection.',
               ),
             ),
           ),
@@ -1372,28 +1514,41 @@ class _TransferCard extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  CircleAvatar(
-                    radius: 18,
-                    backgroundColor: (tx.isVaulted ? theme.accent : theme.primary)
-                        .withValues(alpha: 0.14),
-                    child: Icon(
-                      tx.isVaulted
-                          ? Icons.lock_rounded
-                          : tx.isVideo
-                          ? Icons.movie_rounded
-                          : tx.isAudio
-                          ? Icons.music_note_rounded
-                          : tx.isApk
-                          ? Icons.android_rounded
-                          : tx.isImage
-                          ? Icons.image_rounded
-                          : tx.isOutgoing
-                          ? Icons.upload_rounded
-                          : Icons.download_rounded,
-                      color: tx.isVaulted ? theme.accent : theme.primary,
-                      size: 20,
+                  if (tx.isApk &&
+                      tx.resolvedFilePath.isNotEmpty &&
+                      !tx.isVaulted)
+                    AppIconImage(
+                      apkPath: tx.resolvedFilePath,
+                      size: 36,
+                      fallbackColor: theme.primary,
+                      backgroundColor:
+                          theme.primary.withValues(alpha: 0.14),
+                      borderRadius: 18,
+                    )
+                  else
+                    CircleAvatar(
+                      radius: 18,
+                      backgroundColor:
+                          (tx.isVaulted ? theme.accent : theme.primary)
+                              .withValues(alpha: 0.14),
+                      child: Icon(
+                        tx.isVaulted
+                            ? Icons.lock_rounded
+                            : tx.isVideo
+                            ? Icons.movie_rounded
+                            : tx.isAudio
+                            ? Icons.music_note_rounded
+                            : tx.isApk
+                            ? Icons.android_rounded
+                            : tx.isImage
+                            ? Icons.image_rounded
+                            : tx.isOutgoing
+                            ? Icons.upload_rounded
+                            : Icons.download_rounded,
+                        color: tx.isVaulted ? theme.accent : theme.primary,
+                        size: 20,
+                      ),
                     ),
-                  ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(

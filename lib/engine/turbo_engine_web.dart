@@ -1,5 +1,7 @@
 import 'dart:async';
+
 import '../core/models.dart';
+import 'multi_recipient_scheduler.dart';
 import 'turbo_engine.dart';
 import 'turbo_engine_stub.dart';
 
@@ -11,6 +13,7 @@ class _WebTurboEngine implements TurboEnginePlatform {
   final _inProgress = StreamController<RealTransferProgress>.broadcast();
   final _sessions = StreamController<IncomingTransferSession>.broadcast();
   final Set<String> _paused = {};
+  final Set<String> _cancelled = {};
 
   @override
   Stream<PeerDevice> get onPeerDiscovered => _peers.stream;
@@ -28,6 +31,10 @@ class _WebTurboEngine implements TurboEnginePlatform {
   String get sessionToken => 'web-session';
 
   @override
+  @override
+  void setWebLaneLimit(int lanes) {}
+
+  @override
   void setTransferPaused(String transferId, bool paused) {
     if (paused) {
       _paused.add(transferId);
@@ -40,6 +47,12 @@ class _WebTurboEngine implements TurboEnginePlatform {
   bool isTransferPaused(String transferId) => _paused.contains(transferId);
 
   @override
+  void cancelTransfer(String transferId) {
+    _cancelled.add(transferId);
+    _paused.remove(transferId);
+  }
+
+  @override
   Future<WebDropStatus> startLocalServer({
     required String deviceName,
     required String destinationFolder,
@@ -49,7 +62,7 @@ class _WebTurboEngine implements TurboEnginePlatform {
     return WebDropStatus(
       isRunning: true,
       url: 'https://turbodrop.local:$preferredPort/web-drop',
-      localIp: '192.168.1.42',
+      localIp: '',
       port: preferredPort,
       receivedFilesCount: 0,
       sessionToken: sessionToken,
@@ -83,6 +96,31 @@ class _WebTurboEngine implements TurboEnginePlatform {
   }) async => null;
 
   @override
+  Future<String?> redeemPairingTicket(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+    String claimId = '',
+  }) async => null;
+
+  @override
+  Future<PairingRedeemResult> redeemPairingTicketDetailed(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+    required String claimId,
+  }) async =>
+      const PairingRedeemResult(failure: PairingRedeemFailure.unreachable);
+
+  @override
+  Future<bool> confirmPairingTicket(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+    required String claimId,
+  }) async => false;
+
+  @override
   Future<bool> notifySessionStart({
     required PeerDevice peer,
     required String sessionId,
@@ -97,8 +135,12 @@ class _WebTurboEngine implements TurboEnginePlatform {
     required String fileName,
     required String senderName,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
+    MultiRecipientChunkDispatcher? scheduleChunk,
+    String? schedulerSessionId,
+    String? transferIdOverride,
   }) async {
     return const RealSendResult(
       success: false,
@@ -107,10 +149,38 @@ class _WebTurboEngine implements TurboEnginePlatform {
   }
 
   @override
+  Future<SmallFileBatchResult> sendSmallFilesBatchToPeer({
+    required PeerDevice peer,
+    required List<SmallFileBatchInput> files,
+    required String senderName,
+    required SpeedProfile speedProfile,
+    int? maxParallelStreams,
+    bool vaultToVault = false,
+    void Function(SmallFileBatchInput file, RealTransferProgress progress)?
+    onFileProgress,
+  }) async {
+    return SmallFileBatchResult(
+      results: files
+          .map(
+            (f) => SmallFileBatchFileResult(
+              input: f,
+              success: false,
+              errorMessage: 'Use Web Drop Portal in browser mode',
+            ),
+          )
+          .toList(),
+    );
+  }
+
+  @override
+  Map<String, int> get debugRequestCounts => const {};
+
+  @override
   Future<int> pullQueuedFilesFromPeer({
     required PeerDevice peer,
     required String destinationFolder,
     required SpeedProfile speedProfile,
+    int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(RealTransferProgress progress)? onProgress,
     void Function(List<SessionManifestFile> manifest)? onManifestLoaded,
