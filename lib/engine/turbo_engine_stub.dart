@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import '../core/models.dart';
 import 'multi_recipient_scheduler.dart';
 import 'turbo_engine.dart';
@@ -14,6 +15,7 @@ abstract class TurboEnginePlatform {
   void setTransferPaused(String transferId, bool paused);
   void setWebLaneLimit(int lanes);
   bool isTransferPaused(String transferId);
+  void cancelTransfer(String transferId);
 
   Future<WebDropStatus> startLocalServer({
     required String deviceName,
@@ -91,7 +93,7 @@ abstract class TurboEnginePlatform {
     int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(SmallFileBatchInput file, RealTransferProgress progress)?
-        onFileProgress,
+    onFileProgress,
   });
 
   Map<String, int> get debugRequestCounts;
@@ -117,6 +119,7 @@ class _StubEngine implements TurboEnginePlatform {
   final _inProgress = StreamController<RealTransferProgress>.broadcast();
   final _sessions = StreamController<IncomingTransferSession>.broadcast();
   final Set<String> _paused = {};
+  final Set<String> _cancelled = {};
 
   @override
   Stream<PeerDevice> get onPeerDiscovered => _peers.stream;
@@ -148,6 +151,12 @@ class _StubEngine implements TurboEnginePlatform {
 
   @override
   bool isTransferPaused(String transferId) => _paused.contains(transferId);
+
+  @override
+  void cancelTransfer(String transferId) {
+    _cancelled.add(transferId);
+    _paused.remove(transferId);
+  }
 
   @override
   Future<WebDropStatus> startLocalServer({
@@ -253,7 +262,7 @@ class _StubEngine implements TurboEnginePlatform {
     int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(SmallFileBatchInput file, RealTransferProgress progress)?
-        onFileProgress,
+    onFileProgress,
   }) async {
     return SmallFileBatchResult(
       results: files

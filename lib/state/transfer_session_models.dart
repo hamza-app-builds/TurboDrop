@@ -48,7 +48,35 @@ class ActiveTransferSession {
       items.where((i) => i.status == TransferStatus.completed).length;
   int get failedCount =>
       items.where((i) => i.status == TransferStatus.failed).length;
+  int get activeCount =>
+      items.where((i) => i.status == TransferStatus.transferring).length;
+  int get queuedCount =>
+      items.where((i) => i.status == TransferStatus.queued).length;
+  int get pausedCount =>
+      items.where((i) => i.status == TransferStatus.paused).length;
   int get totalCount => items.length;
+
+  // Honest measured speed stats for the sender/receiver panel:
+  // instantaneous is the live rolling rate, average is transferred
+  // bytes over elapsed transfer time, peak is the highest rolling
+  // rate actually observed. None of them is a theoretical link rate.
+  DateTime? _firstProgressAt;
+  double peakSpeedMBps = 0;
+
+  void recordProgressSample(double instantSpeedMBps) {
+    _firstProgressAt ??= DateTime.now();
+    if (instantSpeedMBps > peakSpeedMBps) {
+      peakSpeedMBps = instantSpeedMBps;
+    }
+  }
+
+  double get averageSpeedMBps {
+    final started = _firstProgressAt;
+    if (started == null || transferredBytes <= 0) return 0;
+    final seconds = DateTime.now().difference(started).inMilliseconds / 1000.0;
+    if (seconds < 0.05) return 0;
+    return (transferredBytes / (1024 * 1024)) / seconds;
+  }
 
   double get overallProgress {
     if (items.isEmpty) return 0.0;
@@ -71,7 +99,11 @@ class ActiveTransferSession {
       .fold<double>(0, (sum, item) => sum + item.speedMBps);
 
   int? get estimatedRemainingSeconds {
-    if (isConnecting || hasError || failedCount > 0 || isFinished || remainingBytes <= 0) {
+    if (isConnecting ||
+        hasError ||
+        failedCount > 0 ||
+        isFinished ||
+        remainingBytes <= 0) {
       return null;
     }
     if (!items.any((item) => item.status == TransferStatus.transferring)) {
@@ -86,4 +118,3 @@ class ActiveTransferSession {
     return seconds.ceil();
   }
 }
-

@@ -121,6 +121,44 @@ void main() {
     );
   });
 
+  test('ChaCha20-Poly1305 fast cipher round-trips and binds cipher in AAD', () async {
+    final key = SecretKey(List<int>.generate(32, (i) => i + 5));
+    final payload = List<int>.generate(128 * 1024, (i) => (i * 13) & 0xff);
+    final encrypted = await TurboDropPairingCrypto.encryptChunk(
+      sessionKey: key,
+      plaintext: payload,
+      transferId: 'fast_cipher',
+      chunkIndex: 3,
+      cipher: TurboChunkCipher.chacha20Poly1305,
+    );
+    final clear = await TurboDropPairingCrypto.decryptChunk(
+      sessionKey: key,
+      encrypted: encrypted,
+      transferId: 'fast_cipher',
+      chunkIndex: 3,
+      cipher: TurboChunkCipher.chacha20Poly1305,
+    );
+    expect(clear, payload);
+    expect(encrypted.nonce, hasLength(12));
+    expect(encrypted.mac, hasLength(16));
+    // Reinterpreting the chunk under AES-GCM must fail authentication.
+    await expectLater(
+      TurboDropPairingCrypto.decryptChunk(
+        sessionKey: key,
+        encrypted: encrypted,
+        transferId: 'fast_cipher',
+        chunkIndex: 3,
+        cipher: TurboChunkCipher.aes256Gcm,
+      ),
+      throwsA(anything),
+    );
+    expect(
+      TurboChunkCipher.fromWireName('chacha20-poly1305'),
+      TurboChunkCipher.chacha20Poly1305,
+    );
+    expect(TurboChunkCipher.fromWireName('rot13'), isNull);
+  });
+
   test('each encrypted chunk receives a fresh 96-bit nonce', () async {
     final a = await TurboDropPairingCrypto.createEphemeralKey();
     final b = await TurboDropCryptoTestPeer.create();

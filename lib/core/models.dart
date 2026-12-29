@@ -10,8 +10,11 @@ enum SpeedProfile {
   };
 
   int get chunkSizeKb => switch (this) {
-    SpeedProfile.hyperTurbo => 1024,
-    SpeedProfile.turboStandard => 768,
+    // 2 MiB chunks: half the HTTP/AEAD/checkpoint operations of 1 MiB
+    // while keeping per-lane memory bounded on phones. Larger chunks
+    // mainly hurt resume granularity and memory, not radio throughput.
+    SpeedProfile.hyperTurbo => 2048,
+    SpeedProfile.turboStandard => 1024,
     SpeedProfile.ecoBackground => 256,
   };
 
@@ -31,7 +34,14 @@ enum CompatMode {
 
 enum DevicePlatformKind { android, ios, windows, macos, linux, web }
 
-enum TransferStatus { queued, transferring, paused, verifying, completed, failed }
+enum TransferStatus {
+  queued,
+  transferring,
+  paused,
+  verifying,
+  completed,
+  failed,
+}
 
 class PeerDevice {
   const PeerDevice({

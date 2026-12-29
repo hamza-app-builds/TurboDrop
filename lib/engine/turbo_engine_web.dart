@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import '../core/models.dart';
 import 'multi_recipient_scheduler.dart';
 import 'turbo_engine.dart';
@@ -12,6 +13,7 @@ class _WebTurboEngine implements TurboEnginePlatform {
   final _inProgress = StreamController<RealTransferProgress>.broadcast();
   final _sessions = StreamController<IncomingTransferSession>.broadcast();
   final Set<String> _paused = {};
+  final Set<String> _cancelled = {};
 
   @override
   Stream<PeerDevice> get onPeerDiscovered => _peers.stream;
@@ -43,6 +45,12 @@ class _WebTurboEngine implements TurboEnginePlatform {
 
   @override
   bool isTransferPaused(String transferId) => _paused.contains(transferId);
+
+  @override
+  void cancelTransfer(String transferId) {
+    _cancelled.add(transferId);
+    _paused.remove(transferId);
+  }
 
   @override
   Future<WebDropStatus> startLocalServer({
@@ -149,7 +157,7 @@ class _WebTurboEngine implements TurboEnginePlatform {
     int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(SmallFileBatchInput file, RealTransferProgress progress)?
-        onFileProgress,
+    onFileProgress,
   }) async {
     return SmallFileBatchResult(
       results: files

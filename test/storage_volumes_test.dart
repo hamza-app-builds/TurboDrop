@@ -128,6 +128,27 @@ void main() {
       expect(volumes[1].totalBytes, greaterThan(0));
     });
 
+    test('empty native list still yields device storage + absent card', () {
+      final volumes = normalizeStorageVolumes(const []);
+
+      expect(volumes, hasLength(2));
+      expect(volumes[0].kind, StorageVolumeKind.internal);
+      expect(volumes[0].labelAr, 'ذاكرة الجهاز');
+      expect(volumes[0].path, '/storage/emulated/0');
+      // Unproven root: not claimed readable until listing works.
+      expect(volumes[0].readable, isFalse);
+      expect(volumes[1].state, StorageVolumeState.notPresent);
+    });
+
+    test('card-only native list still gets a device-storage card', () {
+      final volumes = normalizeStorageVolumes([_sdCard()]);
+
+      expect(volumes.map((v) => v.kind), [
+        StorageVolumeKind.internal,
+        StorageVolumeKind.sdCard,
+      ]);
+    });
+
     test('two cards are numbered after the first', () {
       final volumes = normalizeStorageVolumes([
         _internal(),
@@ -200,6 +221,19 @@ void main() {
           volume: _internal(),
           hasAllFilesAccess: true,
           entryCount: 12,
+        ),
+        DirectoryViewState.hasEntries,
+      );
+    });
+
+    test('listed entries are shown even if permission flag is missing', () {
+      // A stale/absent all-files flag must not hide files that did
+      // list; the banner prompts separately.
+      expect(
+        classifyDirectoryView(
+          volume: _internal(readable: false),
+          hasAllFilesAccess: false,
+          entryCount: 7,
         ),
         DirectoryViewState.hasEntries,
       );

@@ -58,6 +58,16 @@ class _IoTurboEngine implements TurboEnginePlatform {
     window: Duration(seconds: 10),
   );
   final Set<String> _pausedTransfers = {};
+  final Set<String> _cancelledTransfers = {};
+  // Sender-side pull progress: unique chunks served per download id, so
+  // the sender panel shows real per-file progress while the receiver
+  // pulls (previously the sender saw nothing at all in this direction).
+  final Map<String, Set<int>> _servedDownloadChunks = {};
+  final Map<String, int> _servedDownloadBytes = {};
+  final Map<String, Stopwatch> _servedDownloadWatch = {};
+  final Map<String, double> _servedDownloadSpeed = {};
+  final Map<String, int> _servedDownloadLastBytes = {};
+  final Map<String, int> _servedDownloadLastMs = {};
   final Map<String, ResilientDownloadManager> _activeDownloadManagers = {};
 
   final _peerController = StreamController<PeerDevice>.broadcast();
@@ -77,8 +87,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
   late String _sessionToken = _generateSecureToken();
 
   final Map<String, String> _sharedSendFiles = {};
-  final Map<String, String> _sharedFileCrcCache = {};
-  final Map<String, String> _sharedFileCrcCacheKeys = {};
   final Map<String, int> _incomingBytesByUpload = {};
   final Map<String, Stopwatch> _incomingWatchByUpload = {};
   final Map<String, Map<int, int>> _incomingChunkLengths = {};
@@ -96,7 +104,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
   final Map<String, Future<void>> _destinationCommitLocks = {};
   final Map<
     String,
-    ({SecretKey key, DateTime expiresAt, Map<String, int> nonceChunks})
+    ({
+      SecretKey key,
+      TurboChunkCipher cipher,
+      DateTime expiresAt,
+      Map<String, int> nonceChunks,
+    })
   >
   _incomingSecureSessions = {};
   // T4: parallel batch requests of one session share one active-upload
@@ -296,12 +309,20 @@ class _IoTurboEngine implements TurboEnginePlatform {
   bool isTransferPaused(String transferId) =>
       _pausedTransfers.contains(transferId);
 
+  @override
+  void cancelTransfer(String transferId) {
+    _cancelledTransfers.add(transferId);
+    _pausedTransfers.remove(transferId);
+    _activeDownloadManagers[transferId]?.cancel(transferId);
+  }
+
   Future<void> _waitWhilePaused(
     String transferId,
     void Function() onPausedTick,
   ) async {
     var notified = false;
-    while (_pausedTransfers.contains(transferId)) {
+    while (_pausedTransfers.contains(transferId) &&
+        !_cancelledTransfers.contains(transferId)) {
       if (!notified) {
         notified = true;
         onPausedTick();
@@ -594,8 +615,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
         suffix++;
       }
       _sharedSendFiles[name] = p;
-      _sharedFileCrcCache.remove(p);
-      _sharedFileCrcCacheKeys.remove(p);
     }
   }
 
@@ -963,65 +982,101 @@ class _IoTurboEngine implements TurboEnginePlatform {
   /// single file or the batchId for a whole small-file session; the
   /// receiver keys the derived session key by the same id. Throws on any
   /// negotiation or peer-proof failure (fail closed, never plaintext).
-  Future<SecretKey> _establishSecureSession({
+  Future<({SecretKey key, TurboChunkCipher cipher})> _establishSecureSession({
     required HttpClient client,
     required PeerDevice peer,
     required String sessionId,
   }) async {
-    final localEphemeral = await TurboDropPairingCrypto.createEphemeralKey();
-    final clientNonce = List<int>.generate(32, (_) => _secureRng.nextInt(256));
-    final clientPublicKeyB64 = base64Url.encode(localEphemeral.publicKey);
-    final clientNonceB64 = base64Url.encode(clientNonce);
-    final clientTranscript =
-        'TurboDrop/v1/handshake/client/$sessionId/$clientPublicKeyB64/$clientNonceB64';
-    final clientProof = await _createPairingProof(
-      peer.sessionToken,
-      clientTranscript,
-    );
-    final request = await client.postUrl(
-      Uri.parse('http://${peer.ip}:${peer.port}/api/turbodrop/secure-session'),
-    );
-    request.headers.contentType = ContentType.json;
-    request.write(
-      jsonEncode({
-        'uploadId': sessionId,
-        'publicKey': clientPublicKeyB64,
-        'clientNonce': clientNonceB64,
-        'proof': clientProof,
-      }),
-    );
-    final response = await request.close().timeout(const Duration(seconds: 12));
-    final body = await utf8.decoder.bind(response).join();
-    if (response.statusCode != HttpStatus.ok) {
-      throw HttpException(
-        'Secure transfer negotiation failed: HTTP ${response.statusCode}',
+    // v3 offers ChaCha20-Poly1305 first (several times faster than the
+    // pure-Dart AES-GCM path on phones) and AES-256-GCM second. The offer
+    // and the server's selection are both inside the HMAC-authenticated
+    // transcripts, so neither can be altered in transit. An older peer
+    // rejects the v3 proof; only then do we retry the exact v1 AES
+    // handshake. Both ciphers are AEAD with the same key/nonce/tag sizes,
+    // so the fallback can cost speed but never confidentiality/integrity,
+    // and plaintext is never an option.
+    for (final offerFastCipher in const [true, false]) {
+      final localEphemeral = await TurboDropPairingCrypto.createEphemeralKey();
+      final clientNonce = List<int>.generate(
+        32,
+        (_) => _secureRng.nextInt(256),
       );
-    }
-    final decoded = jsonDecode(body) as Map<String, dynamic>;
-    if (decoded['version'] != 1) {
-      throw const FormatException(
-        'Unsupported secure transfer protocol version.',
+      final clientPublicKeyB64 = base64Url.encode(localEphemeral.publicKey);
+      final clientNonceB64 = base64Url.encode(clientNonce);
+      const offers = 'chacha20-poly1305,aes-256-gcm';
+      final clientTranscript = offerFastCipher
+          ? 'TurboDrop/v3/handshake/client/$sessionId/$clientPublicKeyB64/$clientNonceB64/$offers'
+          : 'TurboDrop/v1/handshake/client/$sessionId/$clientPublicKeyB64/$clientNonceB64';
+      final clientProof = await _createPairingProof(
+        peer.sessionToken,
+        clientTranscript,
       );
+      final request = await client.postUrl(
+        Uri.parse(
+          'http://${peer.ip}:${peer.port}/api/turbodrop/secure-session',
+        ),
+      );
+      request.headers.contentType = ContentType.json;
+      request.write(
+        jsonEncode({
+          'uploadId': sessionId,
+          'publicKey': clientPublicKeyB64,
+          'clientNonce': clientNonceB64,
+          'proof': clientProof,
+          if (offerFastCipher) 'cipherOffers': offers.split(','),
+        }),
+      );
+      final response = await request.close().timeout(
+        const Duration(seconds: 12),
+      );
+      final body = await utf8.decoder.bind(response).join();
+      if (response.statusCode != HttpStatus.ok) {
+        if (offerFastCipher &&
+            (response.statusCode == HttpStatus.badRequest ||
+                response.statusCode == HttpStatus.unauthorized ||
+                response.statusCode == HttpStatus.upgradeRequired)) {
+          continue;
+        }
+        throw HttpException(
+          'Secure transfer negotiation failed: HTTP ${response.statusCode}',
+        );
+      }
+      final decoded = jsonDecode(body) as Map<String, dynamic>;
+      final expectedVersion = offerFastCipher ? 3 : 1;
+      if (decoded['version'] != expectedVersion) {
+        throw const FormatException(
+          'Unsupported secure transfer protocol version.',
+        );
+      }
+      final cipher = offerFastCipher
+          ? TurboChunkCipher.fromWireName((decoded['cipher'] ?? '').toString())
+          : TurboChunkCipher.aes256Gcm;
+      if (cipher == null) {
+        throw const FormatException('Peer selected an unknown chunk cipher.');
+      }
+      final serverPublicKeyB64 = (decoded['publicKey'] ?? '').toString();
+      final saltB64 = (decoded['salt'] ?? '').toString();
+      final serverTranscript = offerFastCipher
+          ? 'TurboDrop/v3/handshake/server/$sessionId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64/$offers/${cipher.wireName}'
+          : 'TurboDrop/v1/handshake/server/$sessionId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64';
+      final expectedServerProof = await _createPairingProof(
+        peer.sessionToken,
+        serverTranscript,
+      );
+      if (!_constantTimeEquals(
+        expectedServerProof,
+        (decoded['serverProof'] ?? '').toString(),
+      )) {
+        throw const FormatException('Secure peer identity proof failed.');
+      }
+      final key = await localEphemeral.derivePeerSessionKey(
+        remotePublicKey: base64Url.decode(serverPublicKeyB64),
+        salt: base64Url.decode(saltB64),
+        sessionContext: sessionId,
+      );
+      return (key: key, cipher: cipher);
     }
-    final serverPublicKeyB64 = (decoded['publicKey'] ?? '').toString();
-    final saltB64 = (decoded['salt'] ?? '').toString();
-    final serverTranscript =
-        'TurboDrop/v1/handshake/server/$sessionId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64';
-    final expectedServerProof = await _createPairingProof(
-      peer.sessionToken,
-      serverTranscript,
-    );
-    if (!_constantTimeEquals(
-      expectedServerProof,
-      (decoded['serverProof'] ?? '').toString(),
-    )) {
-      throw const FormatException('Secure peer identity proof failed.');
-    }
-    return localEphemeral.derivePeerSessionKey(
-      remotePublicKey: base64Url.decode(serverPublicKeyB64),
-      salt: base64Url.decode(saltB64),
-      sessionContext: sessionId,
-    );
+    throw const HttpException('Secure transfer negotiation failed.');
   }
 
   /// Sends file bytes over up to 20 concurrent application-level HTTP
@@ -1121,11 +1176,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
     var secureSessionEstablished = false;
     try {
       // Native transfers fail closed when X25519 session negotiation fails.
-      final sessionKey = await _establishSecureSession(
+      final secureSession = await _establishSecureSession(
         client: client,
         peer: peer,
         sessionId: uploadId,
       );
+      final sessionKey = secureSession.key;
       secureSessionEstablished = true;
 
       // Ask the receiver which chunks are already durably stored. This makes a
@@ -1193,36 +1249,75 @@ class _IoTurboEngine implements TurboEnginePlatform {
         );
       }
 
-      for (var baseIdx = 0; baseIdx < totalChunks; baseIdx += concurrency) {
-        // Real Pause / Resume check between batches!
-        await _waitWhilePaused(uploadId, () {
-          onProgress?.call(
-            RealTransferProgress(
-              transferId: uploadId,
-              fileName: fileName,
-              peerName: peer.name,
-              peerId: peer.id,
-              transferredBytes: sentBytes,
-              totalBytes: totalBytes,
-              speedMBps: 0,
-              activeStreams: 0,
-              isOutgoing: true,
-              isEncrypted: secureSessionEstablished,
-              completed: false,
-              paused: true,
-            ),
-          );
-        });
+      // Work-stealing lanes: each worker pulls the next chunk as soon as
+      // it finishes, instead of waiting at a batch barrier for the
+      // slowest chunk. On a lossy hotspot one slow lane no longer idles
+      // every other lane, and pause/cancel are honoured per chunk.
+      var nextChunkIndex = 0;
+      var activeWorkers = 0;
+      var lastProgressBytes = 0;
+      var lastProgressMs = sw.elapsedMilliseconds;
+      var rollingSpeedMBps = 0.0;
 
-        final batchCount = min(concurrency, totalChunks - baseIdx);
-        final futures = <Future<void>>[];
-        // Prepare each bounded batch before opening sockets so slow local AEAD
-        // work cannot serialize network lanes one at a time.
-        final sendBarrier = Completer<void>();
+      void emitChunkProgress() {
+        final nowMs = sw.elapsedMilliseconds;
+        final deltaBytes = sentBytes - lastProgressBytes;
+        final deltaMs = nowMs - lastProgressMs;
+        if (deltaBytes > 0 && deltaMs >= 120) {
+          final instant = (deltaBytes / (1024 * 1024)) / (deltaMs / 1000.0);
+          rollingSpeedMBps = rollingSpeedMBps <= 0
+              ? instant
+              : rollingSpeedMBps * 0.55 + instant * 0.45;
+          lastProgressBytes = sentBytes;
+          lastProgressMs = nowMs;
+        }
+        onProgress?.call(
+          RealTransferProgress(
+            transferId: uploadId,
+            fileName: fileName,
+            peerName: peer.name,
+            peerId: peer.id,
+            transferredBytes: min(sentBytes, totalBytes),
+            totalBytes: totalBytes,
+            speedMBps: rollingSpeedMBps,
+            activeStreams: activeWorkers,
+            isOutgoing: true,
+            isEncrypted: secureSessionEstablished,
+            completed: false,
+          ),
+        );
+      }
 
-        for (var offsetIdx = 0; offsetIdx < batchCount; offsetIdx++) {
-          final chunkIdx = baseIdx + offsetIdx;
-          futures.add(() async {
+      Future<void> laneWorker(int laneIndex) async {
+        while (true) {
+          if (_cancelledTransfers.contains(uploadId)) {
+            throw const HttpException('Transfer cancelled by user.');
+          }
+          await _waitWhilePaused(uploadId, () {
+            onProgress?.call(
+              RealTransferProgress(
+                transferId: uploadId,
+                fileName: fileName,
+                peerName: peer.name,
+                peerId: peer.id,
+                transferredBytes: sentBytes,
+                totalBytes: totalBytes,
+                speedMBps: 0,
+                activeStreams: 0,
+                isOutgoing: true,
+                isEncrypted: secureSessionEstablished,
+                completed: false,
+                paused: true,
+              ),
+            );
+          });
+          if (_cancelledTransfers.contains(uploadId)) {
+            throw const HttpException('Transfer cancelled by user.');
+          }
+          final chunkIdx = nextChunkIndex++;
+          if (chunkIdx >= totalChunks) return;
+          activeWorkers++;
+          try {
             final start = chunkIdx * chunkSize;
             final len = min(chunkSize, totalBytes - start);
             final raf = await file.open();
@@ -1238,31 +1333,36 @@ class _IoTurboEngine implements TurboEnginePlatform {
             // Receiver already has this exact chunk; do not waste bandwidth.
             if (receivedChecksums['$chunkIdx'] == crc) {
               sentBytes += slice.length;
-              return;
+              emitChunkProgress();
+              continue;
             }
             final encryptedChunk = await TurboDropPairingCrypto.encryptChunk(
               sessionKey: sessionKey,
               plaintext: slice,
               transferId: uploadId,
               chunkIndex: chunkIdx,
+              cipher: secureSession.cipher,
             );
             final wireBytes = Uint8List.fromList([
               ...encryptedChunk.nonce,
               ...encryptedChunk.mac,
               ...encryptedChunk.cipherText,
             ]);
-            await sendBarrier.future;
+
             Future<void> executeChunk() async {
               var uploaded = false;
               Object? lastErr;
 
               for (var attempt = 1; attempt <= 15; attempt++) {
+                if (_cancelledTransfers.contains(uploadId)) {
+                  throw const HttpException('Transfer cancelled by user.');
+                }
                 try {
                   final uri = Uri.parse(
                     'http://${peer.ip}:${peer.port}/api/turbodrop/upload-chunk'
                     '?uploadId=$uploadId&chunk=$chunkIdx&crc32=$crc',
                   );
-                  final req = await laneClients[offsetIdx].postUrl(uri);
+                  final req = await laneClients[laneIndex].postUrl(uri);
                   req.headers.set('X-Turbo-Upload-Id', uploadId);
                   req.headers.set('X-Turbo-Chunk-Index', '$chunkIdx');
                   req.headers.set('X-Turbo-Total-Chunks', '$totalChunks');
@@ -1311,6 +1411,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
                   }
                   lastErr = 'HTTP ${res.statusCode}: $respText';
                 } catch (e) {
+                  if (_cancelledTransfers.contains(uploadId)) rethrow;
                   lastErr = e;
                 }
                 final backoffMs = min(8000, 250 * (1 << min(attempt - 1, 5)));
@@ -1324,23 +1425,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
               }
 
               sentBytes += slice.length;
-              final sec = max(sw.elapsedMilliseconds / 1000.0, 0.05);
-              final mbps = (sentBytes / (1024 * 1024)) / sec;
-              onProgress?.call(
-                RealTransferProgress(
-                  transferId: uploadId,
-                  fileName: fileName,
-                  peerName: peer.name,
-                  peerId: peer.id,
-                  transferredBytes: min(sentBytes, totalBytes),
-                  totalBytes: totalBytes,
-                  speedMBps: mbps,
-                  activeStreams: batchCount,
-                  isOutgoing: true,
-                  isEncrypted: secureSessionEstablished,
-                  completed: false,
-                ),
-              );
+              emitChunkProgress();
             }
 
             if (scheduleChunk != null) {
@@ -1356,11 +1441,17 @@ class _IoTurboEngine implements TurboEnginePlatform {
             } else {
               await executeChunk();
             }
-          }());
+          } finally {
+            activeWorkers--;
+          }
         }
+      }
 
-        sendBarrier.complete();
-        await Future.wait(futures);
+      await Future.wait(
+        List.generate(min(concurrency, totalChunks), laneWorker),
+      );
+      if (_cancelledTransfers.contains(uploadId)) {
+        throw const HttpException('Transfer cancelled by user.');
       }
 
       final commitUri = Uri.parse(
@@ -1480,6 +1571,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       return RealSendResult(success: false, errorMessage: e.toString());
     } finally {
       _pausedTransfers.remove(uploadId);
+      _cancelledTransfers.remove(uploadId);
       for (final laneClient in laneClients) {
         laneClient.close(force: true);
       }
@@ -1735,11 +1827,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
         ..connectionTimeout = const Duration(seconds: 12)
         ..maxConnectionsPerHost = 8;
       try {
-        final sessionKey = await _establishSecureSession(
+        final secureSession = await _establishSecureSession(
           client: client,
           peer: peer,
           sessionId: batchId,
         );
+        final sessionKey = secureSession.key;
         requestsUsed++;
 
         // One resume check for the whole group: which files are already
@@ -1899,6 +1992,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
                   plaintext: bytes,
                   transferId: item.uploadId,
                   chunkIndex: item.sessionIndex,
+                  cipher: secureSession.cipher,
                 );
                 entries.add(
                   SmallBatchManifestEntry(
@@ -2132,34 +2226,85 @@ class _IoTurboEngine implements TurboEnginePlatform {
       maxParallelStreams ?? speedProfile.maxStreams,
       min(peer.maxParallelStreams, 20),
     ).clamp(1, 20).toInt();
+    final downloadChunkSize = min(
+      speedProfile.chunkSizeKb * 1024,
+      _maxChunkBytes,
+    );
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 12)
       ..maxConnectionsPerHost = concurrency + 2;
     var pulledCount = 0;
 
+    void emit(RealTransferProgress progress) {
+      onProgress?.call(progress);
+      _incomingProgressController.add(progress);
+    }
+
     try {
-      final listUri = Uri.parse(
-        'http://${peer.ip}:${peer.port}/api/turbodrop/files?queuedOnly=1',
-      );
-      final listReq = await client.getUrl(listUri);
-      listReq.headers.set('X-Turbo-Pairing-Context', 'files');
-      listReq.headers.set(
-        'X-Turbo-Pairing-Proof',
-        await _createPairingProof(
-          peer.sessionToken,
-          'TurboDrop/v1/pairing/GET/${listUri.path}/files',
-        ),
-      );
-      final listRes = await listReq.close().timeout(
-        const Duration(seconds: 10),
-      );
-      if (listRes.statusCode != HttpStatus.ok) {
-        await listRes.drain<void>();
+      // Manifest fetch with bounded retries: a single slow/failed list
+      // request must not silently turn a five-file batch into zero files.
+      List<dynamic> rawFiles = const [];
+      Object? manifestError;
+      for (var attempt = 0; attempt < 3; attempt++) {
+        try {
+          final listUri = Uri.parse(
+            'http://${peer.ip}:${peer.port}/api/turbodrop/files?queuedOnly=1',
+          );
+          final listReq = await client.getUrl(listUri);
+          listReq.headers.set('X-Turbo-Pairing-Context', 'files');
+          listReq.headers.set(
+            'X-Turbo-Pairing-Proof',
+            await _createPairingProof(
+              peer.sessionToken,
+              'TurboDrop/v1/pairing/GET/${listUri.path}/files',
+            ),
+          );
+          final listRes = await listReq.close().timeout(
+            const Duration(seconds: 15),
+          );
+          final body = await utf8.decoder
+              .bind(listRes)
+              .join()
+              .timeout(const Duration(seconds: 15));
+          if (listRes.statusCode != HttpStatus.ok) {
+            throw HttpException(
+              'File list request failed: HTTP ${listRes.statusCode}',
+            );
+          }
+          final decoded = jsonDecode(body) as Map<String, dynamic>;
+          rawFiles = (decoded['files'] as List<dynamic>?) ?? const [];
+          manifestError = null;
+          break;
+        } catch (error) {
+          manifestError = error;
+          if (attempt < 2) {
+            await Future<void>.delayed(
+              Duration(milliseconds: 400 * (attempt + 1)),
+            );
+          }
+        }
+      }
+      if (manifestError != null) {
+        emit(
+          RealTransferProgress(
+            transferId: 'pull_manifest_${peer.id}',
+            fileName: 'قائمة الملفات',
+            peerName: peer.name,
+            peerId: peer.id,
+            transferredBytes: 0,
+            totalBytes: 0,
+            speedMBps: 0,
+            activeStreams: 0,
+            isOutgoing: false,
+            isEncrypted: true,
+            completed: false,
+            failed: true,
+            errorMessage:
+                'تعذّر جلب قائمة الملفات بعد 3 محاولات: $manifestError',
+          ),
+        );
         return 0;
       }
-      final body = await utf8.decoder.bind(listRes).join();
-      final decoded = jsonDecode(body) as Map<String, dynamic>;
-      final rawFiles = (decoded['files'] as List<dynamic>?) ?? const [];
 
       final manifest = rawFiles
           .whereType<Map<dynamic, dynamic>>()
@@ -2175,7 +2320,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       if (manifest.isNotEmpty) onManifestLoaded?.call(manifest);
 
       final manager = ResilientDownloadManager(
-        chunkSizeBytes: min(speedProfile.chunkSizeKb * 1024, _maxChunkBytes),
+        chunkSizeBytes: downloadChunkSize,
         maxRetriesPerChunk: 15,
         retryBaseDelay: const Duration(milliseconds: 350),
         maxParallelChunks: concurrency,
@@ -2198,71 +2343,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
         final digest = await Sha256().hash(identity);
         final transferId =
             'pull_${digest.bytes.take(16).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
-        final downloadChunkSize = min(
-          speedProfile.chunkSizeKb * 1024,
-          _maxChunkBytes,
-        );
-        final localEphemeral =
-            await TurboDropPairingCrypto.createEphemeralKey();
-        final clientNonce = List<int>.generate(
-          32,
-          (_) => _secureRng.nextInt(256),
-        );
-        final clientPublicKeyB64 = base64Url.encode(localEphemeral.publicKey);
-        final clientNonceB64 = base64Url.encode(clientNonce);
-        final clientTranscript =
-            'TurboDrop/v1/handshake/client/$transferId/$clientPublicKeyB64/$clientNonceB64';
-        final clientProof = await _createPairingProof(
-          peer.sessionToken,
-          clientTranscript,
-        );
-        final handshakeReq = await client.postUrl(
-          Uri.parse(
-            'http://${peer.ip}:${peer.port}/api/turbodrop/secure-session',
-          ),
-        );
-        handshakeReq.headers.contentType = ContentType.json;
-        handshakeReq.write(
-          jsonEncode({
-            'uploadId': transferId,
-            'publicKey': clientPublicKeyB64,
-            'clientNonce': clientNonceB64,
-            'proof': clientProof,
-          }),
-        );
-        final handshakeRes = await handshakeReq.close().timeout(
-          const Duration(seconds: 12),
-        );
-        final handshakeBody = await utf8.decoder.bind(handshakeRes).join();
-        if (handshakeRes.statusCode != HttpStatus.ok) {
-          throw HttpException(
-            'Secure download negotiation failed: HTTP ${handshakeRes.statusCode}',
-          );
-        }
-        final handshakeJson = jsonDecode(handshakeBody) as Map<String, dynamic>;
-        if (handshakeJson['version'] != 1) {
-          throw const FormatException('Unsupported secure download protocol.');
-        }
-        final serverPublicKeyB64 = (handshakeJson['publicKey'] ?? '')
-            .toString();
-        final saltB64 = (handshakeJson['salt'] ?? '').toString();
-        final serverTranscript =
-            'TurboDrop/v1/handshake/server/$transferId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64';
-        final expectedServerProof = await _createPairingProof(
-          peer.sessionToken,
-          serverTranscript,
-        );
-        if (!_constantTimeEquals(
-          expectedServerProof,
-          (handshakeJson['serverProof'] ?? '').toString(),
-        )) {
-          throw const FormatException('Secure download peer proof failed.');
-        }
-        final downloadSessionKey = await localEphemeral.derivePeerSessionKey(
-          remotePublicKey: base64Url.decode(serverPublicKeyB64),
-          salt: base64Url.decode(saltB64),
-          sessionContext: transferId,
-        );
         final downloadUri = Uri.parse(
           'http://${peer.ip}:${peer.port}/api/turbodrop/download'
           '?name=${Uri.encodeQueryComponent(safeName)}',
@@ -2272,113 +2352,145 @@ class _IoTurboEngine implements TurboEnginePlatform {
           final isCompleted = snapshot.state == DownloadState.completed;
           final isPaused = snapshot.state == DownloadState.paused;
           final isFailed = snapshot.state == DownloadState.failed;
-          final progress = RealTransferProgress(
-            transferId: transferId,
-            fileName: safeName,
-            peerName: peer.name,
-            peerId: peer.id,
-            transferredBytes: min(snapshot.downloadedBytes, totalBytes),
-            totalBytes: totalBytes,
-            speedMBps: snapshot.speedMBps,
-            activeStreams: (isCompleted || isPaused || isFailed)
-                ? 0
-                : (snapshot.state == DownloadState.downloading
-                      ? min(
-                          concurrency,
-                          max(
-                            1,
-                            (totalBytes /
-                                    min(
-                                      speedProfile.chunkSizeKb * 1024,
-                                      _maxChunkBytes,
-                                    ))
-                                .ceil(),
-                          ),
-                        )
-                      : 0),
-            isOutgoing: false,
-            isEncrypted: true,
-            completed: isCompleted,
-            paused: isPaused,
-            failed: isFailed,
-            errorMessage: snapshot.errorDetail,
+          emit(
+            RealTransferProgress(
+              transferId: transferId,
+              fileName: safeName,
+              peerName: peer.name,
+              peerId: peer.id,
+              transferredBytes: min(snapshot.downloadedBytes, totalBytes),
+              totalBytes: totalBytes,
+              speedMBps: snapshot.speedMBps,
+              activeStreams: (isCompleted || isPaused || isFailed)
+                  ? 0
+                  : (snapshot.state == DownloadState.downloading
+                        ? min(
+                            concurrency,
+                            max(1, (totalBytes / downloadChunkSize).ceil()),
+                          )
+                        : 0),
+              isOutgoing: false,
+              isEncrypted: true,
+              completed: isCompleted,
+              paused: isPaused,
+              failed: isFailed,
+              errorMessage: snapshot.errorDetail,
+            ),
           );
-          onProgress?.call(progress);
-          _incomingProgressController.add(progress);
         }
 
-        _activeDownloadManagers[transferId] = manager;
-        late final ResilientDownloadSnapshot snapshot;
-        try {
-          snapshot = await manager.download(
-            id: transferId,
-            url: downloadUri.toString(),
-            destinationDir: targetDir.path,
-            fileName: safeName,
-            expectedShaOrCrc32: expectedCrc.isEmpty ? null : expectedCrc,
-            requestHeaders: {
-              'X-Turbo-Pairing-Context': safeName,
-              'X-Turbo-Head-Proof': await _createPairingProof(
-                peer.sessionToken,
-                'TurboDrop/v1/pairing/HEAD/${downloadUri.path}/$safeName',
-              ),
-              'X-Turbo-Get-Proof': await _createPairingProof(
-                peer.sessionToken,
-                'TurboDrop/v1/pairing/GET/${downloadUri.path}/$safeName',
-              ),
-              'X-Turbo-Secure-Version': '1',
-              'X-Turbo-Download-Id': transferId,
-              'X-Turbo-Download-Chunk-Size': '$downloadChunkSize',
-            },
-            decryptChunk: (chunkIndex, wireBytes) async {
-              if (wireBytes.length < 28) {
-                throw const FormatException(
-                  'Encrypted download chunk is truncated.',
-                );
-              }
-              return TurboDropPairingCrypto.decryptChunk(
-                sessionKey: downloadSessionKey,
-                encrypted: EncryptedTransferChunk(
-                  nonce: wireBytes.sublist(0, 12),
-                  mac: wireBytes.sublist(12, 28),
-                  cipherText: wireBytes.sublist(28),
-                ),
-                transferId: transferId,
-                chunkIndex: chunkIndex,
-              );
-            },
-            onProgress: emitSnapshot,
-          );
-        } finally {
+        // One file gets a fresh-session retry, and its failure never
+        // aborts the rest of the batch: five files must not become zero
+        // because the first handshake or chunk lane hiccuped. Verified
+        // chunks stay checkpointed, so the retry resumes missing ranges.
+        ResilientDownloadSnapshot? snapshot;
+        Object? fileError;
+        for (var attempt = 0; attempt < 2; attempt++) {
+          ({SecretKey key, TurboChunkCipher cipher})? secureSession;
           try {
-            final closeUri = Uri.parse(
-              'http://${peer.ip}:${peer.port}/api/turbodrop/secure-session-close',
+            secureSession = await _establishSecureSession(
+              client: client,
+              peer: peer,
+              sessionId: transferId,
             );
-            final closeReq = await client.postUrl(closeUri);
-            closeReq.headers.set('X-Turbo-Secure-Version', '1');
-            closeReq.headers.set('X-Turbo-Upload-Id', transferId);
-            closeReq.headers.set(
-              'X-Turbo-Session-Proof',
-              await _createSecureRequestProof(
-                downloadSessionKey,
-                'POST',
-                closeUri.path,
-                transferId,
-                'close',
-              ),
+            final session = secureSession;
+            _activeDownloadManagers[transferId] = manager;
+            snapshot = await manager.download(
+              id: transferId,
+              url: downloadUri.toString(),
+              destinationDir: targetDir.path,
+              fileName: safeName,
+              expectedShaOrCrc32: expectedCrc.isEmpty ? null : expectedCrc,
+              requestHeaders: {
+                'X-Turbo-Pairing-Context': safeName,
+                'X-Turbo-Head-Proof': await _createPairingProof(
+                  peer.sessionToken,
+                  'TurboDrop/v1/pairing/HEAD/${downloadUri.path}/$safeName',
+                ),
+                'X-Turbo-Get-Proof': await _createPairingProof(
+                  peer.sessionToken,
+                  'TurboDrop/v1/pairing/GET/${downloadUri.path}/$safeName',
+                ),
+                'X-Turbo-Secure-Version': '1',
+                'X-Turbo-Download-Id': transferId,
+                'X-Turbo-Download-Chunk-Size': '$downloadChunkSize',
+              },
+              decryptChunk: (chunkIndex, wireBytes) async {
+                if (wireBytes.length < 28) {
+                  throw const FormatException(
+                    'Encrypted download chunk is truncated.',
+                  );
+                }
+                return TurboDropPairingCrypto.decryptChunk(
+                  sessionKey: session.key,
+                  encrypted: EncryptedTransferChunk(
+                    nonce: wireBytes.sublist(0, 12),
+                    mac: wireBytes.sublist(12, 28),
+                    cipherText: wireBytes.sublist(28),
+                  ),
+                  transferId: transferId,
+                  chunkIndex: chunkIndex,
+                  cipher: session.cipher,
+                );
+              },
+              onProgress: emitSnapshot,
             );
-            final closeRes = await closeReq.close().timeout(
-              const Duration(seconds: 8),
-            );
-            await closeRes.drain<void>();
-          } catch (_) {}
-          _activeDownloadManagers.remove(transferId);
-          _pausedTransfers.remove(transferId);
+            fileError = null;
+            if (snapshot.state == DownloadState.completed) break;
+            fileError = snapshot.errorDetail ?? 'Download did not complete.';
+          } catch (error) {
+            fileError = error;
+          } finally {
+            if (secureSession != null) {
+              try {
+                final closeUri = Uri.parse(
+                  'http://${peer.ip}:${peer.port}/api/turbodrop/secure-session-close',
+                );
+                final closeReq = await client.postUrl(closeUri);
+                closeReq.headers.set('X-Turbo-Secure-Version', '1');
+                closeReq.headers.set('X-Turbo-Upload-Id', transferId);
+                closeReq.headers.set(
+                  'X-Turbo-Session-Proof',
+                  await _createSecureRequestProof(
+                    secureSession.key,
+                    'POST',
+                    closeUri.path,
+                    transferId,
+                    'close',
+                  ),
+                );
+                final closeRes = await closeReq.close().timeout(
+                  const Duration(seconds: 8),
+                );
+                await closeRes.drain<void>();
+              } catch (_) {}
+            }
+            _activeDownloadManagers.remove(transferId);
+            _pausedTransfers.remove(transferId);
+          }
+          if (attempt == 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 600));
+          }
         }
 
-        if (snapshot.state != DownloadState.completed) {
-          // Keep verified chunk files and manifest. A later retry resumes only
-          // missing or damaged ranges; never delete a user's partial progress.
+        if (snapshot == null || snapshot.state != DownloadState.completed) {
+          emit(
+            RealTransferProgress(
+              transferId: transferId,
+              fileName: safeName,
+              peerName: peer.name,
+              peerId: peer.id,
+              transferredBytes: min(snapshot?.downloadedBytes ?? 0, totalBytes),
+              totalBytes: totalBytes,
+              speedMBps: 0,
+              activeStreams: 0,
+              isOutgoing: false,
+              isEncrypted: true,
+              completed: false,
+              failed: true,
+              errorMessage: 'فشل استقبال الملف بعد محاولتين: $fileError',
+            ),
+          );
           continue;
         }
 
@@ -2401,8 +2513,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
           ),
         );
       }
-      return pulledCount;
-    } catch (_) {
       return pulledCount;
     } finally {
       client.close(force: true);
@@ -2484,18 +2594,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
   }
 
   /// Computes full IEEE CRC32 in streaming 256KB blocks (zero OOM on multi-GB files!).
-  Future<String> _cachedFileCrc32(File file, FileStat stat) async {
-    final cacheKey = '${stat.size}:${stat.modified.microsecondsSinceEpoch}';
-    if (_sharedFileCrcCacheKeys[file.path] == cacheKey) {
-      final cached = _sharedFileCrcCache[file.path];
-      if (cached != null) return cached;
-    }
-    final crc = await _streamFileCrc32(file);
-    _sharedFileCrcCacheKeys[file.path] = cacheKey;
-    _sharedFileCrcCache[file.path] = crc;
-    return crc;
-  }
-
   Future<String> _streamFileCrc32(File file) async {
     var crc = 0;
     await for (final chunk in file.openRead()) {
@@ -2978,11 +3076,31 @@ class _IoTurboEngine implements TurboEnginePlatform {
           await req.response.close();
           return;
         }
+        // Native v3: cipher offers are authenticated in the client
+        // transcript and the selection in the server transcript. The
+        // browser portal stays on WebCrypto AES-GCM (v2), and native
+        // peers without offers keep the exact v1 AES handshake.
+        final rawCipherOffers = decoded['cipherOffers'];
+        final cipherOffers = <String>[
+          if (!isWebBootstrap && rawCipherOffers is List)
+            for (final offer in rawCipherOffers)
+              if (TurboChunkCipher.fromWireName(offer.toString()) != null)
+                offer.toString(),
+        ];
+        final offersFastCipher = cipherOffers.isNotEmpty;
+        final selectedCipher =
+            cipherOffers.contains(TurboChunkCipher.chacha20Poly1305.wireName)
+            ? TurboChunkCipher.chacha20Poly1305
+            : TurboChunkCipher.aes256Gcm;
+        final offersWire = cipherOffers.join(',');
         final transcriptVersion = isWebBootstrap
             ? 'v2/web-handshake'
+            : offersFastCipher
+            ? 'v3/handshake'
             : 'v1/handshake';
-        final clientTranscript =
-            'TurboDrop/$transcriptVersion/client/$uploadId/$clientPublicKeyB64/$clientNonceB64';
+        final clientTranscript = offersFastCipher
+            ? 'TurboDrop/$transcriptVersion/client/$uploadId/$clientPublicKeyB64/$clientNonceB64/$offersWire'
+            : 'TurboDrop/$transcriptVersion/client/$uploadId/$clientPublicKeyB64/$clientNonceB64';
         final expectedClientProof = isWebBootstrap
             ? await TurboDropPairingCrypto.createTranscriptProof(
                 secretKey: SecretKey(_webCryptoSecret),
@@ -3033,13 +3151,15 @@ class _IoTurboEngine implements TurboEnginePlatform {
         }
         _incomingSecureSessions[uploadId] = (
           key: sessionKey,
+          cipher: selectedCipher,
           expiresAt: DateTime.now().add(const Duration(hours: 2)),
           nonceChunks: <String, int>{},
         );
         final serverPublicKeyB64 = base64Url.encode(serverEphemeral.publicKey);
         final saltB64 = base64Url.encode(salt);
-        final serverTranscript =
-            'TurboDrop/$transcriptVersion/server/$uploadId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64';
+        final serverTranscript = offersFastCipher
+            ? 'TurboDrop/$transcriptVersion/server/$uploadId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64/$offersWire/${selectedCipher.wireName}'
+            : 'TurboDrop/$transcriptVersion/server/$uploadId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64';
         final serverProof = isWebBootstrap
             ? await TurboDropPairingCrypto.createTranscriptProof(
                 secretKey: SecretKey(_webCryptoSecret),
@@ -3049,7 +3169,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
         req.response.headers.contentType = ContentType.json;
         req.response.write(
           jsonEncode({
-            'version': isWebBootstrap ? 2 : 1,
+            'version': isWebBootstrap ? 2 : (offersFastCipher ? 3 : 1),
+            if (offersFastCipher) 'cipher': selectedCipher.wireName,
             'publicKey': serverPublicKeyB64,
             'salt': saltB64,
             'serverProof': serverProof,
@@ -3210,7 +3331,10 @@ class _IoTurboEngine implements TurboEnginePlatform {
             'name': entry.key,
             'sizeBytes': stat.size,
             'etag': '"td-${stat.size}-${stat.modified.millisecondsSinceEpoch}"',
-            'crc32': await _cachedFileCrc32(f, stat),
+            // No crc32 here on purpose: hashing the whole queue before
+            // replying delayed (and with a client timeout could kill)
+            // multi-file pulls before the first byte. Integrity comes
+            // from per-chunk AEAD + chunk CRC + assembly CRC.
           });
         }
       }
@@ -3324,6 +3448,33 @@ class _IoTurboEngine implements TurboEnginePlatform {
           await req.response.close();
           return;
         }
+        if (_cancelledTransfers.contains(secureDownloadId)) {
+          req.response.statusCode = HttpStatus.gone;
+          req.response.headers.set('X-Turbo-Cancelled', '1');
+          await req.response.close();
+          return;
+        }
+        // Sender pause: hold the chunk briefly; the receiver retries
+        // with backoff, so a longer pause surfaces as reconnecting
+        // there instead of a silent hang.
+        var pauseWaitedMs = 0;
+        while (_pausedTransfers.contains(secureDownloadId) &&
+            pauseWaitedMs < 8000 &&
+            !_cancelledTransfers.contains(secureDownloadId)) {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          pauseWaitedMs += 250;
+        }
+        if (_cancelledTransfers.contains(secureDownloadId)) {
+          req.response.statusCode = HttpStatus.gone;
+          req.response.headers.set('X-Turbo-Cancelled', '1');
+          await req.response.close();
+          return;
+        }
+        if (_pausedTransfers.contains(secureDownloadId)) {
+          req.response.statusCode = HttpStatus.locked;
+          await req.response.close();
+          return;
+        }
         final raf = await file.open();
         try {
           await raf.setPosition(start);
@@ -3339,6 +3490,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
             plaintext: chunkBytes,
             transferId: secureDownloadId,
             chunkIndex: start ~/ downloadChunkSize,
+            cipher: secureDownloadSession.cipher,
           );
           final wireBytes = Uint8List.fromList([
             ...encrypted.nonce,
@@ -3349,6 +3501,62 @@ class _IoTurboEngine implements TurboEnginePlatform {
           req.response.headers.contentLength = wireBytes.length;
           req.response.add(wireBytes);
           await req.response.close();
+          // Sender panel progress (unique chunks only; retries of the
+          // same chunk do not inflate transferred bytes or speed).
+          final chunkIndex = start ~/ downloadChunkSize;
+          final servedChunks = _servedDownloadChunks.putIfAbsent(
+            secureDownloadId,
+            () => <int>{},
+          );
+          final watch = _servedDownloadWatch.putIfAbsent(
+            secureDownloadId,
+            () => Stopwatch()..start(),
+          );
+          if (servedChunks.add(chunkIndex)) {
+            final servedBytes =
+                (_servedDownloadBytes[secureDownloadId] ?? 0) + len;
+            _servedDownloadBytes[secureDownloadId] = servedBytes;
+            final nowMs = watch.elapsedMilliseconds;
+            final lastBytes = _servedDownloadLastBytes[secureDownloadId] ?? 0;
+            final lastMs = _servedDownloadLastMs[secureDownloadId] ?? 0;
+            var speed = _servedDownloadSpeed[secureDownloadId] ?? 0;
+            if (servedBytes > lastBytes && nowMs - lastMs >= 120) {
+              final instant =
+                  ((servedBytes - lastBytes) / (1024 * 1024)) /
+                  ((nowMs - lastMs) / 1000.0);
+              speed = speed <= 0 ? instant : speed * 0.55 + instant * 0.45;
+              _servedDownloadSpeed[secureDownloadId] = speed;
+              _servedDownloadLastBytes[secureDownloadId] = servedBytes;
+              _servedDownloadLastMs[secureDownloadId] = nowMs;
+            }
+            final complete = servedBytes >= totalLen;
+            _incomingProgressController.add(
+              RealTransferProgress(
+                transferId: secureDownloadId,
+                fileName: safeName,
+                peerName: 'الجهاز المستقبل',
+                peerId: '',
+                transferredBytes: min(servedBytes, totalLen),
+                totalBytes: totalLen,
+                speedMBps: complete
+                    ? (totalLen / (1024 * 1024)) /
+                          max(watch.elapsedMilliseconds / 1000.0, 0.05)
+                    : speed,
+                activeStreams: complete ? 0 : 1,
+                isOutgoing: true,
+                isEncrypted: true,
+                completed: complete,
+              ),
+            );
+            if (complete) {
+              _servedDownloadChunks.remove(secureDownloadId);
+              _servedDownloadBytes.remove(secureDownloadId);
+              _servedDownloadWatch.remove(secureDownloadId);
+              _servedDownloadSpeed.remove(secureDownloadId);
+              _servedDownloadLastBytes.remove(secureDownloadId);
+              _servedDownloadLastMs.remove(secureDownloadId);
+            }
+          }
           return;
         } finally {
           await raf.close();
@@ -3691,6 +3899,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
             ),
             transferId: uploadId,
             chunkIndex: chunkIdx,
+            cipher: secureSession.cipher,
           );
           secureSession.nonceChunks[nonceKey] = chunkIdx;
         } catch (_) {
@@ -4096,7 +4305,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
         await _sendUnauthorized(req);
         return;
       }
-      ({SecretKey key, DateTime expiresAt, Map<String, int> nonceChunks})?
+      ({
+        SecretKey key,
+        TurboChunkCipher cipher,
+        DateTime expiresAt,
+        Map<String, int> nonceChunks,
+      })?
       secureSession;
       if (secure) {
         final manifestSha = (await Sha256().hash(batch.manifestBytes)).bytes
@@ -4247,6 +4461,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
                   ),
                   transferId: entry.uploadId,
                   chunkIndex: entry.index,
+                  cipher: session.cipher,
                 );
               } catch (_) {
                 results.add(failure('Encrypted file authentication failed.'));

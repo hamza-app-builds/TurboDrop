@@ -3,11 +3,7 @@
 /// A "lane" is an application-level concurrent HTTP range/chunk request,
 /// not an independent Wi-Fi radio channel. Shared Wi-Fi airtime and router
 /// capacity still constrain all traffic.
-enum TransferPriority {
-  transferFirst,
-  internetFirst,
-  balanced,
-}
+enum TransferPriority { transferFirst, internetFirst, balanced }
 
 enum TransferLaneSelection {
   automatic,
@@ -46,10 +42,13 @@ class TransferNetworkSnapshot {
   final int estimatedMbps;
   final double? roundTripMs;
   final double? packetLossPercent;
+
   /// 0 = cool, 1 = severe thermal pressure.
   final double thermalPressure;
+
   /// Measured device battery percentage; null when the platform does not expose it.
   final int? batteryPercent;
+
   /// True only when the user/device has an actual signal that other traffic
   /// is active. Do not infer this from a single speed estimate.
   final bool internetBusy;
@@ -154,11 +153,20 @@ class TransferPolicy {
               : network.estimatedMbps);
 
     final requested = selection.requestedLanes;
-    var chosen = requested ?? _automaticChoice(
-      estimatedMbps: effectiveMbps,
-      hardwareCap: hardwareCap,
-      priorityCap: priorityCap,
-    );
+    // estimatedMbps == 0 means "unknown" (QR peers carry no link
+    // estimate), not a measured 0 Mbit/s link. Treating unknown as the
+    // slowest bucket pinned real transfers to 2 lanes and was a direct
+    // cause of the ~1 MB/s device speed. Unknown starts at a balanced
+    // 6 lanes; measured throughput/retry telemetry then bounds it.
+    final linkUnknown = measuredMbps == null && network.estimatedMbps <= 0;
+    var chosen =
+        requested ??
+        _automaticChoice(
+          estimatedMbps: effectiveMbps,
+          hardwareCap: hardwareCap,
+          priorityCap: priorityCap,
+          linkUnknown: linkUnknown,
+        );
 
     if (chosen > hardwareCap) chosen = hardwareCap;
     if (chosen > priorityCap) chosen = priorityCap;
@@ -193,15 +201,18 @@ class TransferPolicy {
     required int estimatedMbps,
     required int hardwareCap,
     required int priorityCap,
+    bool linkUnknown = false,
   }) {
-    final byLink = switch (estimatedMbps) {
-      < 25 => 2,
-      < 80 => 4,
-      < 180 => 8,
-      < 400 => 12,
-      < 800 => 16,
-      _ => 20,
-    };
+    final byLink = linkUnknown
+        ? 6
+        : switch (estimatedMbps) {
+            < 25 => 2,
+            < 80 => 4,
+            < 180 => 8,
+            < 400 => 12,
+            < 800 => 16,
+            _ => 20,
+          };
     var chosen = byLink;
     if (chosen > hardwareCap) chosen = hardwareCap;
     if (chosen > priorityCap) chosen = priorityCap;

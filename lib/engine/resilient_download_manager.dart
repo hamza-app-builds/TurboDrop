@@ -220,6 +220,7 @@ class ResilientDownloadManager {
     } while (await candidate.exists());
     return candidate;
   }
+
   ResilientDownloadManager({
     this.chunkSizeBytes = 1024 * 1024, // 1 MB chunks for fast 4G recovery
     this.maxRetriesPerChunk = 6,
@@ -230,6 +231,7 @@ class ResilientDownloadManager {
   final int chunkSizeBytes;
   final int maxRetriesPerChunk;
   final Duration retryBaseDelay;
+
   /// Maximum simultaneous, independently verified HTTP byte-range requests.
   /// Hyper-Turbo defaults to 24; callers may lower it for battery/thermal limits.
   final int maxParallelChunks;
@@ -248,7 +250,8 @@ class ResilientDownloadManager {
     String? fileName,
     String? expectedShaOrCrc32,
     Map<String, String> requestHeaders = const {},
-    Future<List<int>> Function(int chunkIndex, List<int> wireBytes)? decryptChunk,
+    Future<List<int>> Function(int chunkIndex, List<int> wireBytes)?
+    decryptChunk,
     void Function(ResilientDownloadSnapshot snapshot)? onProgress,
   }) async {
     _pausedFlags[id] = false;
@@ -266,7 +269,9 @@ class ResilientDownloadManager {
       await dir.create(recursive: true);
     }
 
-    final requestedFile = File('${dir.path}${Platform.pathSeparator}$resolvedName');
+    final requestedFile = File(
+      '${dir.path}${Platform.pathSeparator}$resolvedName',
+    );
     final finalFile = await _availableDestination(requestedFile);
     final partFile = File('${finalFile.path}.tdpart');
     final metaFile = File('${finalFile.path}.tdmeta.json');
@@ -371,9 +376,9 @@ class ResilientDownloadManager {
         var canReuse = false;
         if (await metaFile.exists()) {
           try {
-            final saved =
-                jsonDecode(await metaFile.readAsString())
-                    as Map<String, dynamic>;
+            final saved = jsonDecode(
+              await metaFile.readAsString(),
+            ) as Map<String, dynamic>;
             final savedTotal = saved['totalBytes'] as int?;
             final savedSource = saved['sourceIdentity']?.toString();
             final savedEtag = saved['etag']?.toString();
@@ -386,9 +391,7 @@ class ResilientDownloadManager {
                 savedEtag != null &&
                 savedEtag.isNotEmpty &&
                 savedEtag == serverEtag;
-            if (savedTotal == totalBytes &&
-                sourceMatches &&
-                validatorMatches) {
+            if (savedTotal == totalBytes && sourceMatches && validatorMatches) {
               chunks = (saved['chunks'] as List<dynamic>)
                   .map(
                     (e) => ChunkCheckpoint.fromJson(e as Map<String, dynamic>),
@@ -421,7 +424,13 @@ class ResilientDownloadManager {
               ),
             );
           }
-          await _saveManifest(metaFile, totalBytes, serverEtag, sourceIdentity, chunks);
+          await _saveManifest(
+            metaFile,
+            totalBytes,
+            serverEtag,
+            sourceIdentity,
+            chunks,
+          );
         }
 
         return await _runChunkedDownload(
@@ -444,7 +453,9 @@ class ResilientDownloadManager {
         );
       } else {
         if (decryptChunk != null) {
-          throw const HttpException('Encrypted peer downloads require verified HTTP Range support.');
+          throw const HttpException(
+            'Encrypted peer downloads require verified HTTP Range support.',
+          );
         }
         // Fallback single-stream atomic download with auto-retry if server
         // does not support HTTP Range.
@@ -488,7 +499,8 @@ class ResilientDownloadManager {
     required List<ChunkCheckpoint> chunks,
     required String? expectedChecksum,
     required Map<String, String> requestHeaders,
-    Future<List<int>> Function(int chunkIndex, List<int> wireBytes)? decryptChunk,
+    Future<List<int>> Function(int chunkIndex, List<int> wireBytes)?
+    decryptChunk,
     required void Function() onRetryIncrement,
     required void Function() onChunkRepaired,
     required ResilientDownloadSnapshot Function({
@@ -536,9 +548,7 @@ class ResilientDownloadManager {
       if (checkpoint.index != i ||
           checkpoint.startByte != expectedStart ||
           checkpoint.endByte != expectedEnd) {
-        throw const FormatException(
-          'بيانات شرائح الاستكمال غير صالحة.',
-        );
+        throw const FormatException('بيانات شرائح الاستكمال غير صالحة.');
       }
       if (!checkpoint.completed) continue;
 
@@ -552,7 +562,8 @@ class ResilientDownloadManager {
         if (stat.type == FileSystemEntityType.file &&
             stat.size == expectedLength) {
           final actualCrc = Crc32.hex(await chunkFile.readAsBytes());
-          chunkIsValid = checkpoint.crc32Hex.isNotEmpty &&
+          chunkIsValid =
+              checkpoint.crc32Hex.isNotEmpty &&
               actualCrc == checkpoint.crc32Hex.toUpperCase();
         }
       } on FileSystemException {
@@ -575,7 +586,13 @@ class ResilientDownloadManager {
         if (await chunkFile.exists()) await chunkFile.delete();
       }
     }
-    await _saveManifest(metaFile, totalBytes, serverEtag, sourceIdentity, chunks);
+    await _saveManifest(
+      metaFile,
+      totalBytes,
+      serverEtag,
+      sourceIdentity,
+      chunks,
+    );
 
     // Fetch independent ranges concurrently. Each chunk is written to its own
     // staging file, fsynced, CRC-checked, then checkpointed before it is counted.
@@ -585,7 +602,13 @@ class ResilientDownloadManager {
     Future<void> persistManifest() {
       final snapshot = List<ChunkCheckpoint>.from(chunks);
       manifestQueue = manifestQueue.then(
-        (_) => _saveManifest(metaFile, totalBytes, serverEtag, sourceIdentity, snapshot),
+        (_) => _saveManifest(
+          metaFile,
+          totalBytes,
+          serverEtag,
+          sourceIdentity,
+          snapshot,
+        ),
       );
       return manifestQueue;
     }
@@ -593,52 +616,50 @@ class ResilientDownloadManager {
     final sw = Stopwatch()..start();
     var bytesThisSession = 0;
 
-    for (var base = 0; base < chunks.length; base += maxParallelChunks) {
-      if (_cancelledFlags[id] == true) {
-        return emit(
-          state: DownloadState.failed,
-          totalBytes: totalBytes,
-          downloadedBytes: doneBytes,
-          speedMBps: 0,
-          etag: serverEtag,
-          ar: 'تم إلغاء التحميل. الشرائح السليمة محفوظة.',
-          en: 'Download cancelled. Verified chunks are preserved.',
-        );
+    // Work-stealing lanes: a finished lane immediately takes the next
+    // missing chunk instead of idling at a batch barrier behind the
+    // slowest lane (the old behaviour on lossy hotspots).
+    final pending = chunks.where((chunk) => !chunk.completed).toList();
+    var nextPending = 0;
+    var lastSpeedBytes = 0;
+    var lastSpeedMs = sw.elapsedMilliseconds;
+    var rollingSpeedMBps = 0.0;
+
+    double measureRollingSpeed() {
+      final nowMs = sw.elapsedMilliseconds;
+      final deltaBytes = bytesThisSession - lastSpeedBytes;
+      final deltaMs = nowMs - lastSpeedMs;
+      if (deltaBytes > 0 && deltaMs >= 120) {
+        final instant = (deltaBytes / (1024 * 1024)) / (deltaMs / 1000.0);
+        rollingSpeedMBps = rollingSpeedMBps <= 0
+            ? instant
+            : rollingSpeedMBps * 0.55 + instant * 0.45;
+        lastSpeedBytes = bytesThisSession;
+        lastSpeedMs = nowMs;
       }
-      if (_pausedFlags[id] == true) {
-        emit(
-          state: DownloadState.paused,
-          totalBytes: totalBytes,
-          downloadedBytes: doneBytes,
-          speedMBps: 0,
-          etag: serverEtag,
-          ar: 'متوقف مؤقتًا — الشرائح السليمة محفوظة. اضغط استكمال للمتابعة.',
-          en: 'Paused — verified chunks are safely checkpointed. Resume to continue.',
-        );
-        while (_pausedFlags[id] == true && _cancelledFlags[id] != true) {
-          await Future<void>.delayed(const Duration(milliseconds: 180));
-        }
-        if (_cancelledFlags[id] == true) {
-          return emit(
-            state: DownloadState.failed,
+      return rollingSpeedMBps;
+    }
+
+    Future<void> laneWorker() async {
+      while (true) {
+        if (_cancelledFlags[id] == true) return;
+        if (_pausedFlags[id] == true) {
+          emit(
+            state: DownloadState.paused,
             totalBytes: totalBytes,
             downloadedBytes: doneBytes,
             speedMBps: 0,
             etag: serverEtag,
-            ar: 'تم إلغاء النقل مع الاحتفاظ بالشرائح السليمة.',
-            en: 'Transfer cancelled; verified chunks remain available.',
+            ar: 'متوقف مؤقتًا — الشرائح السليمة محفوظة. اضغط استكمال للمتابعة.',
+            en: 'Paused — verified chunks are safely checkpointed. Resume to continue.',
           );
+          while (_pausedFlags[id] == true && _cancelledFlags[id] != true) {
+            await Future<void>.delayed(const Duration(milliseconds: 180));
+          }
+          if (_cancelledFlags[id] == true) return;
         }
-      }
-
-      final batch = chunks
-          .skip(base)
-          .take(maxParallelChunks)
-          .where((chunk) => !chunk.completed)
-          .toList();
-      if (batch.isEmpty) continue;
-
-      await Future.wait(batch.map((c) async {
+        if (nextPending >= pending.length) return;
+        final c = pending[nextPending++];
         final expectedLen = c.endByte - c.startByte + 1;
         final cf = File(
           '${chunkDir.path}${Platform.pathSeparator}chunk_${c.index}.bin',
@@ -646,6 +667,7 @@ class ResilientDownloadManager {
         var chunkOk = false;
 
         for (var attempt = 0; attempt < maxRetriesPerChunk; attempt++) {
+          if (_cancelledFlags[id] == true) return;
           try {
             final req = await client.getUrl(uri);
             req.headers.set(HttpHeaders.userAgentHeader, 'TurboDrop/1.1');
@@ -658,18 +680,22 @@ class ResilientDownloadManager {
               req.headers.set('If-Range', serverEtag);
             }
 
-            final res = await req.close();
+            final res = await req.close().timeout(const Duration(seconds: 20));
+            if (res.statusCode == HttpStatus.gone) {
+              await res.drain<void>();
+              throw const HttpException('Transfer cancelled by sender.');
+            }
             if (res.statusCode != HttpStatus.partialContent) {
               await res.drain<void>();
               throw HttpException('Unexpected HTTP ${res.statusCode}');
             }
 
-            final contentRange =
-                res.headers.value(HttpHeaders.contentRangeHeader);
+            final contentRange = res.headers.value(
+              HttpHeaders.contentRangeHeader,
+            );
             final rangeMatch = contentRange == null
                 ? null
-                : RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
-                    .firstMatch(contentRange);
+                : RegExp(r'^bytes (\d+)-(\d+)/(\d+)$').firstMatch(contentRange);
             if (rangeMatch == null ||
                 int.tryParse(rangeMatch.group(1)!) != c.startByte ||
                 int.tryParse(rangeMatch.group(2)!) != c.endByte ||
@@ -680,8 +706,7 @@ class ResilientDownloadManager {
               );
             }
 
-            final responseEtag =
-                res.headers.value(HttpHeaders.etagHeader);
+            final responseEtag = res.headers.value(HttpHeaders.etagHeader);
             if (serverEtag != null &&
                 (responseEtag == null || responseEtag != serverEtag)) {
               await res.drain<void>();
@@ -689,11 +714,17 @@ class ResilientDownloadManager {
                 'Missing or changed resource validator during ranged transfer',
               );
             }
-            final serverChunkCrc =
-                res.headers.value('x-chunk-crc32')?.toUpperCase();
+            final serverChunkCrc = res.headers
+                .value('x-chunk-crc32')
+                ?.toUpperCase();
             final builder = BytesBuilder(copy: false);
-            await for (final data in res) {
+            await for (final data in res.timeout(const Duration(seconds: 30))) {
               builder.add(data);
+              if (builder.length > expectedLen + 28) {
+                throw HttpException(
+                  'Oversized chunk ${c.index}: ${builder.length} bytes',
+                );
+              }
             }
             final wireBytes = builder.takeBytes();
             final bytes = decryptChunk == null
@@ -712,9 +743,7 @@ class ResilientDownloadManager {
                 serverChunkCrc.isNotEmpty &&
                 serverChunkCrc != actualCrc) {
               onChunkRepaired();
-              throw HttpException(
-                'Corrupted chunk ${c.index} CRC mismatch',
-              );
+              throw HttpException('Corrupted chunk ${c.index} CRC mismatch');
             }
 
             await cf.writeAsBytes(bytes, flush: true);
@@ -729,14 +758,11 @@ class ResilientDownloadManager {
             bytesThisSession += expectedLen;
             await persistManifest();
 
-            final elapsedSec = max(sw.elapsedMilliseconds / 1000.0, 0.05);
-            final speedMBps =
-                (bytesThisSession / (1024 * 1024)) / elapsedSec;
             emit(
               state: DownloadState.downloading,
               totalBytes: totalBytes,
               downloadedBytes: doneBytes,
-              speedMBps: speedMBps,
+              speedMBps: measureRollingSpeed(),
               etag: serverEtag,
               ar: 'نقل متوازٍ آمن: ${chunks.where((x) => x.completed).length}/${chunks.length} شريحة سليمة.',
               en: 'Parallel verified transfer: ${chunks.where((x) => x.completed).length}/${chunks.length} chunks.',
@@ -744,6 +770,11 @@ class ResilientDownloadManager {
             chunkOk = true;
             break;
           } catch (err) {
+            if (_cancelledFlags[id] == true) return;
+            if (err.toString().contains('cancelled by sender')) {
+              _cancelledFlags[id] = true;
+              return;
+            }
             onRetryIncrement();
             emit(
               state: DownloadState.reconnecting,
@@ -764,9 +795,26 @@ class ResilientDownloadManager {
             'Could not complete chunk ${c.index}; verified chunks remain saved for resume.',
           );
         }
-      }));
+      }
+    }
 
-      await manifestQueue;
+    if (pending.isNotEmpty) {
+      await Future.wait(
+        List.generate(min(maxParallelChunks, pending.length), (_) {
+          return laneWorker();
+        }),
+      );
+    }
+    if (_cancelledFlags[id] == true) {
+      return emit(
+        state: DownloadState.failed,
+        totalBytes: totalBytes,
+        downloadedBytes: doneBytes,
+        speedMBps: 0,
+        etag: serverEtag,
+        ar: 'تم إلغاء التحميل. الشرائح السليمة محفوظة للاستكمال.',
+        en: 'Download cancelled. Verified chunks are preserved for resume.',
+      );
     }
 
     await manifestQueue;
@@ -799,7 +847,10 @@ class ResilientDownloadManager {
       await sink.close();
     }
 
-    final fullCrcHex = rollingCrc.toRadixString(16).padLeft(8, '0').toUpperCase();
+    final fullCrcHex = rollingCrc
+        .toRadixString(16)
+        .padLeft(8, '0')
+        .toUpperCase();
     if (expectedChecksum != null &&
         expectedChecksum.isNotEmpty &&
         expectedChecksum.toUpperCase() != fullCrcHex) {

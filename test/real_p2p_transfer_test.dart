@@ -526,7 +526,7 @@ void main() {
       if (await tempDir.exists()) await tempDir.delete(recursive: true);
     });
     final payload = Uint8List.fromList(
-      List<int>.generate(17 * 1024 * 1024, (i) => (i * 31 + 7) & 0xFF),
+      List<int>.generate(41 * 1024 * 1024, (i) => (i * 31 + 7) & 0xFF),
     );
     final source = File('${tempDir.path}/many-lanes.bin');
     await source.writeAsBytes(payload, flush: true);
@@ -551,8 +551,12 @@ void main() {
         final clientPublicKeyB64 = base64Url.encode(clientPublicKey);
         final clientNonceB64 = base64Url.encode(clientNonce);
         const psk = 'test-session-token';
-        final clientTranscript =
-            'TurboDrop/v1/handshake/client/$uploadId/$clientPublicKeyB64/$clientNonceB64';
+        final offers = (body['cipherOffers'] as List<dynamic>?)
+            ?.map((e) => e.toString())
+            .join(',');
+        final clientTranscript = offers == null
+            ? 'TurboDrop/v1/handshake/client/$uploadId/$clientPublicKeyB64/$clientNonceB64'
+            : 'TurboDrop/v3/handshake/client/$uploadId/$clientPublicKeyB64/$clientNonceB64/$offers';
         final expectedClientProof =
             await TurboDropPairingCrypto.createTranscriptProof(
               secretKey: SecretKey(utf8.encode(psk)),
@@ -568,8 +572,9 @@ void main() {
         );
         final serverPublicKeyB64 = base64Url.encode(ephemeral.publicKey);
         final saltB64 = base64Url.encode(salt);
-        final serverTranscript =
-            'TurboDrop/v1/handshake/server/$uploadId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64';
+        final serverTranscript = offers == null
+            ? 'TurboDrop/v1/handshake/server/$uploadId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64'
+            : 'TurboDrop/v3/handshake/server/$uploadId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64/$offers/chacha20-poly1305';
         final serverProof = await TurboDropPairingCrypto.createTranscriptProof(
           secretKey: SecretKey(utf8.encode(psk)),
           transcript: serverTranscript,
@@ -577,7 +582,8 @@ void main() {
         req.response.headers.contentType = ContentType.json;
         req.response.write(
           jsonEncode({
-            'version': 1,
+            'version': offers == null ? 1 : 3,
+            if (offers != null) 'cipher': 'chacha20-poly1305',
             'publicKey': serverPublicKeyB64,
             'salt': saltB64,
             'serverProof': serverProof,
@@ -641,6 +647,7 @@ void main() {
             ),
             transferId: uploadId,
             chunkIndex: chunkIndex,
+            cipher: TurboChunkCipher.chacha20Poly1305,
           );
           expect(plaintext, isNotEmpty);
           // Hold each accepted request long enough to observe the full

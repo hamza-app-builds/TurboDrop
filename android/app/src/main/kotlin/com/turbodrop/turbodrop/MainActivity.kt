@@ -23,6 +23,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
+import android.net.wifi.SoftApConfiguration
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
@@ -1107,11 +1108,19 @@ class MainActivity : FlutterFragmentActivity() {
             result.success(mapOf("active" to false, "error" to "Wi-Fi unavailable"))
             return
         }
-        try {
-            @Suppress("MissingPermission")
-            wifi.startLocalOnlyHotspot(
-                object : WifiManager.LocalOnlyHotspotCallback() {
-                    override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation?) {
+        // Prefer a 5 GHz SoftAP: on dual-band phones (OPPO Reno8 T 5G
+        // and the Samsung trial device are Wi-Fi 5 dual-band) 2.4 GHz
+        // hotspot throughput is typically only a few MB/s, while 5 GHz
+        // close-range can be several times faster. Android may still
+        // refuse 5 GHz (region/channel rules); then retry once with the
+        // system default band instead of failing the pairing.
+        var retriedWithDefaultBand = false
+        fun startHotspot(prefer5Ghz: Boolean) {
+            try {
+                val callback = object : WifiManager.LocalOnlyHotspotCallback() {
+                    override fun onStarted(
+                        reservation: WifiManager.LocalOnlyHotspotReservation?
+                    ) {
                         super.onStarted(reservation)
                         hotspotReservation = reservation
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1126,7 +1135,6 @@ class MainActivity : FlutterFragmentActivity() {
                             @Suppress("DEPRECATION")
                             hotspotPass = cfg?.preSharedKey ?: ""
                         }
-                        // Poll up to 2 seconds until Android assigns the SoftAP IPv4 address!
                         var tries = 0
                         fun waitForApIp() {
                             val ip = resolveBestLocalIp()
@@ -1137,7 +1145,8 @@ class MainActivity : FlutterFragmentActivity() {
                                         "active" to true,
                                         "ssid" to hotspotSsid,
                                         "password" to hotspotPass,
-                                        "ip" to ip
+                                        "ip" to ip,
+                                        "band" to if (prefer5Ghz) "5GHz" else "default"
                                     )
                                 )
                             } else {
@@ -1149,6 +1158,11 @@ class MainActivity : FlutterFragmentActivity() {
 
                     override fun onFailed(reason: Int) {
                         super.onFailed(reason)
+                        if (prefer5Ghz && !retriedWithDefaultBand) {
+                            retriedWithDefaultBand = true
+                            startHotspot(prefer5Ghz = false)
+                            return
+                        }
                         result.success(
                             mapOf(
                                 "active" to false,
@@ -1156,12 +1170,39 @@ class MainActivity : FlutterFragmentActivity() {
                             )
                         )
                     }
-                },
-                mainHandler
-            )
-        } catch (t: Throwable) {
-            result.success(mapOf("active" to false, "error" to (t.message ?: "Hotspot failed")))
+                }
+                @Suppress("MissingPermission")
+                if (prefer5Ghz &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ) {
+                    val config = SoftApConfiguration.Builder()
+                        .setBand(SoftApConfiguration.BAND_5GHZ)
+                        .build()
+                    wifi.startLocalOnlyHotspot(
+                        config,
+                        { command -> mainHandler.post(command) },
+                        callback
+                    )
+                } else {
+                    wifi.startLocalOnlyHotspot(callback, mainHandler)
+                }
+            } catch (t: Throwable) {
+                if (prefer5Ghz && !retriedWithDefaultBand) {
+                    retriedWithDefaultBand = true
+                    startHotspot(prefer5Ghz = false)
+                } else {
+                    result.success(
+                        mapOf(
+                            "active" to false,
+                            "error" to (t.message ?: "Hotspot failed")
+                        )
+                    )
+                }
+            }
         }
+        startHotspot(
+            prefer5Ghz = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        )
     }
 
     /**

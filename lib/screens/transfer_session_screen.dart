@@ -21,10 +21,7 @@ import 'file_browser_screen.dart';
 ///      plus tapping the row opens the full Action Sheet (Open Folder, Share, Vault, External).
 /// 3) Bottom Quick Actions: "إرسال المزيد لنفس الجهاز" + "تم".
 class TransferSessionScreen extends StatelessWidget {
-  const TransferSessionScreen({
-    super.key,
-    required this.controller,
-  });
+  const TransferSessionScreen({super.key, required this.controller});
 
   final AppController controller;
 
@@ -106,7 +103,8 @@ class TransferSessionScreen extends StatelessWidget {
         }
 
         final pct = (session.overallProgress * 100).clamp(0, 100).round();
-        final isDone = session.isFinished &&
+        final isDone =
+            session.isFinished &&
             !session.hasError &&
             session.failedCount == 0 &&
             session.completedCount == session.totalCount;
@@ -118,7 +116,10 @@ class TransferSessionScreen extends StatelessWidget {
 
         final speedLabel = switch (controller.speedProfile) {
           SpeedProfile.hyperTurbo => s.t('🚀 Turbo Plus', '🚀 Turbo Plus'),
-          SpeedProfile.turboStandard => s.t('⚡ Turbo Standard', '⚡ Turbo Standard'),
+          SpeedProfile.turboStandard => s.t(
+            '⚡ Turbo Standard',
+            '⚡ Turbo Standard',
+          ),
           SpeedProfile.ecoBackground => s.t('🌿 اقتصادي', '🌿 Eco'),
         };
         final etaSeconds = session.estimatedRemainingSeconds;
@@ -127,8 +128,14 @@ class TransferSessionScreen extends StatelessWidget {
           appBar: AppBar(
             title: Text(
               session.isOutgoing
-                  ? s.t('⬆️ جاري الإرسال إلى ${session.peerName}', '⬆️ Sending to ${session.peerName}')
-                  : s.t('⬇️ جاري الاستقبال من ${session.peerName}', '⬇️ Receiving from ${session.peerName}'),
+                  ? s.t(
+                      '⬆️ جاري الإرسال إلى ${session.peerName}',
+                      '⬆️ Sending to ${session.peerName}',
+                    )
+                  : s.t(
+                      '⬇️ جاري الاستقبال من ${session.peerName}',
+                      '⬇️ Receiving from ${session.peerName}',
+                    ),
               style: TextStyle(
                 fontSize: 15,
                 fontWeight: FontWeight.w900,
@@ -137,8 +144,14 @@ class TransferSessionScreen extends StatelessWidget {
             ),
             actions: [
               Container(
-                margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                margin: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 10,
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
                 decoration: BoxDecoration(
                   color: theme.primary.withValues(alpha: 0.16),
                   borderRadius: BorderRadius.circular(99),
@@ -166,7 +179,9 @@ class TransferSessionScreen extends StatelessWidget {
                   width: double.infinity,
                   margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                   padding: const EdgeInsets.symmetric(
-                      horizontal: 14, vertical: 10),
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
                   decoration: BoxDecoration(
                     color: theme.surface,
                     borderRadius: BorderRadius.circular(16),
@@ -193,10 +208,7 @@ class TransferSessionScreen extends StatelessWidget {
                   gradient: LinearGradient(
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
-                    colors: [
-                      accent.withValues(alpha: 0.24),
-                      theme.surface,
-                    ],
+                    colors: [accent.withValues(alpha: 0.24), theme.surface],
                   ),
                   borderRadius: BorderRadius.circular(22),
                   border: Border.all(color: accent, width: 1.6),
@@ -241,14 +253,29 @@ class TransferSessionScreen extends StatelessWidget {
                             children: [
                               Text(
                                 session.hasError
-                                    ? s.t('❌ تعذّر إكمال النقل', '❌ Transfer Interrupted')
+                                    ? s.t(
+                                        '❌ تعذّر إكمال النقل',
+                                        '❌ Transfer Interrupted',
+                                      )
                                     : session.isConnecting
-                                    ? s.t('📡 جاري الربط والمصادقة...', '📡 Connecting & Authenticating...')
+                                    ? s.t(
+                                        '📡 جاري الربط والمصادقة...',
+                                        '📡 Connecting & Authenticating...',
+                                      )
                                     : isDone
-                                    ? s.t('✅ اكتمل النقل بنجاح 100%!', '✅ All Files Transferred 100%!')
+                                    ? s.t(
+                                        '✅ اكتمل النقل بنجاح 100%!',
+                                        '✅ All Files Transferred 100%!',
+                                      )
                                     : session.isOutgoing
-                                    ? s.t('⚡ جاري الإرسال فائق السرعة...', '⚡ Hyper-Turbo Sending...')
-                                    : s.t('⚡ جاري الاستقبال فائق السرعة...', '⚡ Hyper-Turbo Receiving...'),
+                                    ? s.t(
+                                        '⚡ جاري الإرسال فائق السرعة...',
+                                        '⚡ Hyper-Turbo Sending...',
+                                      )
+                                    : s.t(
+                                        '⚡ جاري الاستقبال فائق السرعة...',
+                                        '⚡ Hyper-Turbo Receiving...',
+                                      ),
                                 style: TextStyle(
                                   fontSize: 15,
                                   fontWeight: FontWeight.w900,
@@ -322,6 +349,86 @@ class TransferSessionScreen extends StatelessWidget {
 
                     const SizedBox(height: 8),
                     Wrap(
+                      spacing: 12,
+                      runSpacing: 6,
+                      children: [
+                        Text(
+                          '✅ ${s.t("اكتمل", "Done")} ${session.completedCount}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: theme.success,
+                          ),
+                        ),
+                        Text(
+                          '⚡ ${s.t("جارٍ", "Active")} ${session.activeCount}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: accent,
+                          ),
+                        ),
+                        Text(
+                          '⏳ ${s.t("انتظار", "Waiting")} ${session.queuedCount}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: theme.textSecondary,
+                          ),
+                        ),
+                        if (session.pausedCount > 0)
+                          Text(
+                            '⏸️ ${s.t("متوقف", "Paused")} ${session.pausedCount}',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFFFFB020),
+                            ),
+                          ),
+                        if (session.failedCount > 0)
+                          Text(
+                            '❌ ${s.t("فشل", "Failed")} ${session.failedCount}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              color: theme.danger,
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 14,
+                      runSpacing: 6,
+                      children: [
+                        Text(
+                          '${s.t("الآن", "Now")} ${session.activeSpeedMBps.toStringAsFixed(1)} MB/s',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w900,
+                            color: accent,
+                          ),
+                        ),
+                        Text(
+                          '${s.t("المتوسط", "Average")} ${session.averageSpeedMBps.toStringAsFixed(1)} MB/s',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: theme.textPrimary,
+                          ),
+                        ),
+                        Text(
+                          '${s.t("الذروة", "Peak")} ${session.peakSpeedMBps.toStringAsFixed(1)} MB/s',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: theme.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
                       spacing: 16,
                       runSpacing: 6,
                       children: [
@@ -377,8 +484,7 @@ class TransferSessionScreen extends StatelessWidget {
                   speedMBps: session.activeSpeedMBps,
                   activeLanes: session.items
                       .where(
-                        (item) =>
-                            item.status == TransferStatus.transferring,
+                        (item) => item.status == TransferStatus.transferring,
                       )
                       .fold<int>(0, (sum, item) => sum + item.activeStreams),
                   theme: theme,
@@ -388,7 +494,10 @@ class TransferSessionScreen extends StatelessWidget {
 
               // Section Header for Batch Files Box
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 4,
+                ),
                 child: Row(
                   children: [
                     Icon(
@@ -637,7 +746,7 @@ class _SessionFileRow extends StatelessWidget {
                               : isPaused
                               ? s.t('⏸️ متوقف ($pct%)', '⏸️ Paused ($pct%)')
                               : isActive
-                              ? '$pct% • ⚡ ${item.speedMBps.toStringAsFixed(1)} MB/s'
+                              ? '$pct% • ⚡ ${item.speedMBps.toStringAsFixed(1)} MB/s${item.speedMBps > 0 && item.totalBytes > item.transferredBytes ? ' • ⏱️ ${(((item.totalBytes - item.transferredBytes) / (item.speedMBps * 1024 * 1024)).ceil())} ${s.t("ث", "s")}' : ''}'
                               : s.t('⏳ في الانتظار', '⏳ Waiting'),
                           style: TextStyle(
                             fontSize: 11,
@@ -721,16 +830,32 @@ class _SessionFileRow extends StatelessWidget {
                   ),
                 )
               else if (isActive || isPaused)
-                IconButton.filledTonal(
-                  onPressed: () => controller.togglePauseTransfer(item.id),
-                  tooltip: isPaused
-                      ? s.t('استكمال النقل', 'Resume')
-                      : s.t('إيقاف مؤقت', 'Pause'),
-                  icon: Icon(
-                    isPaused ? Icons.play_arrow_rounded : Icons.pause_rounded,
-                    color: isPaused ? theme.success : theme.primary,
-                    size: 20,
-                  ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton.filledTonal(
+                      onPressed: () => controller.togglePauseTransfer(item.id),
+                      tooltip: isPaused
+                          ? s.t('استكمال النقل', 'Resume')
+                          : s.t('إيقاف مؤقت', 'Pause'),
+                      icon: Icon(
+                        isPaused
+                            ? Icons.play_arrow_rounded
+                            : Icons.pause_rounded,
+                        color: isPaused ? theme.success : theme.primary,
+                        size: 20,
+                      ),
+                    ),
+                    IconButton.filledTonal(
+                      onPressed: () => controller.cancelTransferItem(item.id),
+                      tooltip: s.t('إلغاء النقل', 'Cancel transfer'),
+                      icon: Icon(
+                        Icons.close_rounded,
+                        color: theme.danger,
+                        size: 20,
+                      ),
+                    ),
+                  ],
                 ),
             ],
           ),

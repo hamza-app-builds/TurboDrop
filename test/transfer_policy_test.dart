@@ -75,6 +75,21 @@ void main() {
     expect(result.reason, contains('no telemetry-based backoff was applied'));
   });
 
+  test('unknown link estimate starts at six lanes, not two', () {
+    // QR peers carry estimatedMbps=0 meaning unknown. Treating that as
+    // a measured slow link pinned device transfers to 2 lanes.
+    final result = TransferPolicy.decide(
+      priority: TransferPriority.transferFirst,
+      selection: TransferLaneSelection.automatic,
+      network: const TransferNetworkSnapshot(
+        peerMaxStreams: 20,
+        estimatedMbps: 0,
+      ),
+      profileMaxStreams: 20,
+    );
+    expect(result.applicationLanes, 6);
+  });
+
   test('balanced mode caps a healthy manual request at eight', () {
     final result = TransferPolicy.decide(
       priority: TransferPriority.balanced,

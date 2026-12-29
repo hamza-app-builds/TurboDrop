@@ -455,6 +455,7 @@ class AppController extends ChangeNotifier {
   RealTransferProgress? _activeTopTransfer;
   ActiveTransferSession? _activeSession;
   int _sessionOpenCounter = 0;
+  bool _senderPanelOpened = false;
   HardwareReadiness _hardwareReadiness = const HardwareReadiness(
     storageGranted: false,
     wifiEnabled: false,
@@ -1015,12 +1016,27 @@ class AppController extends ChangeNotifier {
           (i.peerId == item.peerId &&
               i.localFilePath == null &&
               item.localFilePath == null &&
-              i.fileName == item.fileName),
+              i.fileName == item.fileName) ||
+          // Sender-pull progress arrives with the download id, while the
+          // staged panel item was created from the file selection; match
+          // the same outgoing file by name+size so its row updates.
+          (sess.isOutgoing &&
+              item.isOutgoing &&
+              i.fileName == item.fileName &&
+              i.totalBytes == item.totalBytes &&
+              i.status != TransferStatus.completed),
     );
     if (idx == -1) {
       sess.items.add(item);
     } else {
-      sess.items[idx] = item;
+      final previous = sess.items[idx];
+      sess.items[idx] =
+          (item.localFilePath == null && previous.localFilePath != null)
+          ? item.copyWith(localFilePath: previous.localFilePath)
+          : item;
+    }
+    if (item.speedMBps > 0) {
+      sess.recordProgressSample(sess.activeSpeedMBps);
     }
     if (sess.failedCount > 0) {
       sess.hasError = true;
@@ -1117,7 +1133,15 @@ class AppController extends ChangeNotifier {
     } else {
       _transfers[idx] = updated;
     }
-    _syncItemIntoActiveSession(updated, createIfMissing: !prog.isOutgoing);
+    final hadSession = _activeSession != null;
+    _syncItemIntoActiveSession(updated, createIfMissing: true);
+    // Sender-pull: the first served chunk opens the sender panel once,
+    // so the sender sees every file's state without leaving the QR
+    // screen before the receiver actually connects.
+    if (prog.isOutgoing && hadSession && !_senderPanelOpened) {
+      _senderPanelOpened = true;
+      _sessionOpenCounter++;
+    }
     _safeNotify();
   }
 
@@ -1359,6 +1383,7 @@ class AppController extends ChangeNotifier {
           ),
         )
         .toList();
+    _senderPanelOpened = false;
     _activeSession = ActiveTransferSession(
       sessionId: sessionId,
       peerName: peerName,
@@ -1885,11 +1910,38 @@ class AppController extends ChangeNotifier {
           pendingSmall.add(f);
           continue;
         }
-        await flushSmall();
-        if (!dataGuard.mayStartNextFile) break;
-        if (await sendOneLegacy(f)) succeeded++;
+        try {
+          await flushSmall();
+        } catch (error) {
+          // A failed small-file batch must not kill the large files
+          // behind it; those rows stay retryable in the panel.
+          _bannerMessage = s.t(
+            'فشلت دفعة ملفات صغيرة ($error) — أكمل باقي الملفات.',
+            'A small-file batch failed ($error) — continuing with the rest.',
+          );
+        }
+        if (!dataGuard.mayStartNextFile) {
+          _bannerMessage = s.t(
+            'توقف الإرسال لحماية باقة البيانات: الاتصال لم يعد على الواي فاي/الهوتسبوت المحلي. الملفات المتبقية في الانتظار ويمكن إعادة المحاولة.',
+            'Sending stopped to protect mobile data: the link is no longer local Wi-Fi/hotspot. Remaining files stay queued for retry.',
+          );
+          if (_activeSession != null) {
+            _activeSession!
+              ..hasError = true
+              ..errorMessage = _bannerMessage;
+          }
+          break;
+        }
+        try {
+          if (await sendOneLegacy(f)) succeeded++;
+        } catch (_) {
+          // sendRealFileToPeer reports per-file failure in the panel;
+          // continue with the next file instead of aborting the batch.
+        }
       }
-      await flushSmall();
+      try {
+        await flushSmall();
+      } catch (_) {}
     } finally {
       // Success, per-file failure, or an exception all clear the shared queue
       // and release only the client-side Wi-Fi binding.
@@ -1944,11 +1996,26 @@ class AppController extends ChangeNotifier {
 
   /// Prepares selected real files for Web Drop / Receiver QR pull.
   Future<void> stageSelectedFilesForWebDrop(List<DeviceFileEntry> files) async {
-    final paths = files
+    final sendable = files
         .where((f) => !f.isDirectory && f.path.isNotEmpty)
-        .map((f) => f.path)
         .toList();
+    final paths = sendable.map((f) => f.path).toList();
     await _engine.setSharedSendQueue(paths);
+    // Sender panel exists from staging time: every selected file is a
+    // queued row with count/size; live served-chunk progress updates
+    // each row and opens the panel when the receiver starts pulling.
+    if (sendable.isNotEmpty) {
+      beginSessionForUi(
+        isOutgoing: true,
+        peerName: s.t('الجهاز المستقبل', 'Receiving device'),
+        files: sendable,
+        isConnecting: false,
+        stageMessage: s.t(
+          '📋 ${sendable.length} ملف جاهز — في انتظار مسح المستقبل للباركود وبدء الاستقبال...',
+          '📋 ${sendable.length} file(s) staged — waiting for the receiver to scan and start...',
+        ),
+      );
+    }
     _safeNotify();
   }
 
@@ -2961,6 +3028,25 @@ class AppController extends ChangeNotifier {
     }
     _safeNotify();
     return result.success;
+  }
+
+  void cancelTransferItem(String id) {
+    _engine.cancelTransfer(id);
+    final txIdx = _transfers.indexWhere((t) => t.id == id);
+    if (txIdx != -1) {
+      _transfers[txIdx] = _transfers[txIdx].copyWith(
+        status: TransferStatus.failed,
+        speedMBps: 0,
+        activeStreams: 0,
+        checksumShort: 'CANCELLED',
+        aiNote: s.t(
+          'أُلغي النقل. الشرائح السليمة محفوظة للاستكمال عند إعادة المحاولة.',
+          'Transfer cancelled. Verified chunks are kept for resume on retry.',
+        ),
+      );
+      _syncItemIntoActiveSession(_transfers[txIdx]);
+    }
+    _safeNotify();
   }
 
   void togglePauseTransfer(String id) {

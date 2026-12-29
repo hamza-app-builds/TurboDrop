@@ -103,4 +103,51 @@ void main() {
     expect(session.estimatedRemainingSeconds, isNull);
   });
 
+  test('sender panel counts and measured speed stats', () {
+    final session = ActiveTransferSession(
+      sessionId: 'panel',
+      peerName: 'Peer',
+      isOutgoing: true,
+      items: [
+        makeItem(
+          id: 'done',
+          totalBytes: 1000,
+          transferredBytes: 1000,
+          speedMBps: 0,
+          status: TransferStatus.completed,
+        ),
+        makeItem(
+          id: 'active',
+          totalBytes: 2000,
+          transferredBytes: 500,
+          speedMBps: 4,
+        ),
+        makeItem(
+          id: 'wait',
+          totalBytes: 3000,
+          transferredBytes: 0,
+          speedMBps: 0,
+          status: TransferStatus.queued,
+        ),
+        makeItem(
+          id: 'bad',
+          totalBytes: 4000,
+          transferredBytes: 10,
+          speedMBps: 0,
+          status: TransferStatus.failed,
+        ),
+      ],
+    );
+    expect(session.totalCount, 4);
+    expect(session.completedCount, 1);
+    expect(session.activeCount, 1);
+    expect(session.queuedCount, 1);
+    expect(session.failedCount, 1);
+    session.recordProgressSample(4);
+    session.recordProgressSample(7.5);
+    session.recordProgressSample(3);
+    expect(session.peakSpeedMBps, 7.5);
+    expect(session.activeSpeedMBps, 4);
+    expect(session.averageSpeedMBps, greaterThanOrEqualTo(0));
+  });
 }

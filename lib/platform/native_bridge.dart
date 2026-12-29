@@ -296,6 +296,22 @@ List<StorageVolume> normalizeStorageVolumes(
     }
   }
 
+  // Device storage always exists on Android: if the native list came
+  // back empty or without a primary volume, surface the conventional
+  // root (unreadable until proven otherwise) instead of dropping the
+  // «ذاكرة الجهاز» card entirely.
+  if (ensureSdCardSlot &&
+      !byKey.values.any((v) => v.kind == StorageVolumeKind.internal) &&
+      !byKey.values.any((v) => v.path == '/storage/emulated/0')) {
+    byKey['path:/storage/emulated/0'] = const StorageVolume(
+      id: 'internal-fallback',
+      path: '/storage/emulated/0',
+      kind: StorageVolumeKind.internal,
+      state: StorageVolumeState.mounted,
+      isPrimary: true,
+    );
+  }
+
   final volumes = byKey.values.toList()
     ..sort((a, b) {
       final byKind = _kindRank(a.kind).compareTo(_kindRank(b.kind));
@@ -383,9 +399,13 @@ DirectoryViewState classifyDirectoryView({
   if (volume != null && volume.isPresent && !volume.isMounted) {
     return DirectoryViewState.volumeUnmounted;
   }
+  // Entries that actually listed are shown even if the permission flag
+  // is stale or missing (the banner still prompts for all-files
+  // access); hiding real files behind a permission hint would look
+  // exactly like the reported empty tab.
+  if (entryCount > 0) return DirectoryViewState.hasEntries;
   if (!hasAllFilesAccess) return DirectoryViewState.permissionDenied;
-  if (entryCount == 0) return DirectoryViewState.emptyFolder;
-  return DirectoryViewState.hasEntries;
+  return DirectoryViewState.emptyFolder;
 }
 
 /// File selection keyed by absolute path. It intentionally survives
@@ -622,6 +642,28 @@ class NativePlatformBridge {
           );
         }
       } catch (_) {}
+    }
+    final isAndroid =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    if (isAndroid) {
+      // The native overview failed on a real phone: report no access
+      // and no counts rather than inventing a granted permission,
+      // which would hide the file browser's permission banner while
+      // folders list empty.
+      return const DeviceStorageOverview(
+        totalBytes: 0,
+        usedBytes: 0,
+        freeBytes: 0,
+        photosCount: 0,
+        videosCount: 0,
+        audioCount: 0,
+        docsCount: 0,
+        appsCount: 0,
+        hasPermission: false,
+        internalRoot: '/storage/emulated/0',
+        hasAllFilesAccess: false,
+        hasMediaPermission: false,
+      );
     }
     return const DeviceStorageOverview(
       totalBytes: 256 * 1024 * 1024 * 1024,

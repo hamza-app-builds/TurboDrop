@@ -240,6 +240,9 @@ class TurboEngine {
   bool isTransferPaused(String transferId) =>
       _delegate.isTransferPaused(transferId);
 
+  void cancelTransfer(String transferId) =>
+      _delegate.cancelTransfer(transferId);
+
   Future<WebDropStatus> startLocalServer({
     required String deviceName,
     required String destinationFolder,
