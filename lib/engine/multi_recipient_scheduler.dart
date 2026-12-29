@@ -133,6 +133,14 @@ class MultiRecipientChunkCoordinator {
   final Set<String> _expectedPeerIds;
   final Set<String> _failedPeers = <String>{};
   final Set<String> _completedPeers = <String>{};
+
+  /// Session ownership tombstones for the coordinator's whole lifetime.
+  /// Cancelling or failing a peer frees its queue, but its sessionId
+  /// must never be adopted by another recipient (or swapped by the same
+  /// peer): session reuse across recipients is exactly the substitution
+  /// TD-035 forbids, including after a disconnect.
+  final Map<String, String> _sessionOwner = {};
+  final Map<String, String> _sessionByPeer = {};
   final Map<String, Future<void> Function()> _actions = {};
   final Map<String, Completer<void>> _completions = {};
   final Set<String> _scheduledKeys = <String>{};
@@ -153,6 +161,19 @@ class MultiRecipientChunkCoordinator {
     if (!_expectedPeerIds.contains(task.peerId)) {
       throw StateError('Chunk task belongs to an unregistered recipient.');
     }
+    final sessionOwner = _sessionOwner[task.sessionId];
+    if (sessionOwner != null && sessionOwner != task.peerId) {
+      throw StateError(
+        'Session ${task.sessionId} already belongs to another recipient; '
+        'sessions are never reused across recipients.',
+      );
+    }
+    final peerSession = _sessionByPeer[task.peerId];
+    if (peerSession != null && peerSession != task.sessionId) {
+      throw StateError('A recipient cannot change session mid-transfer.');
+    }
+    _sessionOwner[task.sessionId] = task.peerId;
+    _sessionByPeer[task.peerId] = task.sessionId;
     final key = _key(task);
     if (!_scheduledKeys.add(key)) {
       throw StateError('Duplicate recipient chunk task: $key');
@@ -201,6 +222,11 @@ class MultiRecipientChunkCoordinator {
     _schedulePump();
   }
 
+  /// Cancels one recipient in isolation: its queued chunks error out,
+  /// capacity waiters for it are released with an error, and other
+  /// recipients keep flowing. Chunks already executing cannot be
+  /// un-sent; they finish (or fail) on their own and their futures
+  /// settle normally, but no further chunk for this peer is dispatched.
   void cancelPeer(String peerId) {
     scheduler.cancelPeer(peerId);
     _failedPeers.add(peerId);

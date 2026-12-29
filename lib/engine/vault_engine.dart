@@ -32,6 +32,11 @@ class VaultPlaybackPolicy {
 enum VaultMediaKind { image, video, audio, document }
 
 class VaultEntry {
+  /// Entry IDs become filesystem paths, so stored metadata must never be
+  /// able to smuggle separators or traversal into an ID.
+  static bool isValidId(String id) =>
+      RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(id);
+
   const VaultEntry({
     required this.id,
     required this.fileName,
@@ -360,6 +365,18 @@ class TurboVaultCipher {
     Uint8List? deviceKey,
   }) async {
     final meta = parseHeader(containerBytes);
+    // TD-015: reject truncated containers and trailing bytes exactly;
+    // a zero-length plaintext still carries one authenticated chunk.
+    final chunkCount = meta.plainLength == 0
+        ? 1
+        : (meta.plainLength + plainChunkSize - 1) ~/ plainChunkSize;
+    final expectedLength =
+        headerLength + meta.plainLength + chunkCount * macLength;
+    if (containerBytes.length != expectedLength) {
+      throw const FormatException(
+        'Vault container is truncated or has trailing bytes',
+      );
+    }
     final secret = vaultSecret(
       pin: pin,
       formatVersion: meta.formatVersion,

@@ -190,6 +190,30 @@ class ArabicSearchIndex {
     _corrections[normalized] = documentId;
   }
 
+  int get correctionCount => _corrections.length;
+
+  /// Undoes one learned correction. Returns false when none existed, so
+  /// callers can tell the user honestly instead of claiming an undo.
+  bool forgetCorrection(String query) =>
+      _corrections.remove(normalize(query)) != null;
+
+  /// Drops every learned correction; documents and postings stay.
+  int clearCorrections() {
+    final removed = _corrections.length;
+    _corrections.clear();
+    return removed;
+  }
+
+  /// Privacy wipe: documents, postings and corrections all go. Sealing
+  /// after a wipe persists an empty index, so deletion is durable once
+  /// the caller saves (or deletes the sealed file outright).
+  void wipe() {
+    _documents.clear();
+    _postings.clear();
+    _docTerms.clear();
+    _corrections.clear();
+  }
+
   List<ArabicSearchHit> search(String query, {int limit = 50}) {
     if (limit < 1) throw ArgumentError.value(limit, 'limit');
     final queryTerms = tokenize(query).toSet();

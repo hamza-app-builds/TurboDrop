@@ -18,10 +18,16 @@ class VaultLockoutState {
   const VaultLockoutState({
     required this.failedAttempts,
     required this.lockoutUntil,
+    this.lastSeenAt,
   });
 
   final int failedAttempts;
   final DateTime? lockoutUntil;
+
+  /// Latest wall-clock instant ever persisted with this state. It never
+  /// moves backwards, so a clock rollback cannot shrink the rollback
+  /// delta a later load computes (TD-007).
+  final DateTime? lastSeenAt;
 
   bool isLockedAt(DateTime now) =>
       lockoutUntil != null && now.isBefore(lockoutUntil!);
@@ -46,30 +52,53 @@ class VaultLockoutStore {
     if (raw == null || raw.isEmpty) {
       return const VaultLockoutState(failedAttempts: 0, lockoutUntil: null);
     }
-    final Map<String, dynamic> json;
+    VaultLockoutState failClosed() => VaultLockoutState(
+      failedAttempts: freeAttempts,
+      lockoutUntil: at.add(const Duration(seconds: baseLockoutSeconds)),
+      lastSeenAt: at,
+    );
+    final Object? decoded;
     try {
-      json = jsonDecode(raw) as Map<String, dynamic>;
+      decoded = jsonDecode(raw);
     } on FormatException {
       // Corrupt lockout state fails closed for one base window rather
       // than silently resetting the counter to zero.
-      return VaultLockoutState(
-        failedAttempts: freeAttempts,
-        lockoutUntil: at.add(const Duration(seconds: baseLockoutSeconds)),
-      );
+      return failClosed();
     }
-    final attempts = (json['attempts'] as num?)?.toInt() ?? 0;
-    final untilMs = (json['lockoutUntilMs'] as num?)?.toInt();
-    final lastSeenMs = (json['lastSeenMs'] as num?)?.toInt();
+    if (decoded is! Map<String, dynamic>) return failClosed();
+    // Every field must have exactly the type/range this store writes.
+    // A tampered or torn record (string counters, fractional or
+    // negative attempts, a lockout count with no deadline) must fail
+    // closed, never throw into the unlock path or reset to zero.
+    final attempts = decoded['attempts'];
+    final untilMs = decoded['lockoutUntilMs'];
+    final lastSeenMs = decoded['lastSeenMs'];
+    if (attempts is! int || attempts < 0 || attempts > 1000000) {
+      return failClosed();
+    }
+    if (untilMs != null && (untilMs is! int || untilMs < 0)) {
+      return failClosed();
+    }
+    // This store always persists lastSeenMs; its absence means the
+    // record was not written by a completed save.
+    if (lastSeenMs is! int || lastSeenMs < 0) return failClosed();
+    if (attempts >= freeAttempts && untilMs == null) return failClosed();
     var until = untilMs == null
         ? null
-        : DateTime.fromMillisecondsSinceEpoch(untilMs);
-    if (until != null && lastSeenMs != null) {
-      final rollbackMs = lastSeenMs - at.millisecondsSinceEpoch;
+        : DateTime.fromMillisecondsSinceEpoch(untilMs as int);
+    final lastSeen = DateTime.fromMillisecondsSinceEpoch(lastSeenMs);
+    if (until != null) {
+      final rollbackMs = lastSeen.millisecondsSinceEpoch -
+          at.millisecondsSinceEpoch;
       if (rollbackMs > 0) {
         until = until.add(Duration(milliseconds: rollbackMs));
       }
     }
-    return VaultLockoutState(failedAttempts: attempts, lockoutUntil: until);
+    return VaultLockoutState(
+      failedAttempts: attempts,
+      lockoutUntil: until,
+      lastSeenAt: at.isAfter(lastSeen) ? at : lastSeen,
+    );
   }
 
   Future<VaultLockoutState> recordFailure({DateTime? now}) async {
@@ -81,10 +110,22 @@ class VaultLockoutStore {
       final shift = (attempts - freeAttempts).clamp(0, 5);
       final seconds =
           (baseLockoutSeconds * (1 << shift)).clamp(30, maxLockoutSeconds);
-      until = at.add(Duration(seconds: seconds));
+      final candidate = at.add(Duration(seconds: seconds));
+      // A failure recorded while the wall clock is rolled back must
+      // never shorten an existing (rollback-extended) deadline:
+      // `at + seconds` on a rolled-back clock can land far before the
+      // deadline already in force.
+      until = until != null && until.isAfter(candidate) ? until : candidate;
     }
-    await _save(attempts, until, at);
-    return VaultLockoutState(failedAttempts: attempts, lockoutUntil: until);
+    // lastSeen never moves backwards either.
+    final lastSeen = current.lastSeenAt;
+    final seenAt = lastSeen != null && lastSeen.isAfter(at) ? lastSeen : at;
+    await _save(attempts, until, seenAt);
+    return VaultLockoutState(
+      failedAttempts: attempts,
+      lockoutUntil: until,
+      lastSeenAt: seenAt,
+    );
   }
 
   Future<void> recordSuccess() => storage.delete(storageKey);

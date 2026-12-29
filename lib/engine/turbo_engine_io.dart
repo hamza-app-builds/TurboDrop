@@ -47,6 +47,10 @@ class _IoTurboEngine implements TurboEnginePlatform {
     maxRequests: 10,
     window: Duration(minutes: 1),
   );
+  // TD-008: UDP discovery is unauthenticated, so announcements and QoS
+  // replies are bounded per sender to limit LAN flooding/reflection.
+  final SlidingWindowRateLimiter _udpRateLimiter =
+      SlidingWindowRateLimiter(maxRequests: 60, window: Duration(seconds: 10));
   final Set<String> _pausedTransfers = {};
   final Map<String, ResilientDownloadManager> _activeDownloadManagers = {};
 
@@ -93,24 +97,42 @@ class _IoTurboEngine implements TurboEnginePlatform {
   // slot; refcounted so the slot frees only after the last batch lands.
   final Map<String, int> _activeBatchUploadRefs = {};
   final Map<String, int> _requestCountsByPath = {};
+  // No download-ticket map: TD-001 removed the ticket bearer path, so
+  // there is no grant state to keep (see _isAuthorized).
 
-  Future<T> _withKeyedLock<T>(
+  /// Acquires a keyed async mutex and returns its release callback. The
+  /// queue entry is only removed by its owner, so a finishing holder can
+  /// never detach waiters that already chained onto its future.
+  Future<void Function()> _acquireKeyedLock(
     Map<String, Future<void>> locks,
     String key,
-    Future<T> Function() action,
   ) async {
     final previous = locks[key] ?? Future<void>.value();
     final release = Completer<void>();
     final queued = previous.then((_) => release.future);
     locks[key] = queued;
     await previous;
-    try {
-      return await action();
-    } finally {
+    var released = false;
+    return () {
+      if (released) return;
+      released = true;
       release.complete();
       if (identical(locks[key], queued)) {
         locks.remove(key);
       }
+    };
+  }
+
+  Future<T> _withKeyedLock<T>(
+    Map<String, Future<void>> locks,
+    String key,
+    Future<T> Function() action,
+  ) async {
+    final release = await _acquireKeyedLock(locks, key);
+    try {
+      return await action();
+    } finally {
+      release();
     }
   }
 
@@ -206,7 +228,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
     // Safari redeems a one-use QR ticket and receives an HttpOnly same-origin
     // cookie. The ticket is removed from the address bar by the portal script.
-    if (req.uri.path == '/ios') {
+    if (req.uri.path == '/ios' && req.method == 'GET') {
       final portalTicket = (req.uri.queryParameters['ticket'] ?? '').trim();
       if (!_pairingTicketAuthority.consumeBootstrap(portalTicket)) {
         return false;
@@ -397,6 +419,12 @@ class _IoTurboEngine implements TurboEnginePlatform {
             final dg = _udpSocket?.receive();
             if (dg == null) return;
             final senderIp = dg.address.address;
+            // TD-008: bound unauthenticated datagrams before parsing, and
+            // rate-limit per sender so spoofed sources cannot turn discovery
+            // or QoS replies into an unbounded LAN reflector.
+            if (dg.data.length > 2048 || !_udpRateLimiter.allow(senderIp)) {
+              return;
+            }
             try {
               final decoded = jsonDecode(utf8.decode(dg.data));
               if (decoded is Map<String, dynamic>) {
@@ -414,11 +442,14 @@ class _IoTurboEngine implements TurboEnginePlatform {
                 if (_allLocalIps.contains(senderIp) || senderIp == _localIp) {
                   return;
                 }
-                final alias =
+                final rawAlias =
                     (decoded['alias'] ??
                             decoded['deviceName'] ??
                             'TurboDrop Peer')
                         .toString();
+                final alias = rawAlias.length > 128
+                    ? rawAlias.substring(0, 128)
+                    : rawAlias;
                 final ready = decoded['readyToReceive'] == true;
                 final protocol = ready
                     ? 'TurboDrop • مستعد للاستقبال ✅'
@@ -426,15 +457,21 @@ class _IoTurboEngine implements TurboEnginePlatform {
                           (decoded.containsKey('fingerprint')
                               ? 'LocalSend v2'
                               : 'TurboDrop LAN'));
-                final port = (decoded['port'] is int)
-                    ? decoded['port'] as int
+                final announcedPort = decoded['port'];
+                final port =
+                    announcedPort is int &&
+                        announcedPort >= 1 &&
+                        announcedPort <= 65535
+                    ? announcedPort
                     : 53318;
                 _peerController.add(
                   PeerDevice(
                     id: 'lan_$senderIp:$port',
                     name: alias,
                     platform: _guessPlatform(
-                      decoded['deviceModel']?.toString() ?? '',
+                      (decoded['deviceModel']?.toString() ?? '').length > 128
+                          ? decoded['deviceModel'].toString().substring(0, 128)
+                          : decoded['deviceModel']?.toString() ?? '',
                     ),
                     ip: senderIp,
                     port: port,
@@ -1119,6 +1156,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
                   req.headers.set('X-Turbo-Chunk-Index', '$chunkIdx');
                   req.headers.set('X-Turbo-Total-Chunks', '$totalChunks');
                   req.headers.set('X-Turbo-Total-Bytes', '$totalBytes');
+                  req.headers.set('X-Turbo-Chunk-Size', '$chunkSize');
                   req.headers.set('X-Turbo-Parallel-Streams', '$concurrency');
                   req.headers.set(
                     'X-Turbo-File-Name',
@@ -2272,13 +2310,16 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final savedName = (receipt['savedName'] ?? '').toString();
       final sizeBytes = (receipt['sizeBytes'] as num?)?.toInt() ?? -1;
       final expectedCrc = (receipt['crc32'] ?? '').toString().toUpperCase();
-      if (savedName.isEmpty ||
+      if (receipt['uploadId']?.toString() != uploadId ||
+          savedName.isEmpty ||
+          savedName.length > 240 ||
           savedName == '.' ||
           savedName == '..' ||
           savedName.contains('/') ||
           savedName.contains(String.fromCharCode(92)) ||
           sizeBytes < 0 ||
-          expectedCrc.isEmpty) {
+          sizeBytes > _maxUploadBytes ||
+          !RegExp(r'^[0-9A-F]{8}$').hasMatch(expectedCrc)) {
         return null;
       }
       final savedFile = File(
@@ -2321,8 +2362,14 @@ class _IoTurboEngine implements TurboEnginePlatform {
       }),
       flush: true,
     );
-    if (await receiptFile.exists()) await receiptFile.delete();
-    await tempFile.rename(receiptFile.path);
+    try {
+      // POSIX rename atomically replaces the previous receipt; only fall
+      // back to delete-then-rename where the platform refuses replacement.
+      await tempFile.rename(receiptFile.path);
+    } on FileSystemException {
+      if (await receiptFile.exists()) await receiptFile.delete();
+      await tempFile.rename(receiptFile.path);
+    }
   }
 
   /// Computes full IEEE CRC32 in streaming 256KB blocks (zero OOM on multi-GB files!).
@@ -2393,7 +2440,10 @@ class _IoTurboEngine implements TurboEnginePlatform {
     final ext = dot > 0 ? safeName.substring(dot) : '';
     var candidate = File('${dir.path}${Platform.pathSeparator}$safeName');
     var suffix = 1;
-    while (await candidate.exists()) {
+    // Any existing entity (file, directory, or even a broken symlink)
+    // reserves the name; rename must never replace it.
+    while (await FileSystemEntity.type(candidate.path, followLinks: false) !=
+        FileSystemEntityType.notFound) {
       candidate = File(
         '${dir.path}${Platform.pathSeparator}$stem (${suffix++})$ext',
       );
@@ -2401,12 +2451,17 @@ class _IoTurboEngine implements TurboEnginePlatform {
     return candidate;
   }
 
+  bool _isAllowedBrowserOrigin(String? origin) =>
+      origin == null ||
+      origin == 'http://$_localIp:$_port' ||
+      origin == 'http://127.0.0.1:$_port' ||
+      origin == 'http://localhost:$_port';
+
   void _applyRestrictedCors(HttpRequest req) {
     final origin = req.headers.value('origin');
-    if (origin != null &&
-        (origin == 'http://$_localIp:$_port' ||
-            origin == 'http://127.0.0.1:$_port' ||
-            origin == 'http://localhost:$_port')) {
+    // TD-008: foreign browser origins receive no CORS grant at all.
+    if (!_isAllowedBrowserOrigin(origin)) return;
+    if (origin != null) {
       req.response.headers.set('Access-Control-Allow-Origin', origin);
       req.response.headers.set('Vary', 'Origin');
     }
@@ -2416,12 +2471,37 @@ class _IoTurboEngine implements TurboEnginePlatform {
     );
     req.response.headers.set(
       'Access-Control-Allow-Headers',
-      'Content-Type, Range, If-Range, X-Turbo-Token, X-Turbo-Pairing-Proof, X-Turbo-Pairing-Context, X-Turbo-Head-Proof, X-Turbo-Get-Proof, X-Turbo-Session-Proof, X-Turbo-Secure-Version, X-Turbo-Commit-Context, X-Turbo-Download-Id, X-Turbo-Download-Chunk-Size, X-Turbo-File-Name, X-Turbo-Sender-Name, X-Turbo-Upload-Id, X-Turbo-Chunk-Index, X-Turbo-Total-Chunks, X-Turbo-Total-Bytes, X-Turbo-Parallel-Streams, X-Chunk-CRC32, X-Turbo-Batch-Sha256',
+      'Content-Type, Range, If-Range, X-Turbo-Token, X-Turbo-Pairing-Proof, X-Turbo-Pairing-Context, X-Turbo-Head-Proof, X-Turbo-Get-Proof, X-Turbo-Session-Proof, X-Turbo-Secure-Version, X-Turbo-Commit-Context, X-Turbo-Download-Id, X-Turbo-Download-Chunk-Size, X-Turbo-File-Name, X-Turbo-Sender-Name, X-Turbo-Upload-Id, X-Turbo-Chunk-Index, X-Turbo-Total-Chunks, X-Turbo-Total-Bytes, X-Turbo-Chunk-Size, X-Turbo-Parallel-Streams, X-Chunk-CRC32, X-Turbo-Batch-Sha256',
     );
     req.response.headers.set(
       'Access-Control-Expose-Headers',
       'Accept-Ranges, Content-Range, Content-Length, ETag, X-Chunk-CRC32, X-File-CRC32',
     );
+  }
+
+  /// Reads a request body with a hard byte cap; returns null when the cap
+  /// is exceeded so JSON control routes cannot be used for memory DoS.
+  Future<String?> _readBoundedBody(HttpRequest req, int maxBytes) async {
+    if (req.contentLength > maxBytes) return null;
+    final builder = BytesBuilder(copy: false);
+    var total = 0;
+    await for (final part in req) {
+      total += part.length;
+      if (total > maxBytes) return null;
+      builder.add(part);
+    }
+    return utf8.decode(builder.takeBytes());
+  }
+
+  Future<void> _sendJsonError(
+    HttpRequest req,
+    int statusCode,
+    String error,
+  ) async {
+    req.response.statusCode = statusCode;
+    req.response.headers.contentType = ContentType.json;
+    req.response.write(jsonEncode({'ok': false, 'error': error}));
+    await req.response.close();
   }
 
   Future<void> _sendUnauthorized(HttpRequest req) async {
@@ -2438,11 +2518,48 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
   Future<void> _handleRequest(HttpRequest req) async {
     _requestCountsByPath.update(req.uri.path, (n) => n + 1, ifAbsent: () => 1);
+    try {
+      await _handleRequestInner(req);
+    } catch (_) {
+      // Never leak exception text (paths, credentials) to LAN peers and
+      // never leave a request hanging after a handler failure such as a
+      // receipt-write rollback.
+      try {
+        await _sendJsonError(
+          req,
+          HttpStatus.internalServerError,
+          'internal_error',
+        );
+      } catch (_) {
+        try {
+          await req.response.close();
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> _handleRequestInner(HttpRequest req) async {
     _applyRestrictedCors(req);
 
     if (req.method == 'OPTIONS') {
+      if (!_isAllowedBrowserOrigin(req.headers.value('origin'))) {
+        await _sendJsonError(req, HttpStatus.forbidden, 'origin_not_allowed');
+        return;
+      }
       req.response.statusCode = HttpStatus.noContent;
       await req.response.close();
+      return;
+    }
+
+    // CSRF defense in depth for cookie-authenticated browser writes:
+    // SameSite=Strict already withholds the cookie cross-site, and any
+    // state-changing request that does carry a foreign Origin is refused.
+    if ((req.method == 'POST' ||
+            req.method == 'PUT' ||
+            req.method == 'PATCH' ||
+            req.method == 'DELETE') &&
+        !_isAllowedBrowserOrigin(req.headers.value('origin'))) {
+      await _sendJsonError(req, HttpStatus.forbidden, 'origin_not_allowed');
       return;
     }
 
@@ -2463,17 +2580,32 @@ class _IoTurboEngine implements TurboEnginePlatform {
       return;
     }
 
+    // TD-008 route matrix: unauthenticated routes accept exactly one
+    // method shape; anything else is refused before authorization logic.
+    final isDiscoveryPath =
+        path == '/api/turbodrop/info' || path == '/api/localsend/v2/info';
+    if ((isDiscoveryPath && req.method != 'GET' && req.method != 'HEAD') ||
+        (path == '/api/turbodrop/pairing/redeem' && req.method != 'POST')) {
+      req.response.headers.set(
+        HttpHeaders.allowHeader,
+        isDiscoveryPath ? 'GET, HEAD' : 'POST',
+      );
+      await _sendJsonError(
+        req,
+        HttpStatus.methodNotAllowed,
+        'method_not_allowed',
+      );
+      return;
+    }
+
     // A 60-second, one-use QR bootstrap exchanges for the internal session
     // secret. This is a bearer exchange over HTTP, not peer identity proof.
     if (path == '/api/turbodrop/pairing/redeem' && req.method == 'POST') {
       try {
-        if (req.contentLength > 1024) {
+        final body = await _readBoundedBody(req, 1024);
+        if (body == null) {
           req.response.statusCode = HttpStatus.requestEntityTooLarge;
         } else {
-          final body = await utf8.decoder.bind(req).join();
-          if (body.length > 1024) {
-            req.response.statusCode = HttpStatus.requestEntityTooLarge;
-          } else {
             final decoded = jsonDecode(body);
             final ticket = decoded is Map<String, dynamic>
                 ? (decoded['ticket'] ?? '').toString()
@@ -2490,7 +2622,6 @@ class _IoTurboEngine implements TurboEnginePlatform {
                 jsonEncode({'ok': true, 'sessionToken': _sessionToken}),
               );
             }
-          }
         }
       } catch (_) {
         req.response.statusCode = HttpStatus.badRequest;
@@ -2800,6 +2931,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
       return;
     }
 
+    // No download-ticket route (TD-001 fail-closed): browser downloads
+    // are encrypted chunk fetches under web-secure-session; issuing a
+    // ticket bearer here would reopen a plaintext download path.
     if (path == '/api/turbodrop/auth' && req.method == 'GET') {
       req.response.headers.contentType = ContentType.json;
       req.response.write(
@@ -2815,10 +2949,23 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
     // 2. Apple-Grade Bidirectional Android ↔ iPhone Safari Bridge (/ios, /, /web-drop)
     if (path == '/' || path == '/ios' || path == '/web-drop') {
+      if (req.method != 'GET' && req.method != 'HEAD') {
+        req.response.headers.set(HttpHeaders.allowHeader, 'GET, HEAD');
+        await _sendJsonError(
+          req,
+          HttpStatus.methodNotAllowed,
+          'method_not_allowed',
+        );
+        return;
+      }
       req.response.headers.contentType = ContentType.html;
       req.response.headers.set('Referrer-Policy', 'no-referrer');
       req.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
-      req.response.write(_buildIphoneAndWebDropPortalHtml(_deviceName));
+      if (req.method == 'GET') {
+        req.response.write(
+          _buildIphoneAndWebDropPortalHtml(_deviceName),
+        );
+      }
       await req.response.close();
       return;
     }
@@ -2826,32 +2973,68 @@ class _IoTurboEngine implements TurboEnginePlatform {
     // 3. Batch Transfer Manifest Handshake -> opens SHAREit-style Live Transfer Screen!
     if (path == '/api/turbodrop/session-start' && req.method == 'POST') {
       try {
-        final body = await utf8.decoder.bind(req).join();
-        final decoded = jsonDecode(body) as Map<String, dynamic>;
+        final body = await _readBoundedBody(req, 1024 * 1024);
+        if (body == null) {
+          await _sendJsonError(
+            req,
+            HttpStatus.requestEntityTooLarge,
+            'request_too_large',
+          );
+          return;
+        }
+        final decodedRaw = jsonDecode(body);
+        if (decodedRaw is! Map<String, dynamic>) {
+          throw const FormatException('Invalid session manifest');
+        }
+        final decoded = decodedRaw;
         final proofContext = req.headers.value('x-turbo-pairing-context') ?? '';
         final sessionId =
             (decoded['sessionId'] ??
                     'sess_${DateTime.now().millisecondsSinceEpoch}')
                 .toString();
-        if (req.headers.value('x-turbo-pairing-proof') != null &&
-            sessionId != proofContext) {
+        if (sessionId.isEmpty || sessionId.length > 128 ||
+            (req.headers.value('x-turbo-pairing-proof') != null &&
+                sessionId != proofContext)) {
           req.response.statusCode = HttpStatus.badRequest;
           await req.response.close();
           return;
         }
-        final senderName = (decoded['senderName'] ?? 'Nearby Device')
+        final rawSenderName = (decoded['senderName'] ?? 'Nearby Device')
             .toString();
-        final rawList = (decoded['files'] as List<dynamic>?) ?? const [];
+        final senderName = rawSenderName.length > 128
+            ? rawSenderName.substring(0, 128)
+            : rawSenderName;
+        final rawFiles = decoded['files'];
+        if (rawFiles != null && rawFiles is! List<dynamic>) {
+          throw const FormatException('Invalid session manifest');
+        }
+        final rawList = (rawFiles as List<dynamic>?) ?? const [];
+        if (rawList.length > 10000) {
+          await _sendJsonError(
+            req,
+            HttpStatus.requestEntityTooLarge,
+            'request_too_large',
+          );
+          return;
+        }
         final files = rawList
             .whereType<Map<dynamic, dynamic>>()
             .map(
               (f) => SessionManifestFile(
                 fileName: _sanitizeName((f['name'] ?? '').toString()),
                 sizeBytes: (f['sizeBytes'] as num?)?.toInt() ?? 0,
-                category: (f['category'] ?? 'File').toString(),
+                category: (f['category'] ?? 'File').toString().length > 64
+                    ? (f['category'] ?? 'File').toString().substring(0, 64)
+                    : (f['category'] ?? 'File').toString(),
               ),
             )
-            .where((f) => f.fileName.isNotEmpty)
+            .where(
+              (f) =>
+                  f.fileName.isNotEmpty &&
+                  f.fileName.length <= 240 &&
+                  f.sizeBytes >= 0 &&
+                  f.sizeBytes <= _maxUploadBytes,
+            )
             .toList();
         _sessionController.add(
           IncomingTransferSession(
@@ -2863,9 +3046,11 @@ class _IoTurboEngine implements TurboEnginePlatform {
         req.response.statusCode = HttpStatus.ok;
         req.response.headers.contentType = ContentType.json;
         req.response.write(jsonEncode({'ok': true, 'count': files.length}));
-      } catch (e) {
+      } catch (_) {
         req.response.statusCode = HttpStatus.badRequest;
-        req.response.write(jsonEncode({'ok': false, 'error': e.toString()}));
+        req.response.write(
+          jsonEncode({'ok': false, 'error': 'invalid_session_manifest'}),
+        );
       }
       await req.response.close();
       return;
@@ -2961,12 +3146,18 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
       if (allowRange) {
         final spec = rangeHeader.substring(6).split('-');
-        final start = int.tryParse(spec[0]) ?? 0;
-        final end = (spec.length > 1 && spec[1].isNotEmpty)
-            ? min(int.tryParse(spec[1]) ?? (totalLen - 1), totalLen - 1)
-            : min(start + _maxChunkBytes - 1, totalLen - 1);
+        final parsedStart = spec.length == 2 ? int.tryParse(spec[0]) : null;
+        final parsedEnd = spec.length == 2 && spec[1].isNotEmpty
+            ? int.tryParse(spec[1])
+            : null;
+        final start = parsedStart ?? -1;
+        final end = parsedEnd == null
+            ? min(start + _maxChunkBytes - 1, totalLen - 1)
+            : min(parsedEnd, totalLen - 1);
 
-        if (start < 0 ||
+        if (parsedStart == null ||
+            (spec[1].isNotEmpty && parsedEnd == null) ||
+            start < 0 ||
             start >= totalLen ||
             end < start ||
             (end - start + 1) > _maxChunkBytes) {
@@ -3103,15 +3294,14 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
     // 6. Authenticated chunk receiver with a strict 4 MiB per-chunk cap.
     if (path == '/api/turbodrop/upload-chunk' && req.method == 'POST') {
-      final uploadId = _sanitizeName(
-        req.headers.value('x-turbo-upload-id') ??
-            req.uri.queryParameters['uploadId'] ??
-            '',
-      );
-      final totalChunksHeader =
-          int.tryParse(req.headers.value('x-turbo-total-chunks') ?? '') ?? 0;
-      if (uploadId.isEmpty ||
-          uploadId.length > 96 ||
+      final uploadId =
+          req.headers.value('x-turbo-upload-id') ??
+          req.uri.queryParameters['uploadId'] ??
+          '';
+      final totalChunksHeader = int.tryParse(
+        req.headers.value('x-turbo-total-chunks') ?? '',
+      ) ?? 0;
+      if (uploadId.isEmpty || uploadId.length > 96 ||
           !RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(uploadId) ||
           totalChunksHeader < 1 ||
           totalChunksHeader > _maxUploadChunks) {
@@ -3122,19 +3312,32 @@ class _IoTurboEngine implements TurboEnginePlatform {
         await req.response.close();
         return;
       }
-      final chunkIdx =
-          int.tryParse(
-            req.headers.value('x-turbo-chunk-index') ??
-                req.uri.queryParameters['chunk'] ??
-                '0',
-          ) ??
-          0;
-      final totalBytes =
-          int.tryParse(req.headers.value('x-turbo-total-bytes') ?? '0') ?? 0;
-      if (totalBytes < 0 ||
-          totalBytes > _maxUploadBytes ||
-          chunkIdx < 0 ||
-          chunkIdx >= totalChunksHeader) {
+      final chunkIdx = int.tryParse(
+        req.headers.value('x-turbo-chunk-index') ??
+            req.uri.queryParameters['chunk'] ??
+            '',
+      );
+      final totalBytes = int.tryParse(
+        req.headers.value('x-turbo-total-bytes') ?? '',
+      );
+      final declaredChunkSize = int.tryParse(
+        req.headers.value('x-turbo-chunk-size') ?? '',
+      );
+      if (chunkIdx == null ||
+          totalBytes == null ||
+          (req.headers.value('x-turbo-chunk-size') != null &&
+              (declaredChunkSize == null ||
+                  declaredChunkSize < 1 ||
+                  declaredChunkSize > _maxChunkBytes ||
+                  totalChunksHeader !=
+                      max(1, (totalBytes / declaredChunkSize).ceil())))) {
+        req.response.statusCode = HttpStatus.badRequest;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Invalid upload metadata'}));
+        await req.response.close();
+        return;
+      }
+      if (totalBytes < 0 || totalBytes > _maxUploadBytes ||
+          chunkIdx < 0 || chunkIdx >= totalChunksHeader) {
         req.response.statusCode = HttpStatus.requestEntityTooLarge;
         req.response.write(
           jsonEncode({
@@ -3231,13 +3434,20 @@ class _IoTurboEngine implements TurboEnginePlatform {
           return;
         }
       }
-      _activeIncomingUploads.add(uploadId);
-      _incomingUploadTouchedAt[uploadId] = now;
-      final fileNameHeader = req.headers.value('x-turbo-file-name');
+      // TD-014: do not reserve an active-upload slot until the chunk has
+      // passed metadata, size, AEAD and CRC validation; failed chunks must
+      // not exhaust the concurrent-upload budget.
+      String decodeHeader(String? value, String fallback) {
+        if (value == null) return fallback;
+        try {
+          return Uri.decodeComponent(value);
+        } catch (_) {
+          return fallback;
+        }
+      }
+
       final fileName = _sanitizeName(
-        fileNameHeader != null
-            ? Uri.decodeComponent(fileNameHeader)
-            : 'Incoming_File',
+        decodeHeader(req.headers.value('x-turbo-file-name'), 'Incoming_File'),
       );
       if (fileName.isEmpty || fileName.length > 240) {
         req.response.statusCode = HttpStatus.badRequest;
@@ -3247,10 +3457,13 @@ class _IoTurboEngine implements TurboEnginePlatform {
         await req.response.close();
         return;
       }
-      final senderHeader = req.headers.value('x-turbo-sender-name');
-      final senderName = senderHeader != null
-          ? Uri.decodeComponent(senderHeader)
-          : 'Nearby Device';
+      final rawSenderName = decodeHeader(
+        req.headers.value('x-turbo-sender-name'),
+        'Nearby Device',
+      );
+      final senderName = rawSenderName.length > 128
+          ? rawSenderName.substring(0, 128)
+          : rawSenderName;
       final expectedCrc =
           (req.headers.value('x-chunk-crc32') ??
                   req.uri.queryParameters['crc32'] ??
@@ -3365,6 +3578,34 @@ class _IoTurboEngine implements TurboEnginePlatform {
         return;
       }
 
+      if (declaredChunkSize != null) {
+        final expectedLength = totalBytes == 0
+            ? 0
+            : min(
+                declaredChunkSize,
+                totalBytes - chunkIdx * declaredChunkSize,
+              );
+        if (bytes.length != expectedLength) {
+          req.response.statusCode = HttpStatus.badRequest;
+          req.response.write(
+            jsonEncode({'ok': false, 'error': 'Chunk length mismatch'}),
+          );
+          await req.response.close();
+          return;
+        }
+      }
+      // Reserve the active slot synchronously (no await between check and
+      // add) now that the chunk is fully validated.
+      if (!_activeIncomingUploads.contains(uploadId) &&
+          _activeIncomingUploads.length >= _maxConcurrentUploads) {
+        req.response.statusCode = HttpStatus.tooManyRequests;
+        req.response.write(jsonEncode({'ok': false, 'error': 'Too many active uploads'}));
+        await req.response.close();
+        return;
+      }
+      _activeIncomingUploads.add(uploadId);
+      _incomingUploadTouchedAt[uploadId] = DateTime.now();
+
       final dir = _storageDir();
       if (!await dir.exists()) {
         await dir.create(recursive: true);
@@ -3372,33 +3613,67 @@ class _IoTurboEngine implements TurboEnginePlatform {
       final stageDir = Directory(
         '${dir.path}${Platform.pathSeparator}.td_stage_$uploadId',
       );
-      if (!await stageDir.exists() ||
-          !_activeIncomingUploads.contains(uploadId)) {
-        await stageDir.create(recursive: true);
-      }
+      await stageDir.create(recursive: true);
       final chunkFile = File(
         '${stageDir.path}${Platform.pathSeparator}chunk_${chunkIdx.toString().padLeft(6, '0')}.part',
       );
       // Serialize per-upload accounting and disk writes. Parallel HTTP lanes
       // must not race while replacing chunk lengths or updating aggregate bytes.
       final chunkProgress = await _withIncomingUploadLock(uploadId, () async {
-        final previousLength = await chunkFile.exists()
-            ? await chunkFile.length()
-            : 0;
-        final chunkLengths = _incomingChunkLengths.putIfAbsent(
-          uploadId,
-          () => {},
-        );
-        final knownPreviousLength = chunkLengths[chunkIdx] ?? previousLength;
-        final receivedNow =
-            (_incomingBytesByUpload[uploadId] ?? 0) -
-            knownPreviousLength +
-            bytes.length;
-        if (receivedNow > _maxUploadBytes ||
+        var chunkLengths = _incomingChunkLengths[uploadId];
+        if (chunkLengths == null) {
+          // TD-014: after a receiver restart the in-memory counters are
+          // empty while staged chunks survive on disk. Rebuild accounting
+          // from disk once, so duplicate/reordered retries replace their
+          // previous length instead of double-counting or going negative.
+          chunkLengths = <int, int>{};
+          if (await stageDir.exists()) {
+            await for (final entity in stageDir.list(followLinks: false)) {
+              if (entity is! File) continue;
+              final name = entity.uri.pathSegments.last;
+              final match = RegExp(r'^chunk_(\d+)\.part$').firstMatch(name);
+              if (match == null) continue;
+              final index = int.tryParse(match.group(1)!);
+              if (index == null || index < 0 || index >= _maxUploadChunks) {
+                continue;
+              }
+              chunkLengths[index] = await entity.length();
+            }
+          }
+          _incomingChunkLengths[uploadId] = chunkLengths;
+          _incomingBytesByUpload[uploadId] = chunkLengths.values.fold<int>(
+            0,
+            (sum, length) => sum + length,
+          );
+        }
+        if (!chunkLengths.containsKey(chunkIdx) &&
+            await chunkFile.exists()) {
+          // Per-chunk disk fallback, registered into the map so the
+          // aggregate stays the sum of known chunk lengths instead of
+          // subtracting a length that was never counted.
+          final onDiskLength = await chunkFile.length();
+          chunkLengths[chunkIdx] = onDiskLength;
+          _incomingBytesByUpload[uploadId] =
+              (_incomingBytesByUpload[uploadId] ?? 0) + onDiskLength;
+        }
+        final knownPreviousLength = chunkLengths[chunkIdx] ?? 0;
+        final receivedNow = (_incomingBytesByUpload[uploadId] ?? 0) -
+            knownPreviousLength + bytes.length;
+        if (receivedNow < 0 ||
+            receivedNow > _maxUploadBytes ||
             (totalBytes > 0 && receivedNow > totalBytes)) {
           return null;
         }
-        await chunkFile.writeAsBytes(bytes, flush: true);
+        // Write to a temp file and rename so a crash mid-write cannot
+        // leave a torn chunk that later looks complete by length alone.
+        final tempChunkFile = File('${chunkFile.path}.tmp');
+        await tempChunkFile.writeAsBytes(bytes, flush: true);
+        try {
+          await tempChunkFile.rename(chunkFile.path);
+        } on FileSystemException {
+          if (await chunkFile.exists()) await chunkFile.delete();
+          await tempChunkFile.rename(chunkFile.path);
+        }
         chunkLengths[chunkIdx] = bytes.length;
         _incomingUploadTouchedAt[uploadId] = DateTime.now();
         _incomingBytesByUpload[uploadId] = receivedNow;
@@ -3464,19 +3739,44 @@ class _IoTurboEngine implements TurboEnginePlatform {
     // retry) waits, then returns the durable receipt instead of assembling
     // a second copy or racing the staged chunks (TD-014/TD-015).
     if (path == '/api/turbodrop/commit-upload' && req.method == 'POST') {
-      final body = await utf8.decoder.bind(req).join();
-      String lockKey = '';
+      String? body;
+      Object? decodedRaw;
       try {
-        final decoded = jsonDecode(body);
-        if (decoded is Map<String, dynamic>) {
-          lockKey = _sanitizeName((decoded['uploadId'] ?? '').toString());
-        }
+        body = await _readBoundedBody(req, 16 * 1024);
+        if (body != null) decodedRaw = jsonDecode(body);
       } catch (_) {
-        lockKey = '';
+        await _sendJsonError(req, HttpStatus.badRequest, 'invalid_commit');
+        return;
       }
+      if (body == null) {
+        await _sendJsonError(
+          req,
+          HttpStatus.requestEntityTooLarge,
+          'request_too_large',
+        );
+        return;
+      }
+      if (decodedRaw is! Map<String, dynamic>) {
+        await _sendJsonError(req, HttpStatus.badRequest, 'invalid_commit');
+        return;
+      }
+      final uploadId = (decodedRaw['uploadId'] ?? '').toString();
+      if (uploadId.isEmpty ||
+          uploadId.length > 96 ||
+          !RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(uploadId)) {
+        req.response.statusCode = HttpStatus.badRequest;
+        req.response.write(
+          jsonEncode({'ok': false, 'error': 'Invalid upload ID'}),
+        );
+        await req.response.close();
+        return;
+      }
+      // Serialized per uploadId (TD-014/015): duplicate/concurrent
+      // commits and chunk-vs-commit races cannot assemble torn files or
+      // double-count receipts; a retry returns the durable receipt.
       await _withIncomingUploadLock(
-        lockKey,
-        () => _handleCommitUpload(req, body),
+        uploadId,
+        () => _handleCommitUpload(req, body!),
       );
       return;
     }
@@ -3831,8 +4131,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
             }
             // Destination allocation + rename + receipt under one lock:
             // parallel batches must not race onto the same final name.
-            final savedName = await _withIncomingUploadLock(
-              '__batch_destination__',
+            final savedName = await _withKeyedLock(
+              _destinationCommitLocks,
+              'destination',
               () async {
                 final finalFile = await _availableDestinationFile(
                   dir,
@@ -3895,8 +4196,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
               'crc': entry.crc32Hex,
               'savedName': savedName,
             });
-          } catch (e) {
-            results.add(failure('Could not store file: $e'));
+          } catch (_) {
+            results.add(failure('Could not store file.'));
           }
         }
         req.response.headers.contentType = ContentType.json;
@@ -3926,7 +4227,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
   Future<void> _handleCommitUpload(HttpRequest req, String body) async {
     final decoded = jsonDecode(body) as Map<String, dynamic>;
-    final uploadId = _sanitizeName((decoded['uploadId'] ?? '').toString());
+    final uploadId = (decoded['uploadId'] ?? '').toString();
     final rawFileName = (decoded['fileName'] ?? '').toString();
     final fileName = _sanitizeName(rawFileName);
     if (req.headers.value('x-turbo-upload-id') != uploadId) {
@@ -3975,6 +4276,10 @@ class _IoTurboEngine implements TurboEnginePlatform {
       await req.response.close();
       return;
     }
+    // The active slot is freed up front (still under the per-upload
+    // commit lock); a failed commit retains staged chunks for retry
+    // without holding one of the concurrent-upload slots.
+    _activeIncomingUploads.remove(uploadId);
 
     final dir = _storageDir();
     final receipt = await _readValidUploadReceipt(uploadId);
@@ -4016,6 +4321,36 @@ class _IoTurboEngine implements TurboEnginePlatform {
       return;
     }
 
+    // Preflight staged sizes so a missing/oversized chunk set is
+    // rejected before duplicating bytes into the assembly file.
+    var stagedBytes = 0;
+    for (var i = 0; i < totalChunks; i++) {
+      final cf = File(
+        '${stageDir.path}${Platform.pathSeparator}chunk_${i.toString().padLeft(6, '0')}.part',
+      );
+      if (!await cf.exists()) {
+        req.response.statusCode = HttpStatus.conflict;
+        req.response.write(
+          jsonEncode({'ok': false, 'error': 'Missing chunk $i'}),
+        );
+        await req.response.close();
+        return;
+      }
+      stagedBytes += await cf.length();
+      if (stagedBytes > _maxUploadBytes ||
+          (expectedTotalBytes != null && stagedBytes > expectedTotalBytes)) {
+        req.response.statusCode = HttpStatus.requestEntityTooLarge;
+        req.response.write(
+          jsonEncode({
+            'ok': false,
+            'error': 'Upload exceeds declared size limit',
+          }),
+        );
+        await req.response.close();
+        return;
+      }
+    }
+
     final partFile = File(
       '${dir.path}${Platform.pathSeparator}.$uploadId.tdpart',
     );
@@ -4044,6 +4379,11 @@ class _IoTurboEngine implements TurboEnginePlatform {
         }
       }
       await sink.flush();
+    } catch (_) {
+      try {
+        if (await partFile.exists()) await partFile.delete();
+      } catch (_) {}
+      rethrow;
     } finally {
       await sink.close();
     }
@@ -4795,6 +5135,7 @@ async function sendFromIphone(fileList){
                     'X-Turbo-Chunk-Index':String(ci),
                     'X-Turbo-Total-Chunks':String(totalChunks),
                     'X-Turbo-Total-Bytes':String(file.size),
+                    'X-Turbo-Chunk-Size':String(CHUNK_SIZE),
                     'X-Turbo-Parallel-Streams':String(MAX_STREAMS),
                     'X-Turbo-File-Name':fileNameHeader,
                     'X-Turbo-Sender-Name':senderNameHeader,

@@ -29,6 +29,7 @@ import '../engine/transfer_policy.dart';
 import '../engine/receiver_transfer_policy.dart';
 import '../engine/small_file_batch.dart';
 import '../engine/vault_engine.dart';
+import '../engine/vault_media_isolation.dart';
 import '../engine/vault_lockout_store.dart';
 import '../engine/vault_recovery.dart';
 import '../platform/native_bridge.dart';
@@ -93,9 +94,9 @@ class AppReceiveStorage implements ReceiveStoragePort {
 
   @override
   Future<void> ensureVaultNomedia() async {
-    await _vaultDir.create(recursive: true);
-    final marker = File('${_vaultDir.path}/.nomedia');
-    if (!await marker.exists()) await marker.writeAsBytes(const []);
+    // Fail closed: a blocked .nomedia marker throws here, before any
+    // vault blob is written into a media-scannable folder.
+    await ensureVaultMediaIsolation(_vaultDir);
   }
 
   @override

@@ -130,9 +130,18 @@ class ArchiveIntegrityValidator {
   }) async {
     if (!await file.exists()) return false;
     final len = await file.length();
-    if (len <= 0) return false;
-    if (expectedSize != null && expectedSize > 0 && len != expectedSize) {
+    if (len < 0) return false;
+    if (expectedSize != null && len != expectedSize) {
       return false;
+    }
+    // A genuinely empty payload is valid; only archive-structure checks
+    // below may still reject it under an explicit archive extension.
+    if (len == 0) {
+      final lower = file.path.toLowerCase();
+      return !(lower.endsWith('.zip') ||
+          lower.endsWith('.apk') ||
+          lower.endsWith('.xapk') ||
+          lower.endsWith('.tdapp'));
     }
 
     final lower = file.path.toLowerCase();

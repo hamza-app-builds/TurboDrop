@@ -394,6 +394,150 @@ void main() {
     expect(leftovers, isEmpty);
   });
 
+  // TD-006: crash-recovery matrix for interrupted TDV2->TDV3 migration.
+  test('migration crash recovery restores or discards backups correctly',
+      () async {
+    const pin = '1357';
+    final deviceKey = Uint8List.fromList(List.filled(32, 0x5A));
+    final legacy = await TurboVaultCipher.encryptBytes(
+      plainBytes: Uint8List.fromList([1, 2, 3, 4]),
+      pin: pin,
+    );
+    final migrated = await TurboVaultCipher.encryptBytes(
+      plainBytes: Uint8List.fromList([1, 2, 3, 4]),
+      pin: pin,
+      deviceKey: deviceKey,
+    );
+
+    Future<Directory> scenario(
+      String name,
+      Map<String, List<int>> files,
+    ) async {
+      final root = await Directory.systemTemp.createTemp('td_vault_$name');
+      addTearDown(() async {
+        if (await root.exists()) await root.delete(recursive: true);
+      });
+      final vaultDir = Directory('${root.path}/vault');
+      await vaultDir.create(recursive: true);
+      for (final entry in files.entries) {
+        await File('${vaultDir.path}/${entry.key}')
+            .writeAsBytes(entry.value, flush: true);
+      }
+      return vaultDir;
+    }
+
+    Future<void> initialize(Directory vaultDir) async {
+      final keyStore = InMemoryVaultMasterKeyStore();
+      await keyStore.writeKey(deviceKey);
+      final engine = VaultEngine(keyStore: keyStore);
+      addTearDown(engine.dispose);
+      await engine.initialize(rootDir: vaultDir.path, pin: pin);
+    }
+
+    // Completed replacement (TDV3 target): obsolete backup is removed,
+    // target bytes are untouched.
+    var dir = await scenario('done', {
+      'entry.tdv': migrated,
+      'entry.tdv.tdv2-backup': legacy,
+    });
+    await initialize(dir);
+    expect(await File('${dir.path}/entry.tdv').readAsBytes(), migrated);
+    expect(await File('${dir.path}/entry.tdv.tdv2-backup').exists(), isFalse);
+
+    // Incomplete replacement (TDV2 target): the preserved original wins.
+    final otherLegacy = await TurboVaultCipher.encryptBytes(
+      plainBytes: Uint8List.fromList([9, 9, 9]),
+      pin: pin,
+    );
+    dir = await scenario('incomplete', {
+      'entry.tdv': otherLegacy,
+      'entry.tdv.tdv2-backup': legacy,
+    });
+    await initialize(dir);
+    expect(await File('${dir.path}/entry.tdv').readAsBytes(), legacy);
+    expect(await File('${dir.path}/entry.tdv.tdv2-backup').exists(), isFalse);
+
+    // Target missing entirely: backup is restored into place.
+    dir = await scenario('missing', {'entry.tdv.tdv2-backup': legacy});
+    await initialize(dir);
+    expect(await File('${dir.path}/entry.tdv').readAsBytes(), legacy);
+
+    // Stray migration temp files are cleaned; real files are kept.
+    dir = await scenario('stray', {
+      'entry.tdv': migrated,
+      'entry.tdv.tdv3-migration-deadbeef.tmp': [0, 1, 2],
+    });
+    await initialize(dir);
+    expect(await File('${dir.path}/entry.tdv').readAsBytes(), migrated);
+    expect(
+      await File('${dir.path}/entry.tdv.tdv3-migration-deadbeef.tmp').exists(),
+      isFalse,
+    );
+
+    // Unknown target format: fail closed, backup preserved byte-for-byte.
+    dir = await scenario('unknown', {
+      'entry.tdv': List<int>.filled(64, 0x41),
+      'entry.tdv.tdv2-backup': legacy,
+    });
+    final keyStore = InMemoryVaultMasterKeyStore();
+    await keyStore.writeKey(deviceKey);
+    final engine = VaultEngine(keyStore: keyStore);
+    addTearDown(engine.dispose);
+    await expectLater(
+      () => engine.initialize(rootDir: dir.path, pin: pin),
+      throwsStateError,
+    );
+    expect(
+      await File('${dir.path}/entry.tdv.tdv2-backup').readAsBytes(),
+      legacy,
+    );
+  });
+
+  test('empty legacy TDV2 entry migrates to TDV3 and stays empty', () async {
+    final root = await Directory.systemTemp.createTemp('td_vault_empty_v2');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final vaultDir = Directory('${root.path}/vault');
+    await vaultDir.create(recursive: true);
+    const pin = '9753';
+    final entry = VaultEntry(
+      id: 'empty_entry',
+      fileName: 'empty.bin',
+      originalPath: 'legacy://empty',
+      sizeBytes: 0,
+      addedAtIso: DateTime.utc(2025).toIso8601String(),
+      mediaKind: VaultMediaKind.document,
+      nonceHex: 'legacy',
+      isDecoy: false,
+    );
+    await File('${vaultDir.path}/empty_entry.tdv').writeAsBytes(
+      await TurboVaultCipher.encryptBytes(plainBytes: Uint8List(0), pin: pin),
+      flush: true,
+    );
+    await File('${vaultDir.path}/vault_main_index.tdv2').writeAsBytes(
+      await TurboVaultCipher.encryptBytes(
+        plainBytes: Uint8List.fromList(
+          utf8.encode(jsonEncode([entry.toJson()])),
+        ),
+        pin: pin,
+      ),
+      flush: true,
+    );
+    final keyStore = InMemoryVaultMasterKeyStore();
+    final engine = VaultEngine(keyStore: keyStore);
+    addTearDown(engine.dispose);
+    await engine.initialize(rootDir: vaultDir.path, pin: pin);
+    final entries = await engine.loadEntries(decoyMode: false, pin: pin);
+    expect(entries.single.id, 'empty_entry');
+    final blob = await File('${vaultDir.path}/empty_entry.tdv').readAsBytes();
+    expect(utf8.decode(blob.sublist(0, 4)), 'TDV3');
+    expect(
+      await engine.decryptBytesInMemory(entry: entries.single, pin: pin),
+      isEmpty,
+    );
+  });
+
   test('biometric prompt alone cannot unlock a PIN-derived vault key', () async {
     final controller = AppController(
       autoStartServer: false,

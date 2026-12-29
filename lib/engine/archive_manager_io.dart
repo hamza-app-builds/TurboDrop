@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -19,6 +20,11 @@ class ArchiveExtractionBounds {
     }
   }
 }
+
+/// Archive formats a caller may ask this manager to create. Only ZIP is
+/// writable; RAR exists in the enum so requests for it fail explicitly
+/// instead of silently producing a differently-formatted file.
+enum ArchiveCreationFormat { zip, rar }
 
 /// A safe, streaming archive manager for native Flutter platforms.
 ///
@@ -89,48 +95,80 @@ class ArchiveManagerService {
       ),
     );
 
+    final createdFiles = <String>[];
+    final createdDirectories = <String>[];
     try {
       final entries = archive.entries;
+      if (entries.length > _maxEntries) {
+        throw const FormatException('عدد ملفات الأرشيف يتجاوز الحد الآمن.');
+      }
       final files = entries.where((entry) => entry.isFile).toList();
-      final totalBytes = files.fold<int>(
-        0,
-        (sum, entry) => sum + entry.uncompressedSize,
-      );
-      if (totalBytes > _maxTotalExtractBytes) {
-        throw const FormatException(
-          'الأرشيف أكبر من حد الاستخراج الآمن (2 GB).',
-        );
-      }
 
-      for (final directory in entries.where((entry) => entry.isDirectory)) {
-        if (directory.path.isEmpty || directory.pathEscapedRoot) continue;
-        _validateArchiveEntryPath(directory.path);
-        final target = p.normalize(p.join(root, directory.path));
-        if (!_isInside(root, target)) {
-          throw const FormatException('مسار مجلد غير آمن داخل الأرشيف.');
-        }
-        await _ensureSafeDirectory(root, target);
-      }
-
-      var completed = 0;
-      var actualBytesWritten = 0;
-      for (final entry in files) {
-        if (entry.pathEscapedRoot || entry.path.isEmpty) {
+      // TD-021 preflight: validate every path and declared size with
+      // overflow-checked totals before writing a single byte, so a
+      // hostile or bomb entry late in the archive cannot leave a
+      // partially extracted prefix behind.
+      var totalBytes = 0;
+      for (final entry in entries) {
+        if (entry.path.isEmpty) continue;
+        if (entry.pathEscapedRoot) {
           throw FormatException('مسار غير آمن داخل الأرشيف: ${entry.path}');
         }
-        if (entry.uncompressedSize > _maxEntryBytes) {
-          throw FormatException('ملف أكبر من الحد المسموح: ${entry.path}');
-        }
-
         _validateArchiveEntryPath(entry.path);
         final target = p.normalize(p.join(root, entry.path));
         if (!_isInside(root, target)) {
           throw FormatException('تم رفض مسار خارج مجلد الاستخراج: ${entry.path}');
         }
-        final outputPath = await _collisionFreePath(target);
-        await _ensureSafeDirectory(root, p.dirname(outputPath));
+      }
+      for (final entry in files) {
+        if (entry.path.isEmpty) {
+          throw const FormatException('مسار غير آمن داخل الأرشيف.');
+        }
+        if (entry.uncompressedSize < 0 ||
+            entry.uncompressedSize > _maxEntryBytes) {
+          throw FormatException('ملف أكبر من الحد المسموح: ${entry.path}');
+        }
+        if (totalBytes > _maxTotalExtractBytes - entry.uncompressedSize) {
+          throw const FormatException(
+            'الأرشيف أكبر من حد الاستخراج الآمن (2 GB).',
+          );
+        }
+        totalBytes += entry.uncompressedSize;
+      }
 
-        final outputFile = File(outputPath);
+      for (final directory in entries.where((entry) => entry.isDirectory)) {
+        if (directory.path.isEmpty) continue;
+        final target = p.normalize(p.join(root, directory.path));
+        createdDirectories.addAll(await _ensureSafeDirectory(root, target));
+      }
+
+      var completed = 0;
+      var actualBytesWritten = 0;
+      for (final entry in files) {
+        final target = p.normalize(p.join(root, entry.path));
+        // Reserve the name exclusively so a concurrent extraction or a
+        // duplicate entry can never truncate an existing file; if a
+        // racer wins the candidate, pick the next free suffix.
+        late String outputPath;
+        late File outputFile;
+        for (var attempt = 0; ; attempt++) {
+          outputPath = await _collisionFreePath(target);
+          createdDirectories.addAll(
+            await _ensureSafeDirectory(root, p.dirname(outputPath)),
+          );
+          outputFile = File(outputPath);
+          try {
+            await outputFile.create(exclusive: true);
+            break;
+          } on FileSystemException {
+            if (attempt >= 999 ||
+                await FileSystemEntity.type(outputPath, followLinks: false) ==
+                    FileSystemEntityType.notFound) {
+              rethrow;
+            }
+          }
+        }
+        createdFiles.add(outputPath);
         var actualEntryBytesWritten = 0;
         final sink = outputFile.openWrite();
         try {
@@ -153,22 +191,101 @@ class ArchiveManagerService {
           await sink.flush();
         } catch (_) {
           await sink.close();
-          if (await outputFile.exists()) await outputFile.delete();
           rethrow;
         }
         await sink.close();
+        if (actualEntryBytesWritten != entry.uncompressedSize) {
+          throw FormatException(
+            'حجم فعلي مخالف للمعلن داخل الأرشيف: ${entry.path}',
+          );
+        }
 
         completed++;
         onProgress?.call(completed, files.length);
       }
       return completed;
+    } catch (_) {
+      // TD-021: a failed extraction removes every file/directory it
+      // created; pre-existing destination content is never touched.
+      for (final path in createdFiles.reversed) {
+        try {
+          final file = File(path);
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+      }
+      final directories = createdDirectories.toSet().toList()
+        ..sort((a, b) => b.length.compareTo(a.length));
+      for (final path in directories) {
+        try {
+          final directory = Directory(path);
+          if (await directory.exists() &&
+              await directory.list(followLinks: false).isEmpty) {
+            await directory.delete();
+          }
+        } catch (_) {}
+      }
+      rethrow;
     } finally {
       await archive.close();
     }
   }
 
+  /// Creates an archive in [format]. RAR creation is refused explicitly
+  /// (TD-020) before any file is touched; ZIP is the only writable format.
+  static Future<String> createArchive({
+    required ArchiveCreationFormat format,
+    required List<String> sourcePaths,
+    required String destinationDirectory,
+    String archiveName = 'TurboDrop_Archive',
+    String? password,
+    void Function(int completed, int total)? onProgress,
+  }) async {
+    if (format == ArchiveCreationFormat.rar) {
+      throw UnsupportedError(
+        'إنشاء RAR غير مدعوم؛ RAR للفك فقط. RAR creation is not supported.',
+      );
+    }
+    return createZip(
+      sourcePaths: sourcePaths,
+      destinationDirectory: destinationDirectory,
+      archiveName: archiveName,
+      password: password,
+      onProgress: onProgress,
+    );
+  }
+
+  static Future<void> _createZipTail = Future<void>.value();
+
   /// Creates a ZIP archive. File contents are streamed, not loaded into RAM.
+  /// Creations are serialized in-process so concurrent same-name calls
+  /// cannot select the same output path and truncate each other.
   static Future<String> createZip({
+    required List<String> sourcePaths,
+    required String destinationDirectory,
+    String archiveName = 'TurboDrop_Archive',
+    String? password,
+    void Function(int completed, int total)? onProgress,
+  }) {
+    final previous = _createZipTail;
+    final release = Completer<void>();
+    _createZipTail = release.future;
+    return () async {
+      await previous;
+      try {
+        return await _createZipImpl(
+          sourcePaths: sourcePaths,
+          destinationDirectory: destinationDirectory,
+          archiveName: archiveName,
+          password: password,
+          onProgress: onProgress,
+        );
+      } finally {
+        release.complete();
+      }
+    }();
+  }
+
+  static Future<String> _createZipImpl({
     required List<String> sourcePaths,
     required String destinationDirectory,
     String archiveName = 'TurboDrop_Archive',
@@ -247,13 +364,18 @@ class ArchiveManagerService {
   /// Creates parent directories one component at a time and rejects symlinks.
   /// This narrows symlink traversal risks; it cannot eliminate filesystem
   /// races on platforms without an openat/O_NOFOLLOW style API.
-  static Future<void> _ensureSafeDirectory(String root, String directory) async {
+  /// Returns the directories actually created, for partial cleanup.
+  static Future<List<String>> _ensureSafeDirectory(
+    String root,
+    String directory,
+  ) async {
     final normalized = p.normalize(directory);
     if (!_isInside(root, normalized)) {
       throw const FormatException('مجلد خارج نطاق الاستخراج.');
     }
     final relative = p.relative(normalized, from: root);
-    if (relative == '.') return;
+    if (relative == '.') return const [];
+    final created = <String>[];
     var current = root;
     for (final part in p.split(relative)) {
       if (part.isEmpty || part == '.') continue;
@@ -264,22 +386,33 @@ class ArchiveManagerService {
       }
       if (type == FileSystemEntityType.notFound) {
         await Directory(current).create();
+        created.add(current);
       } else if (type != FileSystemEntityType.directory) {
         throw FormatException('المسار ليس مجلدًا: $current');
       }
     }
+    return created;
   }
 
   static bool _isInside(String root, String target) =>
       target == root || p.isWithin(root, target);
 
   static String _safeName(String value) {
-    final cleaned = p.basename(value)
+    var cleaned = p.basename(value)
         .replaceAll(RegExp(r'[\\/:*?"<>|\u0000-\u001F]'), '_')
+        .replaceAll(RegExp(r'[. ]+$'), '')
         .trim();
-    return cleaned.isEmpty || cleaned == '.' || cleaned == '..'
-        ? 'TurboDrop_File'
-        : cleaned;
+    if (cleaned.isEmpty || cleaned == '.' || cleaned == '..') {
+      return 'TurboDrop_File';
+    }
+    const maxNameLength = 180;
+    if (cleaned.length > maxNameLength) {
+      final extension = p.extension(cleaned);
+      cleaned = extension.length <= 32
+          ? '${cleaned.substring(0, maxNameLength - extension.length)}$extension'
+          : cleaned.substring(0, maxNameLength);
+    }
+    return cleaned;
   }
 
   static String _uniqueEntryName(String name, Set<String> used) {
