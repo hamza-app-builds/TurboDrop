@@ -283,7 +283,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: release-assets
-      - name: Verify release checksums
+      - name: Verify SHA-256 checksums for every platform artifact
         run: |
           set -euo pipefail
           mkdir -p /tmp/turbodrop-apk-verify
