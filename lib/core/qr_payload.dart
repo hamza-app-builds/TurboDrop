@@ -1,7 +1,7 @@
 import 'models.dart';
 
 /// Bi-directional Authenticated QR Pairing Payload shared between Sender & Receiver.
-/// Encodes direct LAN/Hotspot IP, port, one-use 60-second pairing ticket,
+/// Encodes direct LAN/Hotspot IP, port, one-use 180-second pairing ticket,
 /// optional LocalOnlyHotspot SSID/password, device name, role, speed profile, and vault flag.
 class TurboQrPayload {
   const TurboQrPayload({
@@ -110,7 +110,7 @@ class TurboQrPayload {
       if (!_isValidIpv4(ip)) return null;
       final mode = _decodeSpeed(uri.queryParameters['mode'] ?? '');
       // TD-003: legacy `tok` session tokens in QR codes are no longer
-      // accepted; only the 60-second one-use ticket pairs a device.
+      // accepted; only the 180-second one-use ticket pairs a device.
       final ticket = (uri.queryParameters['ticket'] ?? '').trim();
       final ssid = (uri.queryParameters['ssid'] ?? '').trim();
       final pass = (uri.queryParameters['pass'] ?? '').trim();

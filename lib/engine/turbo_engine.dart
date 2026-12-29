@@ -165,6 +165,23 @@ class SmallFileBatchResult {
   bool get allSucceeded => results.every((r) => r.success);
 }
 
+/// Why a QR ticket redemption did not return a session token.
+///
+/// [unreachable] is transient (hotspot DHCP/routing still settling, lost
+/// response): the same ticket may be retried with the same claim id.
+/// [ticketRejected] is final for that ticket (expired, already claimed by
+/// another device, or already confirmed): only a fresh QR helps.
+enum PairingRedeemFailure { unreachable, ticketRejected, rateLimited, invalid }
+
+class PairingRedeemResult {
+  const PairingRedeemResult({this.sessionToken, this.failure});
+
+  final String? sessionToken;
+  final PairingRedeemFailure? failure;
+
+  bool get ok => sessionToken != null && sessionToken!.isNotEmpty;
+}
+
 class SessionManifestFile {
   const SessionManifestFile({
     required this.fileName,
@@ -256,7 +273,42 @@ class TurboEngine {
     String ip, {
     int port = 53318,
     required String ticket,
-  }) => _delegate.redeemPairingTicket(ip, port: port, ticket: ticket);
+    String claimId = '',
+  }) => _delegate.redeemPairingTicket(
+    ip,
+    port: port,
+    ticket: ticket,
+    claimId: claimId,
+  );
+
+  /// Redeem with a caller-stable [claimId] so transient failures can be
+  /// retried idempotently; see PairingTicketAuthority.claimBootstrap.
+  Future<PairingRedeemResult> redeemPairingTicketDetailed(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+    required String claimId,
+  }) => _delegate.redeemPairingTicketDetailed(
+    ip,
+    port: port,
+    ticket: ticket,
+    claimId: claimId,
+  );
+
+  /// Finalize a claimed ticket after the authenticated handshake probe
+  /// succeeded. Failure is non-fatal: the claim stays locked to this
+  /// device and expires on its own.
+  Future<bool> confirmPairingTicket(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+    required String claimId,
+  }) => _delegate.confirmPairingTicket(
+    ip,
+    port: port,
+    ticket: ticket,
+    claimId: claimId,
+  );
 
   Future<bool> notifySessionStart({
     required PeerDevice peer,

@@ -13,6 +13,8 @@ class NativeCapabilities {
     required this.vaultRootDir,
     required this.internalStorageRoot,
     required this.hasStoragePermission,
+    this.hasAllFilesAccess = false,
+    this.hasMediaPermission = false,
   });
 
   final String osName;
@@ -24,7 +26,13 @@ class NativeCapabilities {
   final String defaultDownloadFolder;
   final String vaultRootDir;
   final String internalStorageRoot;
+
+  /// Browse-capable storage access: all-files access on Android 11+
+  /// (or the legacy read grant before it). A media-only grant does not
+  /// make directory listing work, so it never sets this flag.
   final bool hasStoragePermission;
+  final bool hasAllFilesAccess;
+  final bool hasMediaPermission;
 }
 
 class DeviceStorageOverview {
@@ -39,6 +47,8 @@ class DeviceStorageOverview {
     required this.appsCount,
     required this.hasPermission,
     required this.internalRoot,
+    this.hasAllFilesAccess = false,
+    this.hasMediaPermission = false,
   });
 
   final int totalBytes;
@@ -49,8 +59,14 @@ class DeviceStorageOverview {
   final int audioCount;
   final int docsCount;
   final int appsCount;
+
+  /// Browse-capable access (all-files on Android 11+). Media-only
+  /// grants keep this false so the file browser shows its permission
+  /// state instead of a silently empty folder.
   final bool hasPermission;
   final String internalRoot;
+  final bool hasAllFilesAccess;
+  final bool hasMediaPermission;
 
   double get usedRatio =>
       totalBytes <= 0 ? 0.0 : (usedBytes / totalBytes).clamp(0.0, 1.0);
@@ -66,6 +82,7 @@ class DeviceTelemetrySnapshot {
 
   final int? batteryPercent;
   final double? batteryTemperatureC;
+
   /// Platform-reported normalized thermal pressure: 0 cool, 1 critical.
   final double thermalPressure;
   final String thermalState;
@@ -133,6 +150,270 @@ class DeviceFileEntry {
   }
 }
 
+enum StorageVolumeKind { internal, sdCard, other }
+
+enum StorageVolumeState {
+  mounted,
+  mountedReadOnly,
+  unmounted,
+  removed,
+  checking,
+  ejecting,
+  shared,
+  badRemoval,
+
+  /// No removable volume exists on this device (synthetic slot entry so
+  /// the UI can show an explicit "no SD card" card instead of hiding it).
+  notPresent,
+  unknown,
+}
+
+/// One storage root the file browser can open: device storage, the SD
+/// card, or another removable volume.
+class StorageVolume {
+  const StorageVolume({
+    required this.id,
+    required this.path,
+    required this.kind,
+    required this.state,
+    this.description = '',
+    this.isPrimary = false,
+    this.isRemovable = false,
+    this.totalBytes = 0,
+    this.freeBytes = 0,
+    this.readable = false,
+    this.labelAr = '',
+    this.labelEn = '',
+  });
+
+  final String id;
+
+  /// Volume root path; empty when unknown (absent/unmounted card).
+  final String path;
+  final StorageVolumeKind kind;
+  final StorageVolumeState state;
+  final String description;
+  final bool isPrimary;
+  final bool isRemovable;
+  final int totalBytes;
+  final int freeBytes;
+
+  /// The root can actually be listed right now. False when all-files
+  /// access is missing on Android 11+, even with a media grant.
+  final bool readable;
+  final String labelAr;
+  final String labelEn;
+
+  bool get isMounted =>
+      state == StorageVolumeState.mounted ||
+      state == StorageVolumeState.mountedReadOnly;
+  bool get isPresent => state != StorageVolumeState.notPresent;
+
+  /// The user can open this root now (mounted, known path, listable).
+  bool get canBrowse => isMounted && path.isNotEmpty && readable;
+
+  int get usedBytes =>
+      totalBytes > 0 ? (totalBytes - freeBytes).clamp(0, totalBytes) : 0;
+  double get usedRatio =>
+      totalBytes <= 0 ? 0.0 : (usedBytes / totalBytes).clamp(0.0, 1.0);
+
+  StorageVolume copyWith({String? labelAr, String? labelEn}) {
+    return StorageVolume(
+      id: id,
+      path: path,
+      kind: kind,
+      state: state,
+      description: description,
+      isPrimary: isPrimary,
+      isRemovable: isRemovable,
+      totalBytes: totalBytes,
+      freeBytes: freeBytes,
+      readable: readable,
+      labelAr: labelAr ?? this.labelAr,
+      labelEn: labelEn ?? this.labelEn,
+    );
+  }
+
+  factory StorageVolume.fromNativeMap(Map<dynamic, dynamic> map) {
+    final isPrimary = map['isPrimary'] == true;
+    final isRemovable = map['isRemovable'] == true;
+    return StorageVolume(
+      id: (map['id'] ?? '').toString(),
+      path: (map['path'] ?? '').toString(),
+      kind: isPrimary
+          ? StorageVolumeKind.internal
+          : isRemovable
+          ? StorageVolumeKind.sdCard
+          : StorageVolumeKind.other,
+      state: parseStorageVolumeState((map['state'] ?? '').toString()),
+      description: (map['description'] ?? '').toString(),
+      isPrimary: isPrimary,
+      isRemovable: isRemovable,
+      totalBytes: (map['totalBytes'] as num?)?.toInt() ?? 0,
+      freeBytes: (map['freeBytes'] as num?)?.toInt() ?? 0,
+      readable: map['readable'] == true,
+    );
+  }
+}
+
+StorageVolumeState parseStorageVolumeState(String raw) {
+  return switch (raw.trim().toLowerCase()) {
+    'mounted' => StorageVolumeState.mounted,
+    'mounted_ro' => StorageVolumeState.mountedReadOnly,
+    'unmounted' => StorageVolumeState.unmounted,
+    'removed' => StorageVolumeState.removed,
+    'checking' => StorageVolumeState.checking,
+    'ejecting' => StorageVolumeState.ejecting,
+    'shared' => StorageVolumeState.shared,
+    'bad_removal' => StorageVolumeState.badRemoval,
+    'not_present' => StorageVolumeState.notPresent,
+    _ => StorageVolumeState.unknown,
+  };
+}
+
+/// Pure normalization of raw native volumes for the file browser:
+///
+/// - de-duplicates by root path (or id when the path is unknown),
+///   keeping the most informative copy (mounted/readable/sized);
+/// - orders device storage first, then SD card(s), then other volumes;
+/// - labels the primary «ذاكرة الجهاز» and removable volumes
+///   «الميموري كارد» (numbered when several are present);
+/// - when [ensureSdCardSlot] is set and no removable volume exists,
+///   appends an explicit [StorageVolumeState.notPresent] SD-card entry
+///   so the UI shows a disabled "no SD card" card instead of nothing.
+List<StorageVolume> normalizeStorageVolumes(
+  List<StorageVolume> raw, {
+  bool ensureSdCardSlot = true,
+}) {
+  final byKey = <String, StorageVolume>{};
+  for (final volume in raw) {
+    final key = volume.path.isNotEmpty
+        ? 'path:${volume.path}'
+        : 'id:${volume.id}';
+    final existing = byKey[key];
+    if (existing == null || _volumeScore(volume) > _volumeScore(existing)) {
+      byKey[key] = volume;
+    }
+  }
+
+  final volumes = byKey.values.toList()
+    ..sort((a, b) {
+      final byKind = _kindRank(a.kind).compareTo(_kindRank(b.kind));
+      if (byKind != 0) return byKind;
+      return a.path.compareTo(b.path);
+    });
+
+  var sdIndex = 0;
+  final labeled = <StorageVolume>[];
+  for (final volume in volumes) {
+    switch (volume.kind) {
+      case StorageVolumeKind.internal:
+        labeled.add(
+          volume.copyWith(labelAr: 'ذاكرة الجهاز', labelEn: 'Device Storage'),
+        );
+      case StorageVolumeKind.sdCard:
+        sdIndex++;
+        labeled.add(
+          volume.copyWith(
+            labelAr: sdIndex == 1 ? 'الميموري كارد' : 'الميموري كارد $sdIndex',
+            labelEn: sdIndex == 1 ? 'SD Card' : 'SD Card $sdIndex',
+          ),
+        );
+      case StorageVolumeKind.other:
+        labeled.add(
+          volume.copyWith(
+            labelAr: volume.description.isNotEmpty
+                ? volume.description
+                : 'وحدة تخزين',
+            labelEn: volume.description.isNotEmpty
+                ? volume.description
+                : 'Storage',
+          ),
+        );
+    }
+  }
+
+  final hasRemovable = labeled.any(
+    (v) => v.kind == StorageVolumeKind.sdCard && v.isPresent,
+  );
+  if (ensureSdCardSlot && !hasRemovable) {
+    labeled.add(
+      const StorageVolume(
+        id: 'sd-card-absent',
+        path: '',
+        kind: StorageVolumeKind.sdCard,
+        state: StorageVolumeState.notPresent,
+        isRemovable: true,
+        labelAr: 'الميموري كارد',
+        labelEn: 'SD Card',
+      ),
+    );
+  }
+  return labeled;
+}
+
+int _kindRank(StorageVolumeKind kind) => switch (kind) {
+  StorageVolumeKind.internal => 0,
+  StorageVolumeKind.sdCard => 1,
+  StorageVolumeKind.other => 2,
+};
+
+int _volumeScore(StorageVolume v) =>
+    (v.isMounted ? 4 : 0) + (v.readable ? 2 : 0) + (v.totalBytes > 0 ? 1 : 0);
+
+/// What the directory explorer should show for the current root. Keeps
+/// "permission denied", "no SD card", "card not mounted" and a genuinely
+/// empty folder as distinct states instead of one silent empty list.
+enum DirectoryViewState {
+  hasEntries,
+  emptyFolder,
+  permissionDenied,
+  sdCardAbsent,
+  volumeUnmounted,
+}
+
+DirectoryViewState classifyDirectoryView({
+  required StorageVolume? volume,
+  required bool hasAllFilesAccess,
+  required int entryCount,
+}) {
+  if (volume != null && volume.state == StorageVolumeState.notPresent) {
+    return DirectoryViewState.sdCardAbsent;
+  }
+  if (volume != null && volume.isPresent && !volume.isMounted) {
+    return DirectoryViewState.volumeUnmounted;
+  }
+  if (!hasAllFilesAccess) return DirectoryViewState.permissionDenied;
+  if (entryCount == 0) return DirectoryViewState.emptyFolder;
+  return DirectoryViewState.hasEntries;
+}
+
+/// File selection keyed by absolute path. It intentionally survives
+/// switching storage roots, so files can be picked from device storage
+/// and the SD card in one selection.
+class CrossRootSelection {
+  final Map<String, DeviceFileEntry> _byPath = {};
+
+  bool contains(String path) => _byPath.containsKey(path);
+  int get length => _byPath.length;
+  bool get isEmpty => _byPath.isEmpty;
+  bool get isNotEmpty => _byPath.isNotEmpty;
+  List<DeviceFileEntry> get values => _byPath.values.toList();
+  int get totalBytes =>
+      _byPath.values.fold<int>(0, (sum, e) => sum + e.sizeBytes);
+
+  /// Toggles [item]; directories are never selectable. Returns the new
+  /// selected state for the item.
+  bool toggle(DeviceFileEntry item) {
+    if (item.isDirectory) return false;
+    if (_byPath.remove(item.path) != null) return false;
+    _byPath[item.path] = item;
+    return true;
+  }
+
+  void clear() => _byPath.clear();
+}
+
 /// Platform MethodChannel bridge connecting Flutter UI to Android Kotlin,
 /// iOS Swift, and Desktop/Web environments seamlessly.
 class NativePlatformBridge {
@@ -154,13 +435,16 @@ class NativePlatformBridge {
                 map['supportsWhatsAppLocalBackup'] == true,
             supportsBiometricVault: map['supportsBiometricVault'] == true,
             defaultDownloadFolder:
-                (map['defaultDownloadFolder'] ?? '/storage/emulated/0/Download/TurboDrop')
+                (map['defaultDownloadFolder'] ??
+                        '/storage/emulated/0/Download/TurboDrop')
                     .toString(),
             vaultRootDir: (map['vaultRootDir'] ?? '').toString(),
             internalStorageRoot:
                 (map['internalStorageRoot'] ?? '/storage/emulated/0')
                     .toString(),
             hasStoragePermission: map['hasStoragePermission'] == true,
+            hasAllFilesAccess: map['hasAllFilesAccess'] == true,
+            hasMediaPermission: map['hasMediaPermission'] == true,
           );
         }
       } catch (_) {}
@@ -194,6 +478,8 @@ class NativePlatformBridge {
       vaultRootDir: '',
       internalStorageRoot: isAndroid ? '/storage/emulated/0' : '/tmp',
       hasStoragePermission: !isAndroid,
+      hasAllFilesAccess: !isAndroid,
+      hasMediaPermission: !isAndroid,
     );
   }
 
@@ -204,10 +490,9 @@ class NativePlatformBridge {
   }) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
     try {
-      return await _channel.invokeMethod<bool>(
-            'setTransferForegroundService',
-            {'enabled': enabled},
-          ) ??
+      return await _channel.invokeMethod<bool>('setTransferForegroundService', {
+            'enabled': enabled,
+          }) ??
           false;
     } catch (_) {
       return false;
@@ -219,7 +504,8 @@ class NativePlatformBridge {
   static Future<bool> disconnectFromHotspot() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
     try {
-      return await _channel.invokeMethod<bool>('disconnectFromHotspot') ?? false;
+      return await _channel.invokeMethod<bool>('disconnectFromHotspot') ??
+          false;
     } catch (_) {
       return false;
     }
@@ -235,6 +521,51 @@ class NativePlatformBridge {
       } catch (_) {}
     }
     return true;
+  }
+
+  /// Storage roots for the file browser: device storage first, then the
+  /// SD card (or an explicit not-present entry when the device has no
+  /// card inserted). Resolves after the native permission flow finishes
+  /// when called via [requestStoragePermissions] first.
+  static Future<List<StorageVolume>> listStorageVolumes() async {
+    final isAndroid =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    if (isAndroid) {
+      try {
+        final raw = await _channel.invokeListMethod<dynamic>(
+          'getStorageVolumes',
+        );
+        if (raw != null) {
+          return normalizeStorageVolumes(
+            raw
+                .whereType<Map<dynamic, dynamic>>()
+                .map(StorageVolume.fromNativeMap)
+                .toList(),
+          );
+        }
+      } catch (_) {}
+      // Native call failed: still surface device storage + absent card
+      // rather than an explorer with no roots at all.
+      return normalizeStorageVolumes(const [
+        StorageVolume(
+          id: 'internal-fallback',
+          path: '/storage/emulated/0',
+          kind: StorageVolumeKind.internal,
+          state: StorageVolumeState.mounted,
+          isPrimary: true,
+        ),
+      ]);
+    }
+    return normalizeStorageVolumes(const [
+      StorageVolume(
+        id: 'local',
+        path: '/tmp',
+        kind: StorageVolumeKind.internal,
+        state: StorageVolumeState.mounted,
+        isPrimary: true,
+        readable: true,
+      ),
+    ], ensureSdCardSlot: false);
   }
 
   static Future<DeviceStorageOverview> getStorageOverview() async {
@@ -256,6 +587,8 @@ class NativePlatformBridge {
             hasPermission: map['hasPermission'] == true,
             internalRoot: (map['internalRoot'] ?? '/storage/emulated/0')
                 .toString(),
+            hasAllFilesAccess: map['hasAllFilesAccess'] == true,
+            hasMediaPermission: map['hasMediaPermission'] == true,
           );
         }
       } catch (_) {}
@@ -271,6 +604,8 @@ class NativePlatformBridge {
       appsCount: 48,
       hasPermission: true,
       internalRoot: '/storage/emulated/0',
+      hasAllFilesAccess: true,
+      hasMediaPermission: true,
     );
   }
 
@@ -786,10 +1121,12 @@ class NativePlatformBridge {
   /// T1/T2: bind process sockets to the local Wi-Fi/Ethernet network
   /// so transfers cannot reroute over mobile data. False when no local
   /// network is available (the data guard then refuses to start).
-  static Future<bool> bindToLocalNetwork() async {
+  static Future<bool> bindToLocalNetwork({String peerIp = ''}) async {
     if (!kIsWeb) {
       try {
-        final ok = await _channel.invokeMethod<bool>('bindToLocalNetwork');
+        final ok = await _channel.invokeMethod<bool>('bindToLocalNetwork', {
+          'peerIp': peerIp,
+        });
         return ok == true;
       } catch (_) {}
     }

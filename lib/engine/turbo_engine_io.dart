@@ -43,8 +43,11 @@ class _IoTurboEngine implements TurboEnginePlatform {
   // so discovery/redeem cannot be used for LAN flooding or ticket guessing.
   final SlidingWindowRateLimiter _discoveryRateLimiter =
       SlidingWindowRateLimiter(maxRequests: 60, window: Duration(seconds: 10));
+  // Headroom for idempotent claim retries while hotspot routing settles
+  // (plus the confirm call); still far too tight for ticket guessing
+  // against a 256-bit ticket.
   final SlidingWindowRateLimiter _redeemRateLimiter = SlidingWindowRateLimiter(
-    maxRequests: 10,
+    maxRequests: 30,
     window: Duration(minutes: 1),
   );
   // TD-008: UDP discovery is unauthenticated, so announcements and QoS
@@ -395,11 +398,29 @@ class _IoTurboEngine implements TurboEnginePlatform {
       }
     } catch (_) {}
     _allLocalIps = found;
+    // Advertise an address this server can actually be reached on. The
+    // SoftAP host side is the gateway (.1 in 192.168.43/49/137); a
+    // non-.1 address in those ranges means this device is a *client* of
+    // someone else's hotspot, so it must not outrank a real LAN address
+    // when both exist (the old first-43/49 rule advertised the client
+    // address and the peer could not reach the listener).
+    bool isApGateway(String ip) =>
+        ip == '192.168.43.1' || ip == '192.168.49.1' || ip == '192.168.137.1';
+    bool isHotspotClient(String ip) =>
+        (ip.startsWith('192.168.43.') ||
+            ip.startsWith('192.168.49.') ||
+            ip.startsWith('192.168.137.')) &&
+        !isApGateway(ip);
     _localIp = found.firstWhere(
-      (ip) => ip.startsWith('192.168.43.') || ip.startsWith('192.168.49.'),
+      isApGateway,
       orElse: () => found.firstWhere(
-        (ip) => ip.startsWith('192.168.') || ip.startsWith('10.'),
-        orElse: () => found.isNotEmpty ? found.first : '127.0.0.1',
+        (ip) =>
+            (ip.startsWith('192.168.') || ip.startsWith('10.')) &&
+            !isHotspotClient(ip),
+        orElse: () => found.firstWhere(
+          (ip) => !isHotspotClient(ip),
+          orElse: () => found.isNotEmpty ? found.first : '127.0.0.1',
+        ),
       ),
     );
   }
@@ -659,19 +680,42 @@ class _IoTurboEngine implements TurboEnginePlatform {
     return peer;
   }
 
+  String _generateClaimId() => List.generate(
+    16,
+    (_) => _secureRng.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ).join();
+
   @override
   Future<String?> redeemPairingTicket(
     String ip, {
     int port = 53318,
     required String ticket,
+    String claimId = '',
+  }) async {
+    final result = await redeemPairingTicketDetailed(
+      ip,
+      port: port,
+      ticket: ticket,
+      claimId: claimId.isEmpty ? _generateClaimId() : claimId,
+    );
+    return result.sessionToken;
+  }
+
+  @override
+  Future<PairingRedeemResult> redeemPairingTicketDetailed(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+    required String claimId,
   }) async {
     final cleanIp = ip.trim();
     if (!LocalNetworkPolicy.isLocalTransferAddress(cleanIp) ||
         ticket.length < 32 ||
-        ticket.length > 128) {
-      return null;
+        ticket.length > 128 ||
+        !RegExp(r'^[A-Za-z0-9_-]{16,128}$').hasMatch(claimId)) {
+      return const PairingRedeemResult(failure: PairingRedeemFailure.invalid);
     }
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
     try {
       final request = await client
           .postUrl(
@@ -682,24 +726,94 @@ class _IoTurboEngine implements TurboEnginePlatform {
               path: '/api/turbodrop/pairing/redeem',
             ),
           )
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 4));
       request.headers.contentType = ContentType.json;
-      request.write(jsonEncode({'ticket': ticket}));
+      request.write(jsonEncode({'ticket': ticket, 'claim': claimId}));
       final response = await request.close().timeout(
-        const Duration(seconds: 5),
+        const Duration(seconds: 4),
       );
       final body = await utf8.decoder.bind(response).join();
+      if (response.statusCode == HttpStatus.gone) {
+        // The peer answered definitively: expired, claimed by another
+        // device, or already confirmed. Retrying this ticket is futile.
+        return const PairingRedeemResult(
+          failure: PairingRedeemFailure.ticketRejected,
+        );
+      }
+      if (response.statusCode == HttpStatus.tooManyRequests) {
+        return const PairingRedeemResult(
+          failure: PairingRedeemFailure.rateLimited,
+        );
+      }
       if (response.statusCode != HttpStatus.ok || body.length > 2048) {
-        return null;
+        return const PairingRedeemResult(
+          failure: PairingRedeemFailure.unreachable,
+        );
       }
       final decoded = jsonDecode(body);
       if (decoded is! Map<String, dynamic> || decoded['ok'] != true) {
-        return null;
+        return const PairingRedeemResult(
+          failure: PairingRedeemFailure.unreachable,
+        );
       }
       final token = (decoded['sessionToken'] ?? '').toString();
-      return RegExp(r'^[a-fA-F0-9]{32,}$').hasMatch(token) ? token : null;
+      if (!RegExp(r'^[a-fA-F0-9]{32,}$').hasMatch(token)) {
+        return const PairingRedeemResult(
+          failure: PairingRedeemFailure.unreachable,
+        );
+      }
+      return PairingRedeemResult(sessionToken: token);
     } catch (_) {
-      return null;
+      // Connection refused/timeout/lost response while hotspot routing
+      // settles. The ticket was claimed at most by this same claim id,
+      // so the caller may retry idempotently.
+      return const PairingRedeemResult(
+        failure: PairingRedeemFailure.unreachable,
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  @override
+  Future<bool> confirmPairingTicket(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+    required String claimId,
+  }) async {
+    final cleanIp = ip.trim();
+    if (!LocalNetworkPolicy.isLocalTransferAddress(cleanIp) ||
+        ticket.length < 32 ||
+        ticket.length > 128 ||
+        !RegExp(r'^[A-Za-z0-9_-]{16,128}$').hasMatch(claimId)) {
+      return false;
+    }
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+    try {
+      final request = await client
+          .postUrl(
+            Uri(
+              scheme: 'http',
+              host: cleanIp,
+              port: port,
+              path: '/api/turbodrop/pairing/confirm',
+            ),
+          )
+          .timeout(const Duration(seconds: 4));
+      request.headers.contentType = ContentType.json;
+      request.write(jsonEncode({'ticket': ticket, 'claim': claimId}));
+      final response = await request.close().timeout(
+        const Duration(seconds: 4),
+      );
+      final body = await utf8.decoder.bind(response).join();
+      if (response.statusCode != HttpStatus.ok || body.length > 2048) {
+        return false;
+      }
+      final decoded = jsonDecode(body);
+      return decoded is Map<String, dynamic> && decoded['ok'] == true;
+    } catch (_) {
+      return false;
     } finally {
       client.close(force: true);
     }
@@ -2565,7 +2679,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
     final path = req.uri.path;
     final remoteKey = req.connectionInfo?.remoteAddress.address ?? 'unknown';
-    final unauthenticatedLimiter = path == '/api/turbodrop/pairing/redeem'
+    final unauthenticatedLimiter =
+        (path == '/api/turbodrop/pairing/redeem' ||
+            path == '/api/turbodrop/pairing/confirm')
         ? _redeemRateLimiter
         : (path == '/api/turbodrop/info' || path == '/api/localsend/v2/info')
         ? _discoveryRateLimiter
@@ -2585,7 +2701,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
     final isDiscoveryPath =
         path == '/api/turbodrop/info' || path == '/api/localsend/v2/info';
     if ((isDiscoveryPath && req.method != 'GET' && req.method != 'HEAD') ||
-        (path == '/api/turbodrop/pairing/redeem' && req.method != 'POST')) {
+        ((path == '/api/turbodrop/pairing/redeem' ||
+                path == '/api/turbodrop/pairing/confirm') &&
+            req.method != 'POST')) {
       req.response.headers.set(
         HttpHeaders.allowHeader,
         isDiscoveryPath ? 'GET, HEAD' : 'POST',
@@ -2598,30 +2716,51 @@ class _IoTurboEngine implements TurboEnginePlatform {
       return;
     }
 
-    // A 60-second, one-use QR bootstrap exchanges for the internal session
-    // secret. This is a bearer exchange over HTTP, not peer identity proof.
-    if (path == '/api/turbodrop/pairing/redeem' && req.method == 'POST') {
+    // A short-lived, one-use QR bootstrap exchanges for the internal
+    // session secret. This is a bearer credential over HTTP, not peer
+    // identity proof. Native clients claim the ticket with a stable
+    // claim id first, so a lost response or hotspot routing hiccup can
+    // be retried idempotently instead of killing the ticket before the
+    // handshake completes; /pairing/confirm then consumes it finally
+    // once the authenticated probe has succeeded. Clients that send no
+    // claim (older app versions) keep the original one-shot consume.
+    if ((path == '/api/turbodrop/pairing/redeem' ||
+            path == '/api/turbodrop/pairing/confirm') &&
+        req.method == 'POST') {
       try {
         final body = await _readBoundedBody(req, 1024);
         if (body == null) {
           req.response.statusCode = HttpStatus.requestEntityTooLarge;
         } else {
-            final decoded = jsonDecode(body);
-            final ticket = decoded is Map<String, dynamic>
-                ? (decoded['ticket'] ?? '').toString()
-                : '';
-            if (!_pairingTicketAuthority.consumeBootstrap(ticket)) {
-              req.response.statusCode = HttpStatus.gone;
-              req.response.write(
-                jsonEncode({'ok': false, 'error': 'ticket_expired_or_used'}),
-              );
-            } else {
-              req.response.statusCode = HttpStatus.ok;
-              req.response.headers.contentType = ContentType.json;
-              req.response.write(
-                jsonEncode({'ok': true, 'sessionToken': _sessionToken}),
-              );
-            }
+          final decoded = jsonDecode(body);
+          final ticket = decoded is Map<String, dynamic>
+              ? (decoded['ticket'] ?? '').toString()
+              : '';
+          final claim = decoded is Map<String, dynamic>
+              ? (decoded['claim'] ?? '').toString()
+              : '';
+          final accepted = path == '/api/turbodrop/pairing/confirm'
+              ? _pairingTicketAuthority.confirmBootstrap(ticket, claim)
+              : claim.isEmpty
+              ? _pairingTicketAuthority.consumeBootstrap(ticket)
+              : _pairingTicketAuthority.claimBootstrap(ticket, claim);
+          if (!accepted) {
+            req.response.statusCode = HttpStatus.gone;
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(
+              jsonEncode({'ok': false, 'error': 'ticket_expired_or_used'}),
+            );
+          } else {
+            req.response.statusCode = HttpStatus.ok;
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(
+              jsonEncode(
+                path == '/api/turbodrop/pairing/confirm'
+                    ? {'ok': true}
+                    : {'ok': true, 'sessionToken': _sessionToken},
+              ),
+            );
+          }
         }
       } catch (_) {
         req.response.statusCode = HttpStatus.badRequest;

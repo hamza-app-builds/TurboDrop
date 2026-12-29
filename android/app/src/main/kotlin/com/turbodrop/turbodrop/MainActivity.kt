@@ -14,6 +14,7 @@ import android.graphics.Color
 import android.location.LocationManager
 import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -74,6 +75,9 @@ class MainActivity : FlutterFragmentActivity() {
     private var pendingTransferPermResult: MethodChannel.Result? = null
     private var pendingBtResult: MethodChannel.Result? = null
     private var pendingQrResult: MethodChannel.Result? = null
+    // True while the all-files-access settings screen is open; the
+    // pending storage-permission result resolves in onResume.
+    private var awaitingAllFilesSettings: Boolean = false
 
     private var multicastLock: WifiManager.MulticastLock? = null
     private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
@@ -137,17 +141,36 @@ class MainActivity : FlutterFragmentActivity() {
         } catch (_: Throwable) {}
     }
 
-    /** T1: bind process sockets to Wi-Fi/Ethernet (never cellular). */
-    private fun bindToLocalNetwork(): Boolean {
+    /**
+     * T1: bind process sockets to Wi-Fi/Ethernet (never cellular).
+     * When [peerIp] is known, prefer the local network whose own IPv4
+     * address shares the peer's /24: with both a router Wi-Fi and a
+     * hotspot-specifier Wi-Fi present, picking the first Wi-Fi network
+     * can bind to the wrong one and make the peer unreachable.
+     */
+    private fun bindToLocalNetwork(peerIp: String = ""): Boolean {
         return try {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 ?: return false
-            val local = cm.allNetworks.firstOrNull { network ->
+            val locals = cm.allNetworks.filter { network ->
                 val caps = cm.getNetworkCapabilities(network)
                 caps != null && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                     caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
-            } ?: return false
-            cm.bindProcessToNetwork(local)
+            }
+            if (locals.isEmpty()) return false
+            val peerPrefix = peerIp.substringBeforeLast('.', "")
+            val chosen = if (peerPrefix.isNotEmpty()) {
+                locals.firstOrNull { network ->
+                    val props: LinkProperties? = cm.getLinkProperties(network)
+                    props?.linkAddresses?.any { link ->
+                        val host = link.address?.hostAddress ?: ""
+                        host.substringBeforeLast('.', "") == peerPrefix
+                    } == true
+                } ?: locals.first()
+            } else {
+                locals.first()
+            }
+            cm.bindProcessToNetwork(chosen)
         } catch (_: Throwable) {
             false
         }
@@ -210,7 +233,12 @@ class MainActivity : FlutterFragmentActivity() {
                                 "defaultDownloadFolder" to downloadsDir.absolutePath,
                                 "vaultRootDir" to vaultDir.absolutePath,
                                 "internalStorageRoot" to Environment.getExternalStorageDirectory().absolutePath,
-                                "hasStoragePermission" to hasFullOrMediaPermission()
+                                // Browse-capable access for the file manager.
+                                // A media-only grant does NOT make
+                                // File.listFiles() work on Android 11+.
+                                "hasStoragePermission" to hasAllFilesAccess(),
+                                "hasAllFilesAccess" to hasAllFilesAccess(),
+                                "hasMediaPermission" to hasMediaPermission()
                             )
                         )
                     }
@@ -354,7 +382,8 @@ class MainActivity : FlutterFragmentActivity() {
                     }
 
                     "bindToLocalNetwork" -> {
-                        result.success(bindToLocalNetwork())
+                        val peerIp = call.argument<String>("peerIp") ?: ""
+                        result.success(bindToLocalNetwork(peerIp))
                     }
 
                     "releaseNetworkBinding" -> {
@@ -427,27 +456,13 @@ class MainActivity : FlutterFragmentActivity() {
                     }
 
                     "requestStoragePermissions" -> {
-                        if (hasFullOrMediaPermission()) {
-                            result.success(true)
-                            return@setMethodCallHandler
-                        }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                            !Environment.isExternalStorageManager()
-                        ) {
-                            requestRuntimeMediaPermissions()
-                            try {
-                                val intent = Intent(
-                                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                    Uri.parse("package:$packageName")
-                                )
-                                startActivity(intent)
-                            } catch (_: Throwable) {
-                                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                            }
-                            result.success(hasFullOrMediaPermission())
-                        } else {
-                            pendingPermResult = result
-                            requestRuntimeMediaPermissions()
+                        requestStoragePermissionsFlow(result)
+                    }
+
+                    "getStorageVolumes" -> {
+                        ioExecutor.execute {
+                            val volumes = StorageVolumes.list(applicationContext)
+                            runOnUiThread { result.success(volumes) }
                         }
                     }
 
@@ -891,7 +906,7 @@ class MainActivity : FlutterFragmentActivity() {
         val activeIp = resolveBestLocalIp()
 
         return mapOf(
-            "storageGranted" to hasFullOrMediaPermission(),
+            "storageGranted" to hasMediaOrAllFilesAccess(),
             "wifiEnabled" to wifiOn,
             "wifiConnected" to wifiConnected,
             "bluetoothEnabled" to btOn,
@@ -921,7 +936,7 @@ class MainActivity : FlutterFragmentActivity() {
     private fun resolveBestLocalIp(): String {
         var hotspotCandidate: String? = null
         var wifiCandidate: String? = null
-        var fallback = "192.168.43.1"
+        var fallback = ""
         val isHotspotOn = hotspotReservation != null
         try {
             val ifaces = NetworkInterface.getNetworkInterfaces() ?: return fallback
@@ -947,7 +962,13 @@ class MainActivity : FlutterFragmentActivity() {
                                 ip.startsWith("192.168.43.") ||
                                 ip.startsWith("192.168.49.") ||
                                 ip.startsWith("192.168.137."))) {
-                            hotspotCandidate = ip
+                            // The SoftAP host side is the gateway (.1);
+                            // never let a later client-side address
+                            // overwrite it as the advertised QR IP.
+                            if (hotspotCandidate == null ||
+                                ip.endsWith(".1")) {
+                                hotspotCandidate = ip
+                            }
                         } else if (ip.startsWith("192.168.")) {
                             if (wifiCandidate == null) wifiCandidate = ip
                         } else if (ip.startsWith("10.") || ip.startsWith("172.")) {
@@ -1005,7 +1026,7 @@ class MainActivity : FlutterFragmentActivity() {
                         fun waitForApIp() {
                             val ip = resolveBestLocalIp()
                             tries++
-                            if ((ip.startsWith("192.168.") && ip != "192.168.43.1") || tries >= 10) {
+                            if (ip.startsWith("192.168.") || tries >= 10) {
                                 result.success(
                                     mapOf(
                                         "active" to true,
@@ -1074,8 +1095,22 @@ class MainActivity : FlutterFragmentActivity() {
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     super.onAvailable(network)
-                    cm.bindProcessToNetwork(network)
-                    if (!responded) {
+                    // onAvailable can fire before DHCP assigns an IPv4
+                    // address; Dart retries redemption while routing
+                    // settles, but only report success once the process
+                    // is really bound to this network (never cellular).
+                    if (cm.bindProcessToNetwork(network) && !responded) {
+                        responded = true
+                        runOnUiThread { result.success(true) }
+                    }
+                }
+
+                override fun onLinkPropertiesChanged(
+                    network: Network,
+                    linkProperties: LinkProperties
+                ) {
+                    super.onLinkPropertiesChanged(network, linkProperties)
+                    if (!responded && cm.bindProcessToNetwork(network)) {
                         responded = true
                         runOnUiThread { result.success(true) }
                     }
@@ -1175,16 +1210,15 @@ class MainActivity : FlutterFragmentActivity() {
         prompt.authenticate(info)
     }
 
-    private fun hasFullOrMediaPermission(): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-            Environment.isExternalStorageManager()
-        ) {
-            return true
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val img = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES)
-            val vid = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO)
-            return img == PackageManager.PERMISSION_GRANTED || vid == PackageManager.PERMISSION_GRANTED
+    /**
+     * True when the file browser can actually list storage roots:
+     * MANAGE_EXTERNAL_STORAGE ("all files access") on Android 11+, or the
+     * legacy READ_EXTERNAL_STORAGE grant before that. A media-only grant
+     * is NOT enough — File.listFiles() returns null without this.
+     */
+    private fun hasAllFilesAccess(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager()
         }
         return ContextCompat.checkSelfPermission(
             this,
@@ -1192,15 +1226,102 @@ class MainActivity : FlutterFragmentActivity() {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    private fun requestRuntimeMediaPermissions() {
-        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(
+    /** True when MediaStore categories (photos/videos/audio) are readable. */
+    private fun hasMediaPermission(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val mediaPerms = arrayOf(
                 Manifest.permission.READ_MEDIA_IMAGES,
                 Manifest.permission.READ_MEDIA_VIDEO,
                 Manifest.permission.READ_MEDIA_AUDIO
             )
+            return mediaPerms.any {
+                ContextCompat.checkSelfPermission(this, it) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+        }
+        // Android 10-12: READ_EXTERNAL_STORAGE is the media-read grant.
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasMediaOrAllFilesAccess(): Boolean =
+        hasAllFilesAccess() || hasMediaPermission()
+
+    /**
+     * Requests media permissions first (runtime dialog), then, if
+     * all-files access is still missing on Android 11+, opens its
+     * settings screen and keeps [result] pending until onResume
+     * re-checks the grant. The result therefore reflects the state
+     * AFTER the user returns, never a premature false/true.
+     */
+    private fun requestStoragePermissionsFlow(result: MethodChannel.Result) {
+        if (hasAllFilesAccess() && hasMediaPermission()) {
+            result.success(true)
+            return
+        }
+        // Never leave a previous caller hanging.
+        pendingPermResult?.success(hasAllFilesAccess())
+        pendingPermResult = result
+        if (!hasMediaPermission()) {
+            requestRuntimeMediaPermissions()
         } else {
-            arrayOf(
+            continueStoragePermissionFlow()
+        }
+    }
+
+    private fun continueStoragePermissionFlow() {
+        val result = pendingPermResult ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            !Environment.isExternalStorageManager()
+        ) {
+            awaitingAllFilesSettings = true
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            } catch (_: Throwable) {
+                try {
+                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                } catch (_: Throwable) {
+                    awaitingAllFilesSettings = false
+                    pendingPermResult = null
+                    result.success(hasAllFilesAccess())
+                }
+            }
+            // Resolved in onResume once the user comes back.
+        } else {
+            pendingPermResult = null
+            result.success(hasAllFilesAccess())
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (awaitingAllFilesSettings) {
+            awaitingAllFilesSettings = false
+            val result = pendingPermResult
+            pendingPermResult = null
+            result?.success(hasAllFilesAccess())
+        }
+    }
+
+    private fun requestRuntimeMediaPermissions() {
+        val perms = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_AUDIO
+            )
+            // API 30-32: WRITE_EXTERNAL_STORAGE is capped at maxSdk 29 in
+            // the manifest, so requesting it here was a dead no-op.
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            )
+            else -> arrayOf(
                 Manifest.permission.READ_EXTERNAL_STORAGE,
                 Manifest.permission.WRITE_EXTERNAL_STORAGE
             )
@@ -1248,7 +1369,12 @@ class MainActivity : FlutterFragmentActivity() {
             "audioCount" to audioCount,
             "docsCount" to docsCount,
             "appsCount" to appsCount,
-            "hasPermission" to hasFullOrMediaPermission(),
+            // Browse-capable access (all-files on Android 11+); a
+            // media-only grant must not hide the permission banner
+            // while directory listing silently returns empty.
+            "hasPermission" to hasAllFilesAccess(),
+            "hasAllFilesAccess" to hasAllFilesAccess(),
+            "hasMediaPermission" to hasMediaPermission(),
             "internalRoot" to root.absolutePath
         )
     }
@@ -1685,8 +1811,9 @@ class MainActivity : FlutterFragmentActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_STORAGE_PERMS) {
-            pendingPermResult?.success(hasFullOrMediaPermission())
-            pendingPermResult = null
+            // Media dialog done; open all-files settings next if needed,
+            // otherwise resolve the pending result with the real state.
+            continueStoragePermissionFlow()
         } else if (requestCode == REQ_TRANSFER_PERMS) {
             pendingTransferPermResult?.success(hasTransferPermissions())
             pendingTransferPermResult = null

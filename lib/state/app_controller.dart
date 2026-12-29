@@ -181,9 +181,14 @@ class AppController extends ChangeNotifier {
   /// Bind process sockets to the local Wi-Fi/hotspot network, then ask
   /// the guard. Returns the refusal reason, or null when allowed.
   Future<String?> _guardBegin(String sessionId, String peerIp) async {
-    _boundToLocalNetwork =
-        await NativePlatformBridge.bindToLocalNetwork() ||
-            _boundToLocalNetwork;
+    // If QR pairing already bound the process to the peer's hotspot
+    // network, do not rebind: bindToLocalNetwork could pick a different
+    // Wi-Fi network and break the working hotspot route at send time.
+    if (!_boundToLocalNetwork) {
+      _boundToLocalNetwork = await NativePlatformBridge.bindToLocalNetwork(
+        peerIp: peerIp,
+      );
+    }
     final decision = dataGuard.begin(
       sessionId: sessionId,
       peerAddress: peerIp,
@@ -1894,8 +1899,19 @@ class AppController extends ChangeNotifier {
     required bool isSendMode,
     bool vaultToVault = false,
   }) {
+    // Advertise the address the HTTP listener is actually bound to.
+    // effectiveLocalIp prefers the native hardware guess, which can
+    // differ from the listener address (or be a stale hotspot IP), and
+    // a QR pointing at an unbound address can never be redeemed.
+    final serverIp = _webDropStatus.localIp;
+    final advertisedIp =
+        _webDropStatus.isRunning &&
+            serverIp.isNotEmpty &&
+            serverIp != '127.0.0.1'
+        ? serverIp
+        : effectiveLocalIp;
     return TurboQrPayload(
-      ip: effectiveLocalIp,
+      ip: advertisedIp,
       port: _webDropStatus.port,
       deviceName: _deviceName,
       role: isSendMode ? 'send' : 'receive',
@@ -1913,8 +1929,11 @@ class AppController extends ChangeNotifier {
 
   void _startPairingTicketRefresh() {
     if (_pairingTicketRefreshTimer != null) return;
+    // Rotate at half the 180-second ticket lifetime so a QR scanned at
+    // any moment still has >=90 seconds left for the Android hotspot
+    // join prompt (up to 45s) plus DHCP/routing settling.
     _pairingTicketRefreshTimer = Timer.periodic(
-      const Duration(seconds: 45),
+      const Duration(seconds: 90),
       (_) async {
         if (_disposed ||
             _refreshingPairingTicket ||
@@ -1933,7 +1952,7 @@ class AppController extends ChangeNotifier {
             _safeNotify();
           }
         } catch (_) {
-          // The current QR expires naturally after 60 seconds; never invent
+          // The current QR expires naturally after 180 seconds; never invent
           // a replacement ticket when the local server cannot refresh.
         } finally {
           _refreshingPairingTicket = false;
@@ -2342,6 +2361,7 @@ class AppController extends ChangeNotifier {
       _safeNotify();
     }
 
+    var boundForPairing = false;
     if (payload.hasHotspotCredentials) {
       _activationStatus = _activeSession!.stageMessage;
       _safeNotify();
@@ -2349,6 +2369,11 @@ class AppController extends ChangeNotifier {
         ssid: payload.hotspotSsid,
         password: payload.hotspotPassword,
       );
+      // connectToHotspot binds the process to the hotspot network in
+      // native code; mirror that here so the data guard and _guardBegin
+      // know the binding exists and never rebind to another Wi-Fi.
+      boundForPairing = joined;
+      _boundToLocalNetwork = joined;
       if (joined) {
         _activeSession!.stageMessage = s.t(
           '✅ تم الاتصال بالهوتسبوت ${payload.hotspotSsid} — جاري التحقق من تذكرة QR وبدء النقل...',
@@ -2365,6 +2390,35 @@ class AppController extends ChangeNotifier {
       }
     }
 
+    if (!boundForPairing) {
+      // Same-Wi-Fi pairing (or hotspot join declined but the peer is on
+      // the current LAN): bind process sockets to the local network
+      // that can reach the peer BEFORE redeeming, so the ticket and
+      // transfer can never route over mobile data.
+      boundForPairing = await NativePlatformBridge.bindToLocalNetwork(
+        peerIp: payload.ip,
+      );
+      if (boundForPairing) _boundToLocalNetwork = true;
+    }
+    if (!kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        !boundForPairing) {
+      // Fail closed without touching the ticket: it stays valid, so the
+      // user can join the hotspot/Wi-Fi and scan the same QR again.
+      final message = s.t(
+        '❌ لم يتم ربط الاتصال بشبكة محلية (هوتسبوت/واي فاي)، فتوقف الاقتران لحماية الباقة. وافق على نافذة الاتصال بالهوتسبوت أو وصّل الجهازين بنفس الواي فاي ثم أعد مسح نفس QR.',
+        '❌ Not bound to a local Wi-Fi/hotspot network, so pairing stopped to protect mobile data. Accept the hotspot prompt or join the same Wi-Fi, then scan the same QR again.',
+      );
+      if (_activeSession != null) {
+        _activeSession!
+          ..isConnecting = false
+          ..hasError = true
+          ..errorMessage = message;
+        _safeNotify();
+      }
+      return QrPairingOutcome(success: false, message: message);
+    }
+
     // Build ordered candidate IPs (payload IP first, then common Android SoftAP gateways if Hotspot used!)
     final candidateIps = <String>[
       payload.ip,
@@ -2374,26 +2428,65 @@ class AppController extends ChangeNotifier {
         '192.168.49.1',
     ];
 
-    // Redeem the 60-second QR ticket only after joining the target hotspot.
+    // Redeem only after joining/binding the local network. One stable
+    // claim id for the whole scan makes retries idempotent: a lost
+    // response or DHCP/routing that is still settling no longer kills
+    // the ticket. Retry transient unreachability for up to ~35 seconds;
+    // a definitive rejection from the payload address itself (expired /
+    // claimed by another device / already used) stops immediately.
     // The returned token is held in memory and is never embedded in a QR URL.
+    final claimId = List.generate(
+      16,
+      (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
     var sessionToken = '';
-    if (hasOneUseTicket) {
-      sessionToken = '';
+    var ticketRejected = false;
+    final redeemDeadline = DateTime.now().add(const Duration(seconds: 35));
+    var attempt = 0;
+    while (sessionToken.isEmpty && !ticketRejected) {
+      attempt++;
       for (final ip in candidateIps) {
-        sessionToken = await _engine.redeemPairingTicket(
-              ip,
-              port: payload.port,
-              ticket: payload.pairingTicket,
-            ) ??
-            '';
-        if (RegExp(r'^[a-fA-F0-9]{32,}$').hasMatch(sessionToken)) break;
+        final result = await _engine.redeemPairingTicketDetailed(
+          ip,
+          port: payload.port,
+          ticket: payload.pairingTicket,
+          claimId: claimId,
+        );
+        if (result.ok) {
+          sessionToken = result.sessionToken!;
+          break;
+        }
+        if (result.failure == PairingRedeemFailure.ticketRejected &&
+            ip == payload.ip) {
+          ticketRejected = true;
+          break;
+        }
       }
+      if (sessionToken.isNotEmpty || ticketRejected) break;
+      if (DateTime.now().isAfter(redeemDeadline)) break;
+      if (_activeSession != null) {
+        _activeSession!.stageMessage = s.t(
+          '🔐 جاري التحقق من تذكرة QR والاتصال بـ ${payload.deviceName} (${payload.ip})... محاولة $attempt — انتظر استقرار الهوتسبوت',
+          '🔐 Verifying the QR ticket and connecting to ${payload.deviceName} (${payload.ip})... attempt $attempt — waiting for the hotspot to settle',
+        );
+        _safeNotify();
+      }
+      // Back off as attempts accumulate so a fast-failing route does
+      // not burn the peer's redeem rate limit before DHCP settles.
+      await Future<void>.delayed(
+        Duration(milliseconds: 800 * (attempt < 4 ? attempt : 4)),
+      );
     }
     if (!RegExp(r'^[a-fA-F0-9]{32,}$').hasMatch(sessionToken)) {
-      final message = s.t(
-        '❌ تذكرة QR انتهت أو استُخدمت بالفعل، أو تعذّر الوصول إلى الجهاز. اعرض QR جديداً ثم أعد المسح.',
-        '❌ QR ticket expired, was already used, or the peer is unreachable. Refresh the QR and scan again.',
-      );
+      final message = ticketRejected
+          ? s.t(
+              '❌ تذكرة QR انتهت أو استُخدمت بالفعل. اعرض QR جديداً على الجهاز الآخر ثم أعد المسح.',
+              '❌ QR ticket expired or was already used. Show a fresh QR on the other device and scan again.',
+            )
+          : s.t(
+              '❌ تعذّر الوصول إلى ${payload.deviceName} (${payload.ip}) بعد محاولات متكررة. تأكد من قبول اتصال الهوتسبوت أو أن الجهازين على نفس الواي فاي، ثم أعد المسح.',
+              '❌ Could not reach ${payload.deviceName} (${payload.ip}) after repeated attempts. Accept the hotspot prompt or join the same Wi-Fi, then scan again.',
+            );
       if (_activeSession != null) {
         _activeSession!
           ..isConnecting = false
@@ -2422,8 +2515,8 @@ class AppController extends ChangeNotifier {
 
     if (peer == null) {
       final errMsg = s.t(
-        '⚠️ تعذّر الوصول إلى ${payload.deviceName} (${payload.ip}).\nتأكد من:\n1) الموافقة على نافذة الاتصال بالواي فاي/الهوتسبوت.\n2) أو توصيل الجهازين بنفس شبكة الواي فاي.',
-        '⚠️ Could not reach ${payload.deviceName} (${payload.ip}).\nMake sure you accepted the Hotspot Wi-Fi prompt or both phones share the same Wi-Fi.',
+        '⚠️ تعذّر الوصول إلى ${payload.deviceName} (${payload.ip}).\nتأكد من:\n1) الموافقة على نافذة الاتصال بالواي فاي/الهوتسبوت.\n2) أو توصيل الجهازين بنفس شبكة الواي فاي.\nثم اعرض QR جديداً وأعد المسح.',
+        '⚠️ Could not reach ${payload.deviceName} (${payload.ip}).\nMake sure you accepted the Hotspot Wi-Fi prompt or both phones share the same Wi-Fi.\nThen show a fresh QR and scan again.',
       );
       _activeSession!
         ..isConnecting = false
@@ -2433,6 +2526,16 @@ class AppController extends ChangeNotifier {
       _safeNotify();
       return QrPairingOutcome(success: false, message: errMsg);
     }
+
+    // The authenticated probe succeeded: finalize the ticket so it can
+    // never be replayed. Best-effort — if this call is lost, the claim
+    // stays locked to this device and expires on its own.
+    await _engine.confirmPairingTicket(
+      peer.ip,
+      port: payload.port,
+      ticket: payload.pairingTicket,
+      claimId: claimId,
+    );
 
     await _refreshPeerQos(peer);
 

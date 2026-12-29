@@ -92,7 +92,25 @@ class _WebTurboEngine implements TurboEnginePlatform {
     String ip, {
     int port = 53318,
     required String ticket,
+    String claimId = '',
   }) async => null;
+
+  @override
+  Future<PairingRedeemResult> redeemPairingTicketDetailed(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+    required String claimId,
+  }) async =>
+      const PairingRedeemResult(failure: PairingRedeemFailure.unreachable);
+
+  @override
+  Future<bool> confirmPairingTicket(
+    String ip, {
+    int port = 53318,
+    required String ticket,
+    required String claimId,
+  }) async => false;
 
   @override
   Future<bool> notifySessionStart({
