@@ -1171,62 +1171,11 @@ class MainActivity : FlutterFragmentActivity() {
                         )
                     }
                 }
+                // Use the public SDK overload. Custom-band configuration
+                // relies on hidden/SystemApi methods on supported SDKs and
+                // cannot be compiled or relied on across Android releases.
                 @Suppress("MissingPermission")
-                if (prefer5Ghz &&
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                ) {
-                    // The custom-config overload is not a public SDK API
-                    // under this name (hidden/SystemApi; public only as
-                    // startLocalOnlyHotspotWithConfiguration from API 36),
-                    // so calling it directly fails compilation. On
-                    // Android 13+ it accepts NEARBY_WIFI_DEVICES, which
-                    // the manifest already declares; invoke reflectively
-                    // and fall back to the default band on any refusal.
-                    // Builder.setBand is likewise hidden, and a custom
-                    // config without a passphrase defaults to an OPEN
-                    // network, so set an explicit WPA2 passphrase first
-                    // (public API) and apply the band reflectively.
-                    // BAND_5GHZ == 2; the constant itself is public
-                    // only from API 36.
-                    val builder = SoftApConfiguration.Builder()
-                        .setPassphrase(
-                            UUID.randomUUID().toString()
-                                .replace("-", "").take(24),
-                            SoftApConfiguration.SECURITY_TYPE_WPA2_PSK
-                        )
-                    try {
-                        builder.javaClass.getMethod(
-                            "setBand",
-                            Int::class.javaPrimitiveType
-                        ).invoke(builder, 2)
-                    } catch (t: Throwable) {
-                        val cause =
-                            (t as? java.lang.reflect.InvocationTargetException)
-                                ?.targetException ?: t
-                        throw cause
-                    }
-                    val config = builder.build()
-                    val executor = object : java.util.concurrent.Executor {
-                        override fun execute(command: Runnable) {
-                            mainHandler.post(command)
-                        }
-                    }
-                    try {
-                        WifiManager::class.java.getMethod(
-                            "startLocalOnlyHotspot",
-                            SoftApConfiguration::class.java,
-                            java.util.concurrent.Executor::class.java,
-                            WifiManager.LocalOnlyHotspotCallback::class.java
-                        ).invoke(wifi, config, executor, callback)
-                    } catch (t: Throwable) {
-                        val cause =
-                            (t as? java.lang.reflect.InvocationTargetException)
-                                ?.targetException ?: t
-                        throw cause
-                    }
-                } else {
-                    wifi.startLocalOnlyHotspot(callback, mainHandler)
-                }
+                wifi.startLocalOnlyHotspot(callback, mainHandler)
             } catch (t: Throwable) {
                 if (prefer5Ghz && !retriedWithDefaultBand) {
                     retriedWithDefaultBand = true
@@ -1241,9 +1190,7 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
         }
-        startHotspot(
-            prefer5Ghz = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-        )
+        startHotspot(prefer5Ghz = false)
     }
 
     /**
