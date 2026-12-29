@@ -33,7 +33,7 @@ echo "== resources + manifest =="
 "$BT/aapt2" link -o "$OUT/nexo-unsigned.apk" -I "$AJAR" \
   --manifest AndroidManifest.xml "$OUT/res/res.zip" \
   --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 3 --version-name 1.0.2-adaptive-trial
+  --version-code 4 --version-name 1.1.0-ui-trial
 
 cd "$OUT/dex" && zip -q ../nexo-unsigned.apk classes.dex && cd ../..
 "$BT/zipalign" -f 4 "$OUT/nexo-unsigned.apk" "$OUT/nexo-aligned.apk"
@@ -43,8 +43,11 @@ KEYSTORE_PASSWORD="${NEXO_KEYSTORE_PASSWORD:-}"
 KEY_PASSWORD="${NEXO_KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
 KEY_ALIAS="${NEXO_KEY_ALIAS:-nexo-debug}"
 if [ -z "$KEYSTORE_PASSWORD" ]; then
-  echo "Set NEXO_KEYSTORE_PASSWORD (and optionally NEXO_KEY_PASSWORD/NEXO_KEYSTORE) before signing." >&2
-  exit 1
+  # CI/local trial fallback: generate an ephemeral debug-only key; never commit it.
+  KEYSTORE="$OUT/nexo-debug.keystore"
+  KEYSTORE_PASSWORD="$(openssl rand -hex 20)"
+  KEY_PASSWORD="$KEYSTORE_PASSWORD"
+  KEY_ALIAS="nexo-debug"
 fi
 mkdir -p "$(dirname "$KEYSTORE")"
 if [ ! -f "$KEYSTORE" ]; then
@@ -59,3 +62,4 @@ fi
 grep -E "package:|sdkVersion|targetSdkVersion|application-label:" "$OUT/badging.txt" || true
 ls -lh nexo-trial.apk
 sha256sum nexo-trial.apk
+if [[ "$KEYSTORE" == "$OUT/nexo-debug.keystore" ]]; then rm -f "$KEYSTORE"; fi
