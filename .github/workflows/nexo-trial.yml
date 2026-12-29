@@ -15,6 +15,9 @@ jobs:
   android-trial:
     name: Build, test and verify NEXO trial APK
     runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
       - name: Checkout same NEXO handoff branch
         uses: actions/checkout@v4
@@ -27,11 +30,12 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android platform and build tools
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      - name: Configure Android SDK and accept licenses
+        run: |
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' | sort -V | tail -1)"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" --install "platforms;android-34" "build-tools;34.0.0"
 
       - name: Install Kotlin compiler
         run: |
@@ -43,7 +47,6 @@ jobs:
       - name: Run core tests and build debug-signed APK
         working-directory: nexo
         run: |
-          export ANDROID_SDK_ROOT="$ANDROID_HOME"
           chmod +x build_apk.sh
           ./build_apk.sh
 
