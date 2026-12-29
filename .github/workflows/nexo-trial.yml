@@ -42,9 +42,8 @@ jobs:
 
       - name: Run core tests and build debug-signed APK
         working-directory: nexo
-        env:
-          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
         run: |
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
           chmod +x build_apk.sh
           ./build_apk.sh
 
