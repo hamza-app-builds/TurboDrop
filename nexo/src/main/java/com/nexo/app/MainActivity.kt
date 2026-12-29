@@ -33,6 +33,7 @@ class MainActivity : Activity() {
     private val executor = Executors.newCachedThreadPool()
     private val cancelFlags = ConcurrentHashMap<Long, Boolean>()
     private lateinit var content: FrameLayout
+    private lateinit var navBar: LinearLayout
     private var currentTab = "feed"
     private var feedIndex = 0
     private var feedVideos: List<NexoItem> = emptyList()
@@ -91,7 +92,8 @@ class MainActivity : Activity() {
         content = FrameLayout(this)
         root.addView(headerRow)
         root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(bottomBar())
+        navBar = bottomBar()
+        root.addView(navBar)
         setContentView(root)
         handleIntent(intent)
         val savedTab = getSharedPreferences("nexo-settings", MODE_PRIVATE)
@@ -160,6 +162,7 @@ class MainActivity : Activity() {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
+                tag = key
                 background = if (active) rounded(Color.argb(34,
                     Color.red(accent), Color.green(accent), Color.blue(accent)), 16) else null
                 setPadding(2, dp(5), 2, dp(4))
@@ -180,8 +183,24 @@ class MainActivity : Activity() {
         return bar
     }
 
+    private fun refreshNavSelection() {
+        if (!::navBar.isInitialized) return
+        for (i in 0 until navBar.childCount) {
+            val item = navBar.getChildAt(i) as? LinearLayout ?: continue
+            val active = item.tag == currentTab
+            item.background = if (active) rounded(Color.argb(34,
+                Color.red(accent), Color.green(accent), Color.blue(accent)), 16) else null
+            (item.getChildAt(0) as? TextView)?.setTextColor(if (active) accent else theme.muted)
+            (item.getChildAt(1) as? TextView)?.apply {
+                setTextColor(if (active) accent else theme.muted)
+                typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            }
+        }
+    }
+
     private fun showTab(tab: String) {
         currentTab = tab
+        if (::navBar.isInitialized) refreshNavSelection()
         getSharedPreferences("nexo-settings", MODE_PRIVATE).edit().putString("tab", tab).apply()
         videoView?.pause(); audioPlayer?.pause()
         content.removeAllViews()
