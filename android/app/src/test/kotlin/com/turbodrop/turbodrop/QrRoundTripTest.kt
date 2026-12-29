@@ -31,11 +31,17 @@ class QrRoundTripTest {
             )
         )
         assertTrue("QR density too high: ${matrix.width}", matrix.width <= 61)
-        val source = object : com.google.zxing.LuminanceSource(matrix.width, matrix.height) {
+        // A camera never sees 1px modules: MainActivity renders integer
+        // modules at 640-1024px, so decode the same scaled image here.
+        val scale = 12
+        val source = object : com.google.zxing.LuminanceSource(
+            matrix.width * scale,
+            matrix.height * scale
+        ) {
             override fun getRow(y: Int, row: ByteArray?): ByteArray {
                 val out = row?.takeIf { it.size >= width } ?: ByteArray(width)
                 for (x in 0 until width) {
-                    out[x] = if (matrix[x, y]) 0 else 255.toByte()
+                    out[x] = if (matrix[x / scale, y / scale]) 0 else 255.toByte()
                 }
                 return out
             }
@@ -44,7 +50,8 @@ class QrRoundTripTest {
                 val out = ByteArray(width * height)
                 for (y in 0 until height) {
                     for (x in 0 until width) {
-                        out[y * width + x] = if (matrix[x, y]) 0 else 255.toByte()
+                        out[y * width + x] =
+                            if (matrix[x / scale, y / scale]) 0 else 255.toByte()
                     }
                 }
                 return out
