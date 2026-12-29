@@ -34,10 +34,10 @@ fun main() {
 
     // Item serialization round-trip with Arabic + tabs in title
     val item = NexoItem(title = "فيلم\tعربي", url = "https://example.com/a.mp4",
-        kind = MediaKind.VIDEO, source = "example.com", section = "movies", language = "عربي")
+        kind = MediaKind.VIDEO, source = "example.com", section = "movies", language = "عربي",\n        coverUrl = "https://example.com/cover.jpg")
     val back = NexoItem.deserialize(item.serialize())
     check(back != null && back.title == item.title && back.kind == MediaKind.VIDEO &&
-        back.section == "movies" && back.language == "عربي", "item round trip")
+        back.section == "movies" && back.language == "عربي" &&\n        back.coverUrl == item.coverUrl, "item round trip including cover")
 
     // RSS podcast parse
     val rss = """<?xml version="1.0"?><rss><channel>
