@@ -4,6 +4,7 @@ import '../core/models.dart';
 import '../engine/ai_engine.dart';
 import '../platform/native_bridge.dart';
 import '../state/app_controller.dart';
+import '../widgets/app_icon_image.dart';
 import '../widgets/file_thumb.dart';
 import 'iphone_bridge_screen.dart';
 import 'transfer_radar_screen.dart';
@@ -569,7 +570,15 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
                       size: 44,
                       color: theme.primary,
                     )
-                  : Icon(icon, color: theme.primary),
+                  : (item.packageName?.isNotEmpty == true ||
+                          item.name.toLowerCase().endsWith('.apk'))
+                      ? AppIconImage(
+                          packageName: item.packageName,
+                          apkPath: item.path,
+                          size: 44,
+                          fallbackColor: theme.primary,
+                        )
+                      : Icon(icon, color: theme.primary),
             ),
             title: Text(
               item.name,
@@ -625,18 +634,41 @@ class _DeviceFileBrowserScreenState extends State<DeviceFileBrowserScreen>
             value: picked,
             activeColor: theme.primary,
             onChanged: (_) => _toggleSelect(app),
-            secondary: CircleAvatar(
-              backgroundColor:
-                  (shield.trustScore >= 80 ? theme.success : theme.danger)
-                      .withValues(alpha: 0.16),
-              child: Text(
-                '${shield.trustScore}',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w900,
-                  color: shield.trustScore >= 80 ? theme.success : theme.danger,
+            secondary: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                AppIconImage(
+                  packageName: app.packageName,
+                  apkPath: app.path,
+                  size: 46,
+                  fallbackColor: theme.primary,
+                  backgroundColor: theme.surfaceElevated,
+                  borderRadius: 12,
                 ),
-              ),
+                PositionedDirectional(
+                  end: -5,
+                  bottom: -5,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: shield.trustScore >= 80
+                          ? theme.success
+                          : theme.danger,
+                      borderRadius: BorderRadius.circular(99),
+                      border: Border.all(color: theme.surface, width: 1.5),
+                    ),
+                    child: Text(
+                      '${shield.trustScore}',
+                      style: const TextStyle(
+                        fontSize: 9,
+                        fontWeight: FontWeight.w900,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
             title: Text(
               app.name,

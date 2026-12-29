@@ -792,6 +792,33 @@ class NativePlatformBridge {
     return const [];
   }
 
+  /// Lazily loads one real app/APK icon as small PNG bytes.
+  ///
+  /// Icons are intentionally not embedded in [listInstalledApps]: a phone can
+  /// have hundreds of apps, and transferring every icon up front would make
+  /// the picker slow and memory-heavy. Visible rows request only their icon;
+  /// Android and Dart both cache the result.
+  static Future<Uint8List?> getAppIconBytes({
+    String? packageName,
+    String? apkPath,
+    int sizePx = 96,
+  }) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return null;
+    final pkg = packageName?.trim() ?? '';
+    final path = apkPath?.trim() ?? '';
+    if (pkg.isEmpty && path.isEmpty) return null;
+    try {
+      final bytes = await _channel.invokeMethod<Uint8List>('getAppIcon', {
+        if (pkg.isNotEmpty) 'packageName': pkg,
+        if (path.isNotEmpty) 'apkPath': path,
+        'sizePx': sizePx.clamp(48, 192),
+      });
+      return bytes == null || bytes.isEmpty ? null : bytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<List<DeviceFileEntry>> listDirectory(String path) async {
     if (!kIsWeb) {
       try {

@@ -6,6 +6,7 @@ import '../screens/file_browser_screen.dart';
 import '../screens/document_reader_screen.dart';
 import '../screens/image_preview_screen.dart';
 import '../state/app_controller.dart';
+import 'app_icon_image.dart';
 import 'file_thumb.dart';
 
 /// Opens a rich, contextual Action Sheet for any transferred file or folder:
@@ -77,7 +78,14 @@ Future<void> showTransferredFileActionsSheet({
                               fallbackIcon: Icons.image_rounded,
                               color: theme.primary,
                             )
-                          : Icon(
+                          : tx.isApk && filePath.isNotEmpty && !tx.isVaulted
+                              ? AppIconImage(
+                                  apkPath: filePath,
+                                  size: 52,
+                                  fallbackColor: theme.primary,
+                                  borderRadius: 14,
+                                )
+                              : Icon(
                               tx.isVaulted
                                   ? Icons.lock_rounded
                                   : tx.isVideo

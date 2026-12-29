@@ -10,6 +10,10 @@ import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Rect
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.Color
 import android.location.LocationManager
 import android.media.MediaScannerConnection
@@ -24,6 +28,7 @@ import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.os.BatteryManager
 import android.os.PowerManager
+import android.util.LruCache
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -93,6 +98,12 @@ class MainActivity : FlutterFragmentActivity() {
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    // Small PNGs only (<=192px). 4 MiB bounds icon memory while scrolling
+    // hundreds of installed apps; entries are loaded lazily per visible row.
+    private val appIconCache = object : LruCache<String, ByteArray>(4 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size
+    }
 
     private fun acquireMulticastLock() {
         try {
@@ -526,6 +537,16 @@ class MainActivity : FlutterFragmentActivity() {
                         ioExecutor.execute {
                             val apps = queryInstalledUserApps()
                             runOnUiThread { result.success(apps) }
+                        }
+                    }
+
+                    "getAppIcon" -> {
+                        val packageName = call.argument<String>("packageName") ?: ""
+                        val apkPath = call.argument<String>("apkPath") ?: ""
+                        val sizePx = call.argument<Int>("sizePx") ?: 96
+                        ioExecutor.execute {
+                            val icon = loadAppIconPng(packageName, apkPath, sizePx)
+                            runOnUiThread { result.success(icon) }
                         }
                     }
 
@@ -1847,6 +1868,89 @@ class MainActivity : FlutterFragmentActivity() {
             list.sortByDescending { (it["sizeBytes"] as? Long) ?: 0L }
         } catch (_: Throwable) {}
         return list
+    }
+
+
+    /**
+     * Returns the real launcher/APK icon as a small PNG, or null for the
+     * Flutter fallback glyph. Adaptive icons are composited from their
+     * background/foreground layers with the standard safe-zone crop.
+     * No broader package visibility is requested: installed icons use the
+     * same launcher-visible packages as the picker, and archive icons only
+     * parse an APK path the file browser already exposed to the user.
+     */
+    private fun loadAppIconPng(packageName: String, apkPath: String, sizePx: Int): ByteArray? {
+        val size = sizePx.coerceIn(48, 192)
+        val pkg = packageName.trim()
+        val path = apkPath.trim()
+        val cacheKey = when {
+            pkg.isNotEmpty() -> "pkg:$pkg:$size"
+            path.isNotEmpty() -> {
+                val f = File(path)
+                "apk:${f.absolutePath}:${f.length()}:${f.lastModified()}:$size"
+            }
+            else -> return null
+        }
+        appIconCache.get(cacheKey)?.let { return it }
+        return try {
+            val drawable: Drawable? = when {
+                pkg.isNotEmpty() -> {
+                    if (!Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$").matches(pkg)) {
+                        return null
+                    }
+                    val app = packageManager.getApplicationInfo(pkg, 0)
+                    packageManager.getApplicationIcon(app)
+                }
+                path.isNotEmpty() -> {
+                    val file = File(path).canonicalFile
+                    if (!file.isFile || !file.name.lowercase().endsWith(".apk") ||
+                        file.absolutePath.contains("turbodrop_vault")
+                    ) {
+                        return null
+                    }
+                    val info = packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+                        ?.applicationInfo ?: return null
+                    info.sourceDir = file.absolutePath
+                    info.publicSourceDir = file.absolutePath
+                    info.loadIcon(packageManager)
+                }
+                else -> null
+            }
+            val bytes = drawable?.let { renderIconPng(it, size) } ?: return null
+            if (bytes.size > 256 * 1024) return null
+            appIconCache.put(cacheKey, bytes)
+            bytes
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun renderIconPng(drawable: Drawable, size: Int): ByteArray {
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            drawable is AdaptiveIconDrawable
+        ) {
+            // Adaptive layers are authored on a 108dp canvas with a 72dp
+            // visible viewport; drawing at 150% crops to that safe zone.
+            val inset = -size / 4
+            val bounds = Rect(inset, inset, size - inset, size - inset)
+            drawable.background?.let {
+                it.bounds = bounds
+                it.draw(canvas)
+            }
+            drawable.foreground?.let {
+                it.bounds = bounds
+                it.draw(canvas)
+            }
+        } else {
+            drawable.bounds = Rect(0, 0, size, size)
+            drawable.draw(canvas)
+        }
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        bitmap.recycle()
+        return out.toByteArray()
     }
 
     private fun readDirectoryEntries(path: String): List<Map<String, Any>> {

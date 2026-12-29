@@ -4,6 +4,7 @@ import '../core/models.dart';
 import '../engine/transfer_policy.dart';
 import '../platform/native_bridge.dart';
 import '../state/app_controller.dart';
+import '../widgets/app_icon_image.dart';
 import '../widgets/file_actions_sheet.dart';
 import '../widgets/qr_matrix.dart';
 import '../widgets/radar_speedometer.dart';
@@ -1513,28 +1514,41 @@ class _TransferCard extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  CircleAvatar(
-                    radius: 18,
-                    backgroundColor: (tx.isVaulted ? theme.accent : theme.primary)
-                        .withValues(alpha: 0.14),
-                    child: Icon(
-                      tx.isVaulted
-                          ? Icons.lock_rounded
-                          : tx.isVideo
-                          ? Icons.movie_rounded
-                          : tx.isAudio
-                          ? Icons.music_note_rounded
-                          : tx.isApk
-                          ? Icons.android_rounded
-                          : tx.isImage
-                          ? Icons.image_rounded
-                          : tx.isOutgoing
-                          ? Icons.upload_rounded
-                          : Icons.download_rounded,
-                      color: tx.isVaulted ? theme.accent : theme.primary,
-                      size: 20,
+                  if (tx.isApk &&
+                      tx.resolvedFilePath.isNotEmpty &&
+                      !tx.isVaulted)
+                    AppIconImage(
+                      apkPath: tx.resolvedFilePath,
+                      size: 36,
+                      fallbackColor: theme.primary,
+                      backgroundColor:
+                          theme.primary.withValues(alpha: 0.14),
+                      borderRadius: 18,
+                    )
+                  else
+                    CircleAvatar(
+                      radius: 18,
+                      backgroundColor:
+                          (tx.isVaulted ? theme.accent : theme.primary)
+                              .withValues(alpha: 0.14),
+                      child: Icon(
+                        tx.isVaulted
+                            ? Icons.lock_rounded
+                            : tx.isVideo
+                            ? Icons.movie_rounded
+                            : tx.isAudio
+                            ? Icons.music_note_rounded
+                            : tx.isApk
+                            ? Icons.android_rounded
+                            : tx.isImage
+                            ? Icons.image_rounded
+                            : tx.isOutgoing
+                            ? Icons.upload_rounded
+                            : Icons.download_rounded,
+                        color: tx.isVaulted ? theme.accent : theme.primary,
+                        size: 20,
+                      ),
                     ),
-                  ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(

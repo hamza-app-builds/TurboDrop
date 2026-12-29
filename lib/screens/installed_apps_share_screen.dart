@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../platform/native_bridge.dart';
+import '../widgets/app_icon_image.dart';
 import '../state/app_controller.dart';
 import 'transfer_radar_screen.dart';
 
@@ -207,9 +208,14 @@ class _InstalledAppsShareScreenState extends State<InstalledAppsShareScreen> {
                                   }
                                 });
                               },
-                        secondary: CircleAvatar(
-                          backgroundColor: theme.primary.withValues(alpha: 0.12),
-                          child: Icon(Icons.android_rounded, color: theme.primary),
+                        secondary: AppIconImage(
+                          packageName: packageName,
+                          apkPath: app.path,
+                          size: 46,
+                          fallbackColor: theme.primary,
+                          backgroundColor:
+                              theme.primary.withValues(alpha: 0.12),
+                          borderRadius: 12,
                         ),
                         title: Text(
                           app.name,
