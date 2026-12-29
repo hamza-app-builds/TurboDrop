@@ -63,7 +63,8 @@ void main() {
       'INTERNET': 'LAN transfer sockets and discovery',
       'FOREGROUND_SERVICE': 'user-visible background transfer service',
       'FOREGROUND_SERVICE_DATA_SYNC': 'dataSync foreground service type',
-      'POST_NOTIFICATIONS': 'foreground transfer notification',
+      'POST_NOTIFICATIONS':
+          'foreground transfer notification, requested when a transfer starts',
       'ACCESS_WIFI_STATE': 'Wi-Fi/hotspot state for LAN routing',
       'CHANGE_WIFI_STATE': 'Wi-Fi Direct / local-only hotspot setup',
       'ACCESS_NETWORK_STATE': 'network binding and zero-data guard',
@@ -71,12 +72,10 @@ void main() {
       'CHANGE_WIFI_MULTICAST_STATE': 'multicast discovery radar lock',
       'NEARBY_WIFI_DEVICES': 'nearby Wi-Fi peer discovery, neverForLocation',
       'ACCESS_FINE_LOCATION': 'pre-Android-13 Wi-Fi scan, capped at SDK 32',
-      'ACCESS_COARSE_LOCATION': 'pre-Android-13 Wi-Fi scan, capped at SDK 32',
-      'CAMERA': 'built-in QR pairing scanner',
+      'CAMERA': 'QR pairing scanner, requested only on scanner tap',
       'BLUETOOTH': 'legacy Bluetooth APK invite, capped at SDK 30',
-      'BLUETOOTH_ADMIN': 'legacy Bluetooth discovery, capped at SDK 30',
-      'BLUETOOTH_CONNECT': 'Bluetooth APK invite send',
-      'BLUETOOTH_SCAN': 'Bluetooth peer scan, neverForLocation',
+      'BLUETOOTH_CONNECT':
+          'Bluetooth invite enable dialog, requested only on invite tap',
       'READ_MEDIA_IMAGES': 'gallery image picker / phone clone',
       'READ_MEDIA_VIDEO': 'gallery video picker / phone clone',
       'READ_MEDIA_AUDIO': 'audio picker / phone clone',
@@ -84,8 +83,9 @@ void main() {
       'WRITE_EXTERNAL_STORAGE': 'legacy receive folder, capped at SDK 29',
       'MANAGE_EXTERNAL_STORAGE':
           'opt-in full-device file browser via all-files-access settings',
-      'READ_CONTACTS': 'read-only vCard contact export',
-      'REQUEST_INSTALL_PACKAGES': 'explicit user-confirmed APK install',
+      'READ_CONTACTS': 'read-only vCard export, only on clone/export tap',
+      'REQUEST_INSTALL_PACKAGES':
+          'received-APK install, only on Install tap via system installer',
       'USE_BIOMETRIC': 'vault biometric unlock prompt',
     };
     final xml = File('android/app/src/main/AndroidManifest.xml')
@@ -111,6 +111,13 @@ void main() {
     for (final banned in [
       'WRITE_CONTACTS',
       'QUERY_ALL_PACKAGES',
+      // Removed 2026-12-29: no code path used them (system Bluetooth
+      // share sheet sends the invite; fine location covers pre-13 Wi-Fi).
+      'ACCESS_COARSE_LOCATION',
+      'BLUETOOTH_ADMIN',
+      'BLUETOOTH_SCAN',
+      'BIND_ACCESSIBILITY_SERVICE',
+      'RECEIVE_SMS',
       'READ_SMS',
       'SEND_SMS',
       'CALL_PHONE',
@@ -135,18 +142,13 @@ void main() {
 
     expect(declarationOf('ACCESS_FINE_LOCATION'),
         contains('android:maxSdkVersion="32"'));
-    expect(declarationOf('ACCESS_COARSE_LOCATION'),
-        contains('android:maxSdkVersion="32"'));
     expect(declarationOf('BLUETOOTH'), contains('android:maxSdkVersion="30"'));
-    expect(declarationOf('BLUETOOTH_ADMIN'),
-        contains('android:maxSdkVersion="30"'));
     expect(declarationOf('READ_EXTERNAL_STORAGE'),
         contains('android:maxSdkVersion="32"'));
     expect(declarationOf('WRITE_EXTERNAL_STORAGE'),
         contains('android:maxSdkVersion="29"'));
     expect(declarationOf('NEARBY_WIFI_DEVICES'),
         contains('neverForLocation'));
-    expect(declarationOf('BLUETOOTH_SCAN'), contains('neverForLocation'));
 
     // Runtime-requested permissions have a native request/check path;
     // a declaration with no code path is a removal candidate.
@@ -158,7 +160,7 @@ void main() {
       'ACCESS_FINE_LOCATION',
       'NEARBY_WIFI_DEVICES',
       'BLUETOOTH_CONNECT',
-      'BLUETOOTH_SCAN',
+      'POST_NOTIFICATIONS',
       'READ_CONTACTS',
       'READ_MEDIA_IMAGES',
       'READ_MEDIA_VIDEO',
@@ -167,5 +169,72 @@ void main() {
       expect(activity, contains('Manifest.permission.$permission'),
           reason: permission);
     }
+  });
+
+  // Install-warning fix (2026-12-29): sensitive permissions are
+  // on-demand only, never bundled into pairing/startup. This guards the
+  // exact flows Play Protect / Samsung Auto Blocker scrutinise.
+  test('sensitive permissions are requested on demand only', () {
+    final activity = File(
+      'android/app/src/main/kotlin/com/turbodrop/turbodrop/MainActivity.kt',
+    ).readAsStringSync();
+    final bridge = File('lib/platform/native_bridge.dart').readAsStringSync();
+    final radar = File(
+      'lib/screens/transfer_radar_screen.dart',
+    ).readAsStringSync();
+    final controller = File('lib/state/app_controller.dart').readAsStringSync();
+
+    // Pairing permission request = nearby Wi-Fi discovery only.
+    final transferBlock = activity.substring(
+      activity.indexOf('"requestTransferPermissions"'),
+      activity.indexOf('"requestCameraPermission"'),
+    );
+    expect(transferBlock, contains('NEARBY_WIFI_DEVICES'));
+    expect(transferBlock, contains('ACCESS_FINE_LOCATION'));
+    for (final bundled in [
+      'Manifest.permission.CAMERA',
+      'BLUETOOTH_CONNECT',
+      'BLUETOOTH_SCAN',
+      'READ_MEDIA',
+      'READ_CONTACTS',
+    ]) {
+      expect(transferBlock, isNot(contains(bundled)), reason: bundled);
+    }
+
+    // Camera only via its own on-demand handler, called from QR tap.
+    expect(activity, contains('"requestCameraPermission"'));
+    expect(bridge, contains('requestCameraPermission'));
+    expect(radar, contains('NativePlatformBridge.requestCameraPermission()'));
+
+    // Bluetooth connect only in the enable/invite flow.
+    expect(activity, contains('REQ_BT_CONNECT_PERM'));
+    expect(activity, contains('launchBluetoothEnable'));
+
+    // Storage split: media-only flow never opens all-files settings;
+    // all-files is the explicit file-browser opt-in.
+    expect(activity, contains('wantAllFiles = false'));
+    expect(activity, contains('wantAllFiles = true'));
+    expect(activity, contains('storageFlowWantsAllFiles'));
+    expect(bridge, contains('requestAllFilesAccess'));
+    expect(controller, contains('NativePlatformBridge.requestAllFilesAccess()'));
+
+    // Pairing wizard must not auto-ask storage or Bluetooth.
+    expect(radar, isNot(contains("_attemptedSteps.contains('storage')")));
+    expect(radar, isNot(contains("_attemptedSteps.contains('bluetooth')")));
+    expect(
+      radar,
+      isNot(contains('if (!r.isReadyForPairing || !r.bluetoothEnabled)')),
+    );
+
+    // APK install stays behind Android's own per-app gate + system
+    // installer, and the UI must never tell users to disable protection.
+    expect(activity, contains('canRequestPackageInstalls()'));
+    expect(activity, contains('ACTION_MANAGE_UNKNOWN_APP_SOURCES'));
+    final installUi = [
+      File('lib/screens/home_transfer_screen.dart').readAsStringSync(),
+      File('lib/screens/transfer_session_screen.dart').readAsStringSync(),
+      File('lib/widgets/file_actions_sheet.dart').readAsStringSync(),
+    ].join('\n');
+    expect(installUi, contains('لا تعطّل Play Protect'));
   });
 }

@@ -104,8 +104,10 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
       final r = await c.refreshHardwareReadiness();
       if (!mounted) return;
 
-      // Automatically trigger missing permissions & toggles sequentially!
-      if (!r.isReadyForPairing || !r.bluetoothEnabled) {
+      // Pairing wizard covers only what Wi-Fi pairing needs. Storage,
+      // camera and Bluetooth are on-demand features (file browser, QR
+      // scanner tap, Bluetooth invite tap) and are never auto-asked.
+      if (!r.isReadyForPairing) {
         setState(() {
           _autoWizardActive = true;
           _autoWizardCompleted = false;
@@ -145,35 +147,13 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
         final r = await c.refreshHardwareReadiness();
         if (!mounted || !_autoWizardActive) return;
 
-        // 1. Storage Permission (for saving received files / reading send files)
-        if (!r.storageGranted && !_attemptedSteps.contains('storage')) {
-          _attemptedSteps.add('storage');
-          setState(() {
-            _currentWizardLabel = s.t(
-              'خطوة 1/5: تفعيل صلاحية الملفات والوسائط تلقائياً...',
-              'Step 1/5: Enabling Storage & Media permission...',
-            );
-          });
-          _awaitingSettingsResume = true;
-          await c.activateStoragePermission();
-          await Future<void>.delayed(const Duration(milliseconds: 350));
-          final after = await c.refreshHardwareReadiness();
-          // If granted via runtime dialog without leaving app, keep chaining immediately!
-          if (after.storageGranted) {
-            _awaitingSettingsResume = false;
-            continue;
-          }
-          // Otherwise wait for user to come back from Android All-Files Settings
-          return;
-        }
-
-        // 2. Camera, Location & Nearby Devices runtime permissions
+        // 1. Nearby Devices runtime permission (Wi-Fi discovery only)
         if (!r.permissionsGranted && !_attemptedSteps.contains('perms')) {
           _attemptedSteps.add('perms');
           setState(() {
             _currentWizardLabel = s.t(
-              'خطوة 2/5: تفعيل صلاحيات الكاميرا والموقع والأجهزة القريبة...',
-              'Step 2/5: Enabling Camera, Location & Nearby permissions...',
+              'خطوة 1/3: إذن الأجهزة القريبة لاكتشاف الهاتف الآخر عبر الواي فاي...',
+              'Step 1/3: Nearby Devices permission to discover the other phone over Wi-Fi...',
             );
           });
           await c.activateTransferPermissions();
@@ -181,29 +161,15 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
           continue;
         }
 
-        // 3. Bluetooth enable dialog (awaits actual Android dialog result!)
-        if (!r.bluetoothEnabled && !_attemptedSteps.contains('bluetooth')) {
-          _attemptedSteps.add('bluetooth');
-          setState(() {
-            _currentWizardLabel = s.t(
-              'خطوة 3/5: تفعيل البلوتوث تلقائياً...',
-              'Step 3/5: Enabling Bluetooth automatically...',
-            );
-          });
-          await c.activateBluetooth();
-          await Future<void>.delayed(const Duration(milliseconds: 250));
-          continue;
-        }
-
-        // 4. Wi-Fi quick panel (waits for user to close panel & return)
+        // 2. Wi-Fi quick panel (waits for user to close panel & return)
         if (!r.wifiEnabled &&
             !r.hotspotActive &&
             !_attemptedSteps.contains('wifi')) {
           _attemptedSteps.add('wifi');
           setState(() {
             _currentWizardLabel = s.t(
-              'خطوة 4/5: تفعيل الواي فاي (Wi-Fi)...',
-              'Step 4/5: Enabling Wi-Fi...',
+              'خطوة 2/3: تفعيل الواي فاي (Wi-Fi)...',
+              'Step 2/3: Enabling Wi-Fi...',
             );
           });
           _awaitingSettingsResume = true;
@@ -217,13 +183,13 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
           return;
         }
 
-        // 5. Location GPS toggle (required by Android for Hotspot & Nearby)
+        // 3. Location GPS toggle (required by Android for Hotspot & Nearby)
         if (!r.locationEnabled && !_attemptedSteps.contains('location')) {
           _attemptedSteps.add('location');
           setState(() {
             _currentWizardLabel = s.t(
-              'خطوة 5/5: تفعيل الموقع (GPS) لاكتشاف الأجهزة والهوتسبوت...',
-              'Step 5/5: Enabling Location (GPS) for Hotspot & Radar...',
+              'خطوة 3/3: تفعيل الموقع (GPS) لاكتشاف الأجهزة والهوتسبوت...',
+              'Step 3/3: Enabling Location (GPS) for Hotspot & Radar...',
             );
           });
           _awaitingSettingsResume = true;
@@ -287,17 +253,17 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
     setState(() {
       _scanningQr = true;
       _statusNote = c.s.t(
-        '📷 جاري التحقق من أذونات الكاميرا وفتح كاشف الباركود...',
-        '📷 Checking camera permissions & opening QR scanner...',
+        '📷 الكاميرا تُستخدم لمسح باركود الربط فقط — جاري طلب إذنها وفتح الماسح...',
+        '📷 Camera is used only to scan the pairing QR — requesting it and opening the scanner...',
       );
     });
 
     try {
-      var readiness = await c.refreshHardwareReadiness();
-      if (!readiness.permissionsGranted) {
-        await c.activateTransferPermissions();
-        readiness = await c.refreshHardwareReadiness();
-      }
+      // Camera is asked only here, at QR-scan tap time — never bundled
+      // into pairing. If declined, the scanner still opens and Android
+      // shows its own prompt; manual/IP pairing remains available.
+      await NativePlatformBridge.requestCameraPermission();
+      if (!mounted) return;
 
       final scanned = await NativePlatformBridge.scanQrCode(
         prompt: isSend
@@ -1037,7 +1003,7 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               _ActivationChip(
                 theme: theme,
                 icon: Icons.camera_alt_rounded,
-                label: s.t('الكاميرا والأذونات', 'Camera & Perms'),
+                label: s.t('الأجهزة القريبة', 'Nearby Devices'),
                 active: r.permissionsGranted,
                 onTap: c.activateTransferPermissions,
               ),

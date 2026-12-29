@@ -60,8 +60,8 @@ class TransferSessionScreen extends StatelessWidget {
           SnackBar(
             content: Text(
               controller.s.t(
-                '⚙️ فعّل «السماح بتثبيت التطبيقات» ثم اضغط تثبيت مجدداً!',
-                '⚙️ Allow installing apps then tap Install again!',
+                '⚙️ أندرويد يطلب إذن «تثبيت تطبيقات غير معروفة» لـTurboDrop لهذا الـAPK فقط، وسيؤكد التثبيت بنفسه. فعّله من الإعدادات ثم اضغط تثبيت مجدداً — لا تعطّل Play Protect أو حماية الهاتف.',
+                '⚙️ Android needs the per-app install permission for this APK only and confirms the install itself. Allow it in Settings, then tap Install again — do not turn off Play Protect or phone protection.',
               ),
             ),
           ),

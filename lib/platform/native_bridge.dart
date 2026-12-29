@@ -511,11 +511,41 @@ class NativePlatformBridge {
     }
   }
 
+  /// Media-only runtime permission (photos/videos/audio). Never opens
+  /// the all-files-access settings screen.
   static Future<bool> requestStoragePermissions() async {
     if (!kIsWeb) {
       try {
         final ok = await _channel.invokeMethod<bool>(
           'requestStoragePermissions',
+        );
+        return ok == true;
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  /// Explicit file-browser opt-in: media permission, then Android's
+  /// all-files-access settings screen so device-storage and SD-card
+  /// folders can be browsed. Call only from the file browser's own
+  /// "Allow" action, never during pairing/startup.
+  static Future<bool> requestAllFilesAccess() async {
+    if (!kIsWeb) {
+      try {
+        final ok = await _channel.invokeMethod<bool>('requestAllFilesAccess');
+        return ok == true;
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  /// Camera permission, requested only right before opening the QR
+  /// scanner (the reason is shown in the UI first).
+  static Future<bool> requestCameraPermission() async {
+    if (!kIsWeb) {
+      try {
+        final ok = await _channel.invokeMethod<bool>(
+          'requestCameraPermission',
         );
         return ok == true;
       } catch (_) {}
@@ -1220,12 +1250,11 @@ class HardwareReadiness {
   final String hotspotPassword;
   final String localIp;
 
-  /// Core essentials needed before QR camera scan or Hotspot pairing succeeds.
+  /// Core essentials for Wi-Fi pairing: nearby-device discovery plus a
+  /// Wi-Fi/hotspot path. Storage, camera and Bluetooth are separate
+  /// on-demand features and never gate pairing.
   bool get isReadyForPairing =>
-      storageGranted &&
-      permissionsGranted &&
-      (wifiEnabled || hotspotActive) &&
-      locationEnabled;
+      permissionsGranted && (wifiEnabled || hotspotActive) && locationEnabled;
 }
 
 class HotspotInfo {

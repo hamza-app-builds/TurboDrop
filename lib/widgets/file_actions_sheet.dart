@@ -256,8 +256,8 @@ Future<void> showTransferredFileActionsSheet({
                           if (res == 'permission_requested') {
                             showSnack(
                               s.t(
-                                '⚙️ فعّل خيار «السماح بتثبيت التطبيقات» ثم اضغط على الملف مجدداً للتثبيت فوراً!',
-                                '⚙️ Enable "Allow installing apps" then tap the APK again to install!',
+                                '⚙️ أندرويد يطلب إذن «تثبيت تطبيقات غير معروفة» لـTurboDrop لهذا الـAPK فقط، وسيؤكد التثبيت بنفسه. فعّله من الإعدادات ثم اضغط على الملف مجدداً — لا تعطّل Play Protect أو حماية الهاتف.',
+                                '⚙️ Android needs the per-app install permission for this APK only and confirms the install itself. Allow it in Settings, then tap the APK again — do not turn off Play Protect or phone protection.',
                               ),
                             );
                           } else if (res != 'launched') {

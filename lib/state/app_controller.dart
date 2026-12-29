@@ -1197,8 +1197,10 @@ class AppController extends ChangeNotifier {
     _safeNotify();
   }
 
+  /// File-browser explicit opt-in (device + SD-card folders). This is
+  /// the only path that may open all-files-access settings.
   Future<bool> requestStorageAccessAndRefresh() async {
-    final ok = await NativePlatformBridge.requestStoragePermissions();
+    final ok = await NativePlatformBridge.requestAllFilesAccess();
     await refreshDeviceStorage();
     return ok;
   }
@@ -1969,8 +1971,8 @@ class AppController extends ChangeNotifier {
 
   Future<bool> activateStoragePermission() async {
     _activationStatus = s.t(
-      'جاري طلب إذن الوصول للملفات والوسائط لحفظ واستقبال الملفات...',
-      'Requesting storage permission to save received files...',
+      'جاري طلب إذن الوسائط (صور وفيديو وصوت) فقط — بدون الوصول لكل الملفات...',
+      'Requesting media permission only (photos/video/audio) — no all-files access...',
     );
     _safeNotify();
     final ok = await NativePlatformBridge.requestStoragePermissions();
@@ -1981,17 +1983,17 @@ class AppController extends ChangeNotifier {
 
   Future<bool> activateTransferPermissions() async {
     _activationStatus = s.t(
-      'جاري طلب أذونات الكاميرا والموقع والأجهزة القريبة...',
-      'Requesting Camera, Location & Nearby permissions...',
+      'جاري طلب إذن الأجهزة القريبة لاكتشاف الهاتف الآخر عبر الواي فاي فقط...',
+      'Requesting Nearby Devices permission to discover the other phone over Wi-Fi only...',
     );
     _safeNotify();
     final ok = await NativePlatformBridge.requestTransferPermissions();
     await refreshHardwareReadiness();
     _activationStatus = ok
-        ? s.t('✅ تم منح جميع أذونات النقل والكاميرا!', '✅ Permissions granted!')
+        ? s.t('✅ تم منح إذن الأجهزة القريبة!', '✅ Nearby Devices permission granted!')
         : s.t(
-            '⚠️ يرجى الموافقة على أذونات الكاميرا والموقع',
-            '⚠️ Please grant Camera & Location permissions',
+            '⚠️ يرجى الموافقة على إذن الأجهزة القريبة لاكتشاف الهاتف الآخر',
+            '⚠️ Please grant Nearby Devices permission to discover the other phone',
           );
     _safeNotify();
     return ok;
@@ -2102,8 +2104,8 @@ class AppController extends ChangeNotifier {
 
       if (!r.permissionsGranted) {
         _activationStatus = s.t(
-          '1/4 جاري تفعيل أذونات الكاميرا والأجهزة القريبة...',
-          '1/4 Enabling Camera & Nearby permissions...',
+          '1/4 جاري تفعيل إذن الأجهزة القريبة...',
+          '1/4 Enabling Nearby Devices permission...',
         );
         _safeNotify();
         await NativePlatformBridge.requestTransferPermissions();

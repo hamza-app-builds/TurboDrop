@@ -11,18 +11,21 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation" />
+    <!-- Pre-Android-13 Wi-Fi/hotspot discovery only. Android 13+ uses
+         NEARBY_WIFI_DEVICES (neverForLocation) instead, so no location
+         permission exists at all on current devices. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="32" />
 
     <!-- Built-in Camera QR Code Scanner -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
-    <!-- Bluetooth APK Invite & Auto-Activation -->
+    <!-- Bluetooth APK invite only: the system Bluetooth share sheet does
+         the sending, so no BLUETOOTH_SCAN / BLUETOOTH_ADMIN discovery
+         permission is declared. BLUETOOTH_CONNECT is requested only when
+         the user taps the Bluetooth invite/enable action. -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
 
     <!-- Full Device File Browser, Gallery, Videos, Audio, OBB, Vault Hide & Phone Clone -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
@@ -30,6 +33,18 @@
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <!-- Sensitive, settings-gated, on-demand only (never requested at
+         startup or during pairing):
+         - MANAGE_EXTERNAL_STORAGE: only when the user explicitly taps
+           "Allow" in the full-device file browser (device + SD-card
+           folders). Media browsing works without it.
+         - READ_CONTACTS: only for the explicit read-only vCard export.
+         - REQUEST_INSTALL_PACKAGES: only when the user taps Install on
+           a received APK; Android still shows its own per-app
+           "install unknown apps" gate and the system installer.
+         These declarations are what Play Protect / Samsung Auto Blocker
+         scrutinise on sideloaded builds, so each stays bound to the
+         single user-visible feature above. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />

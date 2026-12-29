@@ -67,6 +67,8 @@ class MainActivity : FlutterFragmentActivity() {
         private const val REQ_PICK_FILES = 9403
         private const val REQ_TRANSFER_PERMS = 9404
         private const val REQ_ENABLE_BT = 9405
+        private const val REQ_CAMERA_PERM = 9406
+        private const val REQ_BT_CONNECT_PERM = 9407
     }
 
     private var pendingFolderResult: MethodChannel.Result? = null
@@ -75,6 +77,10 @@ class MainActivity : FlutterFragmentActivity() {
     private var pendingTransferPermResult: MethodChannel.Result? = null
     private var pendingBtResult: MethodChannel.Result? = null
     private var pendingQrResult: MethodChannel.Result? = null
+    private var pendingCameraPermResult: MethodChannel.Result? = null
+    // True only for the explicit file-browser all-files flow; the plain
+    // media-permission flow must never escalate to all-files settings.
+    private var storageFlowWantsAllFiles: Boolean = false
     // True while the all-files-access settings screen is open; the
     // pending storage-permission result resolves in onResume.
     private var awaitingAllFilesSettings: Boolean = false
@@ -194,6 +200,22 @@ class MainActivity : FlutterFragmentActivity() {
                         val serviceIntent = Intent(this, TransferForegroundService::class.java)
                         try {
                             if (enabled) {
+                                // Notification permission is asked only when
+                                // a transfer actually starts (Android 13+),
+                                // never at startup/pairing. Fire-and-forget:
+                                // the foreground service still starts if the
+                                // user declines.
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(
+                                        this, Manifest.permission.POST_NOTIFICATIONS
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    ActivityCompat.requestPermissions(
+                                        this,
+                                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                        REQ_TRANSFER_PERMS
+                                    )
+                                }
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                     ContextCompat.startForegroundService(this, serviceIntent)
                                 } else {
@@ -288,31 +310,43 @@ class MainActivity : FlutterFragmentActivity() {
                     }
 
                     "requestTransferPermissions" -> {
+                        // Least privilege: pairing needs only nearby-Wi-Fi
+                        // discovery. Camera is requested only when the QR
+                        // scanner is opened, Bluetooth only for the
+                        // Bluetooth invite, storage only in the file
+                        // browser. Android 13+ uses NEARBY_WIFI_DEVICES
+                        // (neverForLocation); location exists only on
+                        // Android 12 and below (manifest maxSdkVersion=32),
+                        // so it is never requested on current devices.
                         val needed = mutableListOf<String>()
-                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                            needed.add(Manifest.permission.CAMERA)
-                        }
-                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            if (ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED) {
+                                needed.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+                            }
+                        } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                             needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
-                        }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED
-                        ) {
-                            needed.add(Manifest.permission.NEARBY_WIFI_DEVICES)
-                        }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-                                needed.add(Manifest.permission.BLUETOOTH_CONNECT)
-                            }
-                            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
-                                needed.add(Manifest.permission.BLUETOOTH_SCAN)
-                            }
                         }
                         if (needed.isEmpty()) {
                             result.success(true)
                         } else {
                             pendingTransferPermResult = result
                             ActivityCompat.requestPermissions(this, needed.toTypedArray(), REQ_TRANSFER_PERMS)
+                        }
+                    }
+
+                    "requestCameraPermission" -> {
+                        // On-demand only: called right before opening the
+                        // QR scanner, with the reason shown in the UI.
+                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                            result.success(true)
+                        } else {
+                            pendingCameraPermResult?.success(false)
+                            pendingCameraPermResult = result
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.CAMERA),
+                                REQ_CAMERA_PERM
+                            )
                         }
                     }
 
@@ -338,23 +372,21 @@ class MainActivity : FlutterFragmentActivity() {
                     }
 
                     "enableBluetooth" -> {
-                        try {
-                            val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-                            val adapter = bm?.adapter
-                            if (adapter == null) {
-                                result.success(false)
-                            } else if (adapter.isEnabled) {
-                                result.success(true)
-                            } else {
-                                pendingBtResult = result
-                                @Suppress("DEPRECATION")
-                                startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), REQ_ENABLE_BT)
-                            }
-                        } catch (_: Throwable) {
-                            try {
-                                startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-                            } catch (_: Throwable) {}
-                            result.success(false)
+                        // On-demand only (Bluetooth invite tap). Android 12+
+                        // requires BLUETOOTH_CONNECT for the enable dialog;
+                        // ask for it here, never during Wi-Fi pairing.
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            pendingBtResult?.success(false)
+                            pendingBtResult = result
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.BLUETOOTH_CONNECT),
+                                REQ_BT_CONNECT_PERM
+                            )
+                        } else {
+                            launchBluetoothEnable(result)
                         }
                     }
 
@@ -456,7 +488,15 @@ class MainActivity : FlutterFragmentActivity() {
                     }
 
                     "requestStoragePermissions" -> {
-                        requestStoragePermissionsFlow(result)
+                        // Media-only runtime permission. This path must
+                        // never open the all-files-access settings screen.
+                        requestStoragePermissionsFlow(result, wantAllFiles = false)
+                    }
+
+                    "requestAllFilesAccess" -> {
+                        // Explicit file-browser opt-in only: the user tapped
+                        // "Allow" to browse device-storage + SD-card folders.
+                        requestStoragePermissionsFlow(result, wantAllFiles = true)
                     }
 
                     "getStorageVolumes" -> {
@@ -858,6 +898,27 @@ class MainActivity : FlutterFragmentActivity() {
             }
     }
 
+    private fun launchBluetoothEnable(result: MethodChannel.Result) {
+        try {
+            val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            val adapter = bm?.adapter
+            if (adapter == null) {
+                result.success(false)
+            } else if (adapter.isEnabled) {
+                result.success(true)
+            } else {
+                pendingBtResult = result
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), REQ_ENABLE_BT)
+            }
+        } catch (_: Throwable) {
+            try {
+                startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+            } catch (_: Throwable) {}
+            result.success(false)
+        }
+    }
+
     private fun isLocationServiceEnabled(): Boolean {
         return try {
             val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
@@ -873,14 +934,14 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun hasTransferPermissions(): Boolean {
-        val cam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        val loc = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val nearby = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        // Pairing readiness is nearby-Wi-Fi discovery only. Camera and
+        // Bluetooth are separate on-demand features and must not block
+        // (or be bundled into) Wi-Fi pairing.
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED
         } else {
-            true
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         }
-        return cam && (loc || nearby)
     }
 
     private fun isWifiConnectedToRouter(): Boolean {
@@ -1256,14 +1317,18 @@ class MainActivity : FlutterFragmentActivity() {
      * re-checks the grant. The result therefore reflects the state
      * AFTER the user returns, never a premature false/true.
      */
-    private fun requestStoragePermissionsFlow(result: MethodChannel.Result) {
-        if (hasAllFilesAccess() && hasMediaPermission()) {
+    private fun requestStoragePermissionsFlow(
+        result: MethodChannel.Result,
+        wantAllFiles: Boolean
+    ) {
+        if (hasAllFilesAccess() || (hasMediaPermission() && !wantAllFiles)) {
             result.success(true)
             return
         }
         // Never leave a previous caller hanging.
         pendingPermResult?.success(hasAllFilesAccess())
         pendingPermResult = result
+        storageFlowWantsAllFiles = wantAllFiles
         if (!hasMediaPermission()) {
             requestRuntimeMediaPermissions()
         } else {
@@ -1273,6 +1338,14 @@ class MainActivity : FlutterFragmentActivity() {
 
     private fun continueStoragePermissionFlow() {
         val result = pendingPermResult ?: return
+        if (!storageFlowWantsAllFiles) {
+            // Media-only flow: resolve with the media grant and stop.
+            // Opening all-files settings here is what made pairing feel
+            // like the app demanded the whole phone.
+            pendingPermResult = null
+            result.success(hasMediaPermission() || hasAllFilesAccess())
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
             !Environment.isExternalStorageManager()
         ) {
@@ -1817,6 +1890,22 @@ class MainActivity : FlutterFragmentActivity() {
         } else if (requestCode == REQ_TRANSFER_PERMS) {
             pendingTransferPermResult?.success(hasTransferPermissions())
             pendingTransferPermResult = null
+        } else if (requestCode == REQ_CAMERA_PERM) {
+            pendingCameraPermResult?.success(
+                ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED
+            )
+            pendingCameraPermResult = null
+        } else if (requestCode == REQ_BT_CONNECT_PERM) {
+            val pending = pendingBtResult
+            pendingBtResult = null
+            if (pending != null) {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
+                    launchBluetoothEnable(pending)
+                } else {
+                    pending.success(false)
+                }
+            }
         }
     }
 
