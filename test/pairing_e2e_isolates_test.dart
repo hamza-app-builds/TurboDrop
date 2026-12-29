@@ -28,6 +28,7 @@ void _receiverIsolate(Map<String, Object?> args) async {
   final mode = args['mode'] as String? ?? 'receive';
   final stagedFile = args['stagedFile'] as String? ?? '';
   final engine = TurboEngine();
+  final transferAck = ReceivePort();
   try {
     final status = await engine.startLocalServer(
       deviceName: 'Receiver Phone',
@@ -49,7 +50,12 @@ void _receiverIsolate(Map<String, Object?> args) async {
       speedProfile: SpeedProfile.hyperTurbo,
       pairingTicket: status.pairingTicket,
     ).encode();
-    reply.send({'type': 'qr', 'qr': qr, 'port': status.port});
+    reply.send({
+      'type': 'qr',
+      'qr': qr,
+      'port': status.port,
+      'transferAck': transferAck.sendPort,
+    });
     if (mode == 'send') {
       await Future<void>.delayed(const Duration(minutes: 2));
       return;
@@ -61,6 +67,11 @@ void _receiverIsolate(Map<String, Object?> args) async {
       if (await received.exists() && await received.length() == expectedBytes) {
         final bytes = await received.readAsBytes();
         final hash = await Sha256().hash(bytes);
+        // The final file is renamed before commit-upload sends its HTTP
+        // acknowledgement. Keep the server alive until the sender has
+        // received that acknowledgement; otherwise disposal can close the
+        // response socket and make this end-to-end test flaky.
+        await transferAck.first.timeout(const Duration(seconds: 20));
         reply.send({
           'type': 'done',
           'bytes': bytes.length,
@@ -77,6 +88,7 @@ void _receiverIsolate(Map<String, Object?> args) async {
   } catch (error) {
     reply.send({'type': 'error', 'message': '$error'});
   } finally {
+    transferAck.close();
     await engine.dispose();
   }
 }
@@ -121,6 +133,7 @@ void main() {
               as Map;
       final qrText = qrMessage['qr'] as String;
       final port = qrMessage['port'] as int;
+      final receiverTransferAck = qrMessage['transferAck'] as SendPort;
       expect(qrText, isNot(contains('127.0.0.1')));
       final parsed = TurboQrPayload.tryParse(qrText)!;
       expect(parsed.addresses, ['192.168.99.2']);
@@ -173,6 +186,9 @@ void main() {
       watch.stop();
       expect(result.success, isTrue, reason: result.errorMessage);
       expect(result.bytesSent, payload.length);
+      // Tell the receiver isolate that commit-upload's response was
+      // consumed before it shuts down its HTTP server.
+      receiverTransferAck.send('commit_acknowledged');
       final mbps =
           payload.length / watch.elapsedMicroseconds * 1000000 / (1024 * 1024);
       // ignore: avoid_print
