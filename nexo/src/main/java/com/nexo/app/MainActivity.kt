@@ -58,29 +58,38 @@ class MainActivity : Activity() {
         adaptiveManual = prefs.getString("adaptive_manual", "generic") ?: "generic"
         loadItems(); loadSources()
         requestMediaPermissions()
+        window.statusBarColor = bg
+        window.navigationBarColor = card
         val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setBackgroundColor(bg)
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bg)
         }
         val headerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(12, 20, 12, 0)
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(10))
         }
-        val header = TextView(this).apply {
-            text = "NEXO | نيكسو"; textSize = 24f; setTextColor(theme.text)
-            typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; setPadding(16, 8, 16, 8)
+        val brand = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        headerRow.addView(header, LinearLayout.LayoutParams(0, -2, 1f))
-        headerRow.addView(Button(this).apply {
-            text = "🎨 الثيمات"; textSize = 13f
-            setBackgroundColor(theme.accent); setTextColor(theme.onAccent)
-            setOnClickListener { showTab("themes") }
+        brand.addView(TextView(this).apply {
+            text = "NEXO"
+            textSize = 25f
+            letterSpacing = 0.08f
+            setTextColor(theme.text)
+            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
         })
-        val sub = TextView(this).apply {
-            text = "شارك • حمّل المشروع • تصفح أوفلاين"; textSize = 13f
-            setTextColor(accent); gravity = Gravity.CENTER; setPadding(16, 0, 16, 12)
-        }
+        brand.addView(TextView(this).apply {
+            text = "مساحتك للمحتوى"
+            textSize = 11f
+            setTextColor(theme.muted)
+        })
+        headerRow.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
+        headerRow.addView(iconAction("⌕", "بحث") { toast("البحث داخل المكتبة قيد التطوير") })
+        headerRow.addView(iconAction("◉", "الثيمات") { showTab("themes") })
         content = FrameLayout(this)
-        root.addView(headerRow); root.addView(sub)
+        root.addView(headerRow)
         root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(bottomBar())
         setContentView(root)
@@ -107,21 +116,66 @@ class MainActivity : Activity() {
         if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 7)
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun rounded(color: Int, radius: Int = 18, stroke: Int = 0): android.graphics.drawable.GradientDrawable =
+        android.graphics.drawable.GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(radius).toFloat()
+            if (stroke != 0) setStroke(dp(1), stroke)
+        }
+
+    private fun iconAction(glyph: String, description: String, action: () -> Unit): TextView =
+        TextView(this).apply {
+            text = glyph
+            contentDescription = description
+            textSize = 24f
+            gravity = Gravity.CENTER
+            setTextColor(theme.text)
+            background = rounded(card, 16, Color.argb(28, 255, 255, 255))
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+                marginStart = dp(8)
+            }
+            setOnClickListener { action() }
+        }
+
     private fun bottomBar(): LinearLayout {
         val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; setBackgroundColor(card); setPadding(4, 8, 4, 8)
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(card)
+            setPadding(dp(6), dp(8), dp(6), dp(10))
+            elevation = dp(12).toFloat()
         }
         val tabs = listOf(
-            "feed" to "الخلاصة", "inbox" to "الوارد", "movies" to "ملخصات",
-            "podcast" to "بودكاست", "books" to "كتب", "files" to "ملفاتي"
+            Triple("feed", "⌂", "الرئيسية"),
+            Triple("inbox", "↓", "الوارد"),
+            Triple("movies", "▣", "ملخصات"),
+            Triple("podcast", "♫", "صوتيات"),
+            Triple("books", "▤", "كتب"),
+            Triple("files", "▦", "مكتبتي")
         )
-        for ((key, label) in tabs) {
-            val b = Button(this).apply {
-                text = label; textSize = 12f; setTextColor(theme.text)
-                setBackgroundColor(Color.TRANSPARENT)
+        for ((key, glyph, title) in tabs) {
+            val active = currentTab == key
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = if (active) rounded(Color.argb(34,
+                    Color.red(accent), Color.green(accent), Color.blue(accent)), 16) else null
+                setPadding(2, dp(5), 2, dp(4))
                 setOnClickListener { showTab(key) }
             }
-            bar.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+            item.addView(TextView(this).apply {
+                text = glyph; textSize = 21f; gravity = Gravity.CENTER
+                setTextColor(if (active) accent else theme.muted)
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            item.addView(TextView(this).apply {
+                text = title; textSize = 9.5f; gravity = Gravity.CENTER
+                setTextColor(if (active) accent else theme.muted)
+                typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            })
+            bar.addView(item, LinearLayout.LayoutParams(0, dp(54), 1f))
         }
         return bar
     }
@@ -388,24 +442,52 @@ class MainActivity : Activity() {
         return ScrollView(this).apply { addView(col) }
     }
     private fun itemCard(item: NexoItem, showSection: Boolean = false): LinearLayout {
-        val c = cardView()
+        val c = cardView().apply {
+            background = rounded(card, 22, Color.argb(32, 255, 255, 255))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            elevation = dp(3).toFloat()
+        }
+        val cover = FrameLayout(this).apply {
+            background = rounded(AdaptiveThemes.detect(item).accent, 16)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(112)).apply {
+                bottomMargin = dp(12)
+            }
+        }
+        val symbol = when (item.kind) {
+            MediaKind.VIDEO -> "▶"
+            MediaKind.AUDIO -> "♫"
+            MediaKind.DOCUMENT -> "▤"
+            else -> "↗"
+        }
+        cover.addView(TextView(this).apply {
+            text = symbol; textSize = 42f; gravity = Gravity.CENTER
+            setTextColor(AdaptiveThemes.detect(item).onAccent)
+            typeface = Typeface.DEFAULT_BOLD
+        }, FrameLayout.LayoutParams(-1, -1))
+        cover.addView(TextView(this).apply {
+            text = "NEXO  •  ${AdaptiveThemes.detect(item).name}"
+            textSize = 10f; setTextColor(AdaptiveThemes.detect(item).onAccent)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = rounded(Color.argb(48, 0, 0, 0), 12)
+        }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
+            setMargins(0, 0, dp(8), dp(8))
+        })
+        c.addView(cover)
         c.addView(label(item.title, 16f, theme.text, true))
         val meta = buildString {
-            append(item.kind.name); append(" • "); append(item.status)
-            if (item.total > 0) append(" • ").append(NexoCore.formatBytes(item.total))
-            if (item.language.isNotBlank()) append(" • ").append(item.language)
-            if (showSection) append(" • ").append(item.section)
+            append(item.kind.name); append("  ·  "); append(item.status)
+            if (item.total > 0) append("  ·  ").append(NexoCore.formatBytes(item.total))
+            if (item.language.isNotBlank()) append("  ·  ").append(item.language)
+            if (showSection) append("  ·  ").append(item.section)
         }
-        c.addView(label(meta, 12f, accent))
-        c.addView(label("تجربة NEXO: ${AdaptiveThemes.detect(item).name}", 11f, theme.muted))
-        if (item.source.isNotBlank()) c.addView(label("المصدر: ${item.source}", 12f, theme.muted))
-        c.addView(label(item.rights, 11f, accent2))
-        if (item.url.isNotBlank()) c.addView(label(item.url, 11f, theme.muted))
+        c.addView(label(meta, 11f, accent))
+        if (item.source.isNotBlank()) c.addView(label("المصدر: ${item.source}", 11f, theme.muted))
+        c.addView(label(item.rights, 10f, theme.muted))
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val local = item.localPath.takeIf { it.isNotBlank() && File(it).exists() }
-        if (local != null) row.addView(btn("تشغيل/فتح") { openLocal(item) })
+        if (local != null) row.addView(btn("تشغيل") { openLocal(item) })
         if (item.kind != MediaKind.LINK_ONLY && item.url.isNotBlank() &&
-            !item.status.startsWith("جاري")) row.addView(btn("تحميل/استئناف") { startDownload(item) })
+            !item.status.startsWith("جاري")) row.addView(btn("تحميل") { startDownload(item) })
         if (item.status.startsWith("جاري")) row.addView(btn("إلغاء", accent2) {
             cancelFlags[item.id] = true; toast("هيقف ويحتفظ بالجزء للاستئناف")
         })
@@ -551,14 +633,73 @@ class MainActivity : Activity() {
         feedVideos = collectFeedVideos()
         val frame = FrameLayout(this).apply { setBackgroundColor(if (feedVideos.isEmpty()) bg else Color.BLACK) }
         if (feedVideos.isEmpty()) {
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(32, 32, 32, 32)
+            val canvas = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(24), dp(12), dp(24), dp(18))
             }
-            col.addView(label("الخلاصة الأوفلاين فاضية لسه", 20f, theme.text, true))
-            col.addView(label("شارك فيديو أو رابط ملف مباشر إلى NEXO، أو استورد فيديو من ملفاتي. المقاطع الجاهزة هتظهر هنا تصفح عمودي من غير نت.", 15f, theme.muted))
-            col.addView(btn("روح للوارد") { showTab("inbox") })
-            col.addView(btn("استورد من ملفاتي", accent2) { showTab("files") })
-            frame.addView(col)
+            val artwork = FrameLayout(this).apply {
+                background = rounded(Color.rgb(20, 34, 54), 34)
+                layoutParams = LinearLayout.LayoutParams(-1, dp(238)).apply {
+                    setMargins(dp(2), dp(8), dp(2), dp(22))
+                }
+            }
+            val halo = TextView(this).apply {
+                text = "✦"
+                textSize = 112f
+                gravity = Gravity.CENTER
+                setTextColor(0xFF65DDF5.toInt())
+                alpha = 0.92f
+            }
+            artwork.addView(halo, FrameLayout.LayoutParams(-1, -1))
+            val orbit = TextView(this).apply {
+                text = "▶"
+                textSize = 34f
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                background = rounded(0xFF147D91.toInt(), 28)
+                elevation = dp(12).toFloat()
+            }
+            artwork.addView(orbit, FrameLayout.LayoutParams(dp(72), dp(72), Gravity.CENTER))
+            artwork.addView(TextView(this).apply {
+                text = "YOUR WORLD • OFFLINE"
+                textSize = 10f
+                letterSpacing = 0.16f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(0xFF9CEBFA.toInt())
+                gravity = Gravity.CENTER
+            }, FrameLayout.LayoutParams(-1, dp(28), Gravity.BOTTOM))
+            canvas.addView(artwork)
+            canvas.addView(label("كل اللي بتحبه… في مكان واحد", 23f, theme.text, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(4), dp(8), dp(8))
+            })
+            canvas.addView(label(
+                "ابدأ بمشاركة فيديو أو حفظ ملف أو إضافة مصدر. محتواك الجاهز هيتجمع هنا في خلاصة عمودية تقدر تتصفحها حتى من غير إنترنت.",
+                14f, theme.muted).apply { gravity = Gravity.CENTER; setPadding(dp(8), 0, dp(8), dp(16)) })
+            val primary = btn("＋  أضف أول محتوى") { showTab("inbox") }.apply {
+                textSize = 15f
+                background = rounded(accent, 18)
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+            }
+            canvas.addView(primary, LinearLayout.LayoutParams(-1, dp(54)).apply {
+                setMargins(dp(4), dp(4), dp(4), dp(10))
+            })
+            val secondary = btn("استيراد من الجهاز", card, theme.text) { showTab("files") }.apply {
+                background = rounded(card, 18, Color.argb(40, 255, 255, 255))
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+            }
+            canvas.addView(secondary, LinearLayout.LayoutParams(-1, dp(50)).apply {
+                setMargins(dp(4), 0, dp(4), dp(12))
+            })
+            val hint = TextView(this).apply {
+                text = "مشاركة  •  تحميل مشروع  •  مكتبة أوفلاين"
+                textSize = 11f
+                gravity = Gravity.CENTER
+                setTextColor(theme.muted)
+            }
+            canvas.addView(hint)
+            frame.addView(canvas, FrameLayout.LayoutParams(-1, -1))
             return frame
         }
         if (feedIndex >= feedVideos.size) feedIndex = 0
