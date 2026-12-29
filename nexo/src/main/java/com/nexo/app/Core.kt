@@ -18,11 +18,12 @@ data class NexoItem(
     var downloaded: Long = 0,
     var total: Long = -1,
     var language: String = "",
-    var section: String = "inbox"
+    var section: String = "inbox",
+    var coverUrl: String = ""
 ) {
     fun serialize(): String = listOf(
         id.toString(), title, url, localPath, kind.name, status, source, rights,
-        created.toString(), downloaded.toString(), total.toString(), language, section
+        created.toString(), downloaded.toString(), total.toString(), language, section, coverUrl
     ).joinToString("\t") { URLEncoder.encode(it, "UTF-8") }
 
     companion object {
@@ -33,7 +34,8 @@ data class NexoItem(
                 p[0].toLongOrNull() ?: 0, p[1], p[2], p[3],
                 try { MediaKind.valueOf(p[4]) } catch (e: Exception) { MediaKind.LINK_ONLY },
                 p[5], p[6], p[7], p[8].toLongOrNull() ?: 0,
-                p[9].toLongOrNull() ?: 0, p[10].toLongOrNull() ?: -1, p[11], p[12]
+                p[9].toLongOrNull() ?: 0, p[10].toLongOrNull() ?: -1, p[11], p[12],
+                if (p.size > 13) p[13] else ""
             )
         }
     }
