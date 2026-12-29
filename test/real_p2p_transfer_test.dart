@@ -45,7 +45,15 @@ void main() {
     await engine.setSharedSendQueue([stagedFile.path]);
     expect(status.sessionToken.length, greaterThanOrEqualTo(16));
     expect(status.pairingTicket.length, greaterThanOrEqualTo(32));
-    expect(status.url, contains('ticket='));
+    // No RFC1918 interface (CI/VM) means no advertised URL at all rather
+    // than a loopback URL another device could never use.
+    if (status.localIp.isEmpty) {
+      expect(status.url, isEmpty);
+      expect(status.localIps, isEmpty);
+    } else {
+      expect(status.url, contains('ticket='));
+      expect(status.url, isNot(contains('127.0.0.1')));
+    }
     expect(status.url, isNot(contains('token=')));
 
     // Native QR redemption exchanges the short-lived ticket exactly once.
@@ -464,7 +472,7 @@ void main() {
 
     // Sender displays authenticated QR -> Receiver scans and parses it!
     final qrStr = TurboQrPayload(
-      ip: '127.0.0.1',
+      ip: '192.168.99.2',
       port: senderStatus.port,
       deviceName: 'Sender Phone A',
       role: 'send',
@@ -477,13 +485,13 @@ void main() {
     expect(qrStr, isNot(contains('tok=')));
 
     final redeemedToken = await receiver.redeemPairingTicket(
-      parsed.ip,
+      '127.0.0.1',
       port: parsed.port,
       ticket: parsed.pairingTicket,
     );
     expect(redeemedToken, senderStatus.sessionToken);
     final peer = await receiver.probePeerByIp(
-      parsed.ip,
+      '127.0.0.1',
       port: parsed.port,
       sessionToken: redeemedToken!,
     );

@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 
 import '../core/models.dart';
+import '../core/pairing_address.dart';
 import 'resilient_download_manager.dart';
 import 'request_rate_limiter.dart';
 import 'multi_recipient_scheduler.dart';
@@ -52,8 +53,10 @@ class _IoTurboEngine implements TurboEnginePlatform {
   );
   // TD-008: UDP discovery is unauthenticated, so announcements and QoS
   // replies are bounded per sender to limit LAN flooding/reflection.
-  final SlidingWindowRateLimiter _udpRateLimiter =
-      SlidingWindowRateLimiter(maxRequests: 60, window: Duration(seconds: 10));
+  final SlidingWindowRateLimiter _udpRateLimiter = SlidingWindowRateLimiter(
+    maxRequests: 60,
+    window: Duration(seconds: 10),
+  );
   final Set<String> _pausedTransfers = {};
   final Map<String, ResilientDownloadManager> _activeDownloadManagers = {};
 
@@ -67,7 +70,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
   String _deviceName = 'TurboDrop Device';
   String _destinationFolder = '';
   int _port = 53318;
-  String _localIp = '127.0.0.1';
+  String _localIp = '';
   List<String> _allLocalIps = [];
   int _receivedCount = 0;
   bool _readyToReceive = false;
@@ -320,22 +323,13 @@ class _IoTurboEngine implements TurboEnginePlatform {
     await _cleanupStaleStageDirectories();
     await _refreshLocalIps();
 
-    // Mobile listeners follow the currently selected LAN interface. When a
-    // receiver explicitly enables or disables its fallback hotspot, rebind the
-    // HTTP listener to the new local address instead of keeping a stale IP.
-    final isMobile = Platform.isAndroid || Platform.isIOS;
-    final bindAddress = isMobile
-        ? (InternetAddress.tryParse(_localIp) ?? InternetAddress.anyIPv4)
-        : InternetAddress.anyIPv4;
-    if (_server != null &&
-        isMobile &&
-        _server!.address.address != bindAddress.address) {
-      await _server!.close(force: true);
-      _server = null;
-      _sessionToken = _generateSecureToken();
-      _rotateWebCryptoSecret();
-      _incomingSecureSessions.clear();
-    }
+    // Listen on all IPv4 interfaces so every advertised LAN/hotspot
+    // candidate can actually reach this server (binding only the first
+    // candidate made the fallback candidates dead addresses). Incoming
+    // requests are source-filtered to RFC1918 peers (plus loopback for
+    // local tests) in _handleRequestInner, so a cellular/public source
+    // cannot redeem a ticket or reach transfer routes.
+    final bindAddress = InternetAddress.anyIPv4;
     if (_server == null) {
       _sessionToken = _generateSecureToken();
       _rotateWebCryptoSecret();
@@ -360,9 +354,11 @@ class _IoTurboEngine implements TurboEnginePlatform {
     final pairingTicket = _pairingTicketAuthority.issueBootstrap();
     return WebDropStatus(
       isRunning: true,
-      url:
-          'http://$_localIp:$_port/ios?ticket=${Uri.encodeQueryComponent(pairingTicket)}',
+      url: _localIp.isEmpty
+          ? ''
+          : 'http://$_localIp:$_port/ios?ticket=${Uri.encodeQueryComponent(pairingTicket)}',
       localIp: _localIp,
+      localIps: List.unmodifiable(_allLocalIps),
       port: _port,
       receivedFilesCount: _receivedCount,
       sessionToken: _sessionToken,
@@ -391,38 +387,37 @@ class _IoTurboEngine implements TurboEnginePlatform {
           continue;
         }
         for (final addr in iface.addresses) {
-          if (!addr.isLoopback && !addr.address.startsWith('169.254.')) {
+          if (PairingAddress.isAdvertisablePeerAddress(addr.address)) {
             found.add(addr.address);
           }
         }
       }
     } catch (_) {}
-    _allLocalIps = found;
-    // Advertise an address this server can actually be reached on. The
-    // SoftAP host side is the gateway (.1 in 192.168.43/49/137); a
-    // non-.1 address in those ranges means this device is a *client* of
-    // someone else's hotspot, so it must not outrank a real LAN address
-    // when both exist (the old first-43/49 rule advertised the client
-    // address and the peer could not reach the listener).
-    bool isApGateway(String ip) =>
-        ip == '192.168.43.1' || ip == '192.168.49.1' || ip == '192.168.137.1';
+    // Only RFC1918 LAN/hotspot addresses may be advertised to another
+    // device. If none exists yet (Wi-Fi/hotspot still coming up), advertise
+    // nothing instead of falling back to 127.0.0.1: on the scanning phone
+    // loopback is itself, so a QR carrying it can never authenticate.
+    final advertisable = PairingAddress.rankedCandidates(
+      found,
+      hotspot: found.any(PairingAddress.hotspotGateways.contains),
+      maxCandidates: 4,
+    );
+    // A non-gateway address inside a SoftAP subnet means this device is a
+    // hotspot client; keep it as a later candidate, never ahead of a real
+    // LAN address or the gateway itself.
     bool isHotspotClient(String ip) =>
         (ip.startsWith('192.168.43.') ||
             ip.startsWith('192.168.49.') ||
             ip.startsWith('192.168.137.')) &&
-        !isApGateway(ip);
-    _localIp = found.firstWhere(
-      isApGateway,
-      orElse: () => found.firstWhere(
-        (ip) =>
-            (ip.startsWith('192.168.') || ip.startsWith('10.')) &&
-            !isHotspotClient(ip),
-        orElse: () => found.firstWhere(
-          (ip) => !isHotspotClient(ip),
-          orElse: () => found.isNotEmpty ? found.first : '127.0.0.1',
-        ),
-      ),
-    );
+        !PairingAddress.hotspotGateways.contains(ip);
+    advertisable.sort((a, b) {
+      final clientOrder = (isHotspotClient(a) ? 1 : 0).compareTo(
+        isHotspotClient(b) ? 1 : 0,
+      );
+      return clientOrder;
+    });
+    _allLocalIps = advertisable;
+    _localIp = advertisable.isEmpty ? '' : advertisable.first;
   }
 
   Future<void> _startUdpDiscovery() async {
@@ -460,7 +455,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
                   );
                   return;
                 }
-                if (_allLocalIps.contains(senderIp) || senderIp == _localIp) {
+                if (!PairingAddress.isAdvertisablePeerAddress(senderIp) ||
+                    _allLocalIps.contains(senderIp) ||
+                    senderIp == _localIp) {
                   return;
                 }
                 final rawAlias =
@@ -639,7 +636,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
     // Discovery is passive and bounded: announce over UDP broadcast, then
     // collect authenticated-capable TurboDrop peer advertisements. Do not
     // sweep every address in a /24 subnet with 254 TCP/HTTP probes.
-    final localIps = <String>{..._allLocalIps, _localIp, '127.0.0.1'};
+    final localIps = <String>{..._allLocalIps, _localIp};
     final found = <String, PeerDevice>{};
     final subscription = _peerController.stream.listen((peer) {
       if (!localIps.contains(peer.ip)) {
@@ -2567,7 +2564,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
 
   bool _isAllowedBrowserOrigin(String? origin) =>
       origin == null ||
-      origin == 'http://$_localIp:$_port' ||
+      (_localIp.isNotEmpty && origin == 'http://$_localIp:$_port') ||
       origin == 'http://127.0.0.1:$_port' ||
       origin == 'http://localhost:$_port';
 
@@ -2653,6 +2650,14 @@ class _IoTurboEngine implements TurboEnginePlatform {
   }
 
   Future<void> _handleRequestInner(HttpRequest req) async {
+    final remoteAddress = req.connectionInfo?.remoteAddress;
+    final remoteIp = remoteAddress?.address ?? '';
+    if (remoteAddress == null ||
+        !(remoteAddress.isLoopback ||
+            PairingAddress.isAdvertisablePeerAddress(remoteIp))) {
+      await _sendJsonError(req, HttpStatus.forbidden, 'non_local_peer');
+      return;
+    }
     _applyRestrictedCors(req);
 
     if (req.method == 'OPTIONS') {
@@ -3101,9 +3106,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       req.response.headers.set('Referrer-Policy', 'no-referrer');
       req.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
       if (req.method == 'GET') {
-        req.response.write(
-          _buildIphoneAndWebDropPortalHtml(_deviceName),
-        );
+        req.response.write(_buildIphoneAndWebDropPortalHtml(_deviceName));
       }
       await req.response.close();
       return;
@@ -3131,7 +3134,8 @@ class _IoTurboEngine implements TurboEnginePlatform {
             (decoded['sessionId'] ??
                     'sess_${DateTime.now().millisecondsSinceEpoch}')
                 .toString();
-        if (sessionId.isEmpty || sessionId.length > 128 ||
+        if (sessionId.isEmpty ||
+            sessionId.length > 128 ||
             (req.headers.value('x-turbo-pairing-proof') != null &&
                 sessionId != proofContext)) {
           req.response.statusCode = HttpStatus.badRequest;
@@ -3437,10 +3441,10 @@ class _IoTurboEngine implements TurboEnginePlatform {
           req.headers.value('x-turbo-upload-id') ??
           req.uri.queryParameters['uploadId'] ??
           '';
-      final totalChunksHeader = int.tryParse(
-        req.headers.value('x-turbo-total-chunks') ?? '',
-      ) ?? 0;
-      if (uploadId.isEmpty || uploadId.length > 96 ||
+      final totalChunksHeader =
+          int.tryParse(req.headers.value('x-turbo-total-chunks') ?? '') ?? 0;
+      if (uploadId.isEmpty ||
+          uploadId.length > 96 ||
           !RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(uploadId) ||
           totalChunksHeader < 1 ||
           totalChunksHeader > _maxUploadChunks) {
@@ -3471,12 +3475,16 @@ class _IoTurboEngine implements TurboEnginePlatform {
                   totalChunksHeader !=
                       max(1, (totalBytes / declaredChunkSize).ceil())))) {
         req.response.statusCode = HttpStatus.badRequest;
-        req.response.write(jsonEncode({'ok': false, 'error': 'Invalid upload metadata'}));
+        req.response.write(
+          jsonEncode({'ok': false, 'error': 'Invalid upload metadata'}),
+        );
         await req.response.close();
         return;
       }
-      if (totalBytes < 0 || totalBytes > _maxUploadBytes ||
-          chunkIdx < 0 || chunkIdx >= totalChunksHeader) {
+      if (totalBytes < 0 ||
+          totalBytes > _maxUploadBytes ||
+          chunkIdx < 0 ||
+          chunkIdx >= totalChunksHeader) {
         req.response.statusCode = HttpStatus.requestEntityTooLarge;
         req.response.write(
           jsonEncode({
@@ -3720,10 +3728,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
       if (declaredChunkSize != null) {
         final expectedLength = totalBytes == 0
             ? 0
-            : min(
-                declaredChunkSize,
-                totalBytes - chunkIdx * declaredChunkSize,
-              );
+            : min(declaredChunkSize, totalBytes - chunkIdx * declaredChunkSize);
         if (bytes.length != expectedLength) {
           req.response.statusCode = HttpStatus.badRequest;
           req.response.write(
@@ -3738,7 +3743,9 @@ class _IoTurboEngine implements TurboEnginePlatform {
       if (!_activeIncomingUploads.contains(uploadId) &&
           _activeIncomingUploads.length >= _maxConcurrentUploads) {
         req.response.statusCode = HttpStatus.tooManyRequests;
-        req.response.write(jsonEncode({'ok': false, 'error': 'Too many active uploads'}));
+        req.response.write(
+          jsonEncode({'ok': false, 'error': 'Too many active uploads'}),
+        );
         await req.response.close();
         return;
       }
@@ -3785,8 +3792,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
             (sum, length) => sum + length,
           );
         }
-        if (!chunkLengths.containsKey(chunkIdx) &&
-            await chunkFile.exists()) {
+        if (!chunkLengths.containsKey(chunkIdx) && await chunkFile.exists()) {
           // Per-chunk disk fallback, registered into the map so the
           // aggregate stays the sum of known chunk lengths instead of
           // subtracting a length that was never counted.
@@ -3796,8 +3802,10 @@ class _IoTurboEngine implements TurboEnginePlatform {
               (_incomingBytesByUpload[uploadId] ?? 0) + onDiskLength;
         }
         final knownPreviousLength = chunkLengths[chunkIdx] ?? 0;
-        final receivedNow = (_incomingBytesByUpload[uploadId] ?? 0) -
-            knownPreviousLength + bytes.length;
+        final receivedNow =
+            (_incomingBytesByUpload[uploadId] ?? 0) -
+            knownPreviousLength +
+            bytes.length;
         if (receivedNow < 0 ||
             receivedNow > _maxUploadBytes ||
             (totalBytes > 0 && receivedNow > totalBytes)) {

@@ -158,8 +158,8 @@ class _StubEngine implements TurboEnginePlatform {
   }) async {
     return WebDropStatus(
       isRunning: false,
-      url: 'http://127.0.0.1:$preferredPort',
-      localIp: '127.0.0.1',
+      url: '',
+      localIp: '',
       port: preferredPort,
       receivedFilesCount: 0,
     );

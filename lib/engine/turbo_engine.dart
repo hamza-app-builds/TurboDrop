@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import '../core/models.dart';
 import 'multi_recipient_scheduler.dart';
 import 'turbo_engine_stub.dart';
@@ -14,6 +15,7 @@ class WebDropStatus {
     required this.localIp,
     required this.port,
     required this.receivedFilesCount,
+    this.localIps = const [],
     this.sessionToken = '',
     this.pairingTicket = '',
   });
@@ -21,12 +23,17 @@ class WebDropStatus {
   final bool isRunning;
   final String url;
   final String localIp;
+
+  /// Ranked advertisable LAN/hotspot addresses; never loopback.
+  final List<String> localIps;
   final int port;
   final int receivedFilesCount;
   final String sessionToken;
   final String pairingTicket;
 
-  String get iphoneBridgeUrl => pairingTicket.isEmpty
+  String get iphoneBridgeUrl => localIp.isEmpty
+      ? ''
+      : pairingTicket.isEmpty
       ? 'http://$localIp:$port/ios'
       : 'http://$localIp:$port/ios?ticket=$pairingTicket';
 }
@@ -360,7 +367,7 @@ class TurboEngine {
     int? maxParallelStreams,
     bool vaultToVault = false,
     void Function(SmallFileBatchInput file, RealTransferProgress progress)?
-        onFileProgress,
+    onFileProgress,
   }) => _delegate.sendSmallFilesBatchToPeer(
     peer: peer,
     files: files,

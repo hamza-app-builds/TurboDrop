@@ -47,6 +47,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.integration.android.IntentIntegrator
 import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -458,20 +459,30 @@ class MainActivity : FlutterFragmentActivity() {
                     "scanQrCode" -> {
                         val prompt = call.argument<String>("prompt")
                             ?: "وجّه الكاميرا نحو باركود TurboDrop للربط الفوري"
-                        pendingQrResult = result
-                        try {
-                            val integrator = IntentIntegrator(this).apply {
-                                setCaptureActivity(QrCaptureActivity::class.java)
-                                setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
-                                setPrompt(prompt)
-                                setBeepEnabled(true)
-                                setOrientationLocked(true)
-                                setBarcodeImageEnabled(false)
-                            }
-                            integrator.initiateScan()
-                        } catch (_: Throwable) {
-                            pendingQrResult = null
+                        if (pendingQrResult != null) {
                             result.success(null)
+                        } else {
+                            pendingQrResult = result
+                            try {
+                                val integrator = IntentIntegrator(this).apply {
+                                    setCaptureActivity(QrCaptureActivity::class.java)
+                                    setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+                                    setPrompt(prompt)
+                                    setBeepEnabled(true)
+                                    // Do not lock orientation: tablets and
+                                    // foldables may present the QR in
+                                    // landscape, and a locked portrait
+                                    // preview can rotate/crop the code.
+                                    setOrientationLocked(false)
+                                    setCameraId(0)
+                                    setBarcodeImageEnabled(false)
+                                    setTimeout(120_000)
+                                }
+                                integrator.initiateScan()
+                            } catch (_: Throwable) {
+                                pendingQrResult = null
+                                result.success(null)
+                            }
                         }
                     }
 
@@ -1015,6 +1026,18 @@ class MainActivity : FlutterFragmentActivity() {
             n.contains("lo")
     }
 
+    /** RFC1918 peer addresses only: never loopback/link-local/public/CGNAT. */
+    private fun isAdvertisablePeerIp(ip: String): Boolean {
+        val parts = ip.split(".")
+        if (parts.size != 4) return false
+        val octets = parts.map { it.toIntOrNull() ?: return false }
+        if (octets.any { it < 0 || it > 255 }) return false
+        if (octets[3] == 0 || octets[3] == 255) return false
+        return octets[0] == 10 ||
+            (octets[0] == 172 && octets[1] in 16..31) ||
+            (octets[0] == 192 && octets[1] == 168)
+    }
+
     private fun resolveBestLocalIp(): String {
         var hotspotCandidate: String? = null
         var wifiCandidate: String? = null
@@ -1039,7 +1062,7 @@ class MainActivity : FlutterFragmentActivity() {
                     val addr = addrs.nextElement()
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
                         val ip = addr.hostAddress ?: continue
-                        if (ip.startsWith("169.254.")) continue
+                        if (!isAdvertisablePeerIp(ip)) continue
                         if (isHotspotOn && (looksLikeAp ||
                                 ip.startsWith("192.168.43.") ||
                                 ip.startsWith("192.168.49.") ||
@@ -1053,7 +1076,7 @@ class MainActivity : FlutterFragmentActivity() {
                             }
                         } else if (ip.startsWith("192.168.")) {
                             if (wifiCandidate == null) wifiCandidate = ip
-                        } else if (ip.startsWith("10.") || ip.startsWith("172.")) {
+                        } else if (fallback.isEmpty()) {
                             fallback = ip
                         }
                     }
@@ -1224,15 +1247,34 @@ class MainActivity : FlutterFragmentActivity() {
 
     private fun renderQrPngBytes(data: String, size: Int): ByteArray? {
         return try {
+            // Camera-readable contract: standard 4-module quiet zone,
+            // medium error correction, and integer module scaling. The old
+            // 1-module margin + arbitrary-size resampling made dense QR
+            // codes blur together on another phone's screen.
             val hints = mapOf(
-                EncodeHintType.MARGIN to 1,
-                EncodeHintType.CHARACTER_SET to "UTF-8"
+                EncodeHintType.MARGIN to 4,
+                EncodeHintType.CHARACTER_SET to "UTF-8",
+                EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M
             )
-            val matrix = QRCodeWriter().encode(data, BarcodeFormat.QR_CODE, size, size, hints)
-            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565)
-            for (y in 0 until size) {
-                for (x in 0 until size) {
-                    bmp.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
+            val matrix = QRCodeWriter().encode(data, BarcodeFormat.QR_CODE, 0, 0, hints)
+            val modules = maxOf(matrix.width, matrix.height)
+            val scale = maxOf(1, size / modules)
+            val rendered = modules * scale
+            val bmp = Bitmap.createBitmap(rendered, rendered, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            canvas.drawColor(Color.WHITE)
+            val paint = android.graphics.Paint().apply { color = Color.BLACK }
+            for (y in 0 until matrix.height) {
+                for (x in 0 until matrix.width) {
+                    if (matrix[x, y]) {
+                        canvas.drawRect(
+                            (x * scale).toFloat(),
+                            (y * scale).toFloat(),
+                            ((x + 1) * scale).toFloat(),
+                            ((y + 1) * scale).toFloat(),
+                            paint
+                        )
+                    }
                 }
             }
             val out = ByteArrayOutputStream()

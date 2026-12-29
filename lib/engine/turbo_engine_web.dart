@@ -54,7 +54,7 @@ class _WebTurboEngine implements TurboEnginePlatform {
     return WebDropStatus(
       isRunning: true,
       url: 'https://turbodrop.local:$preferredPort/web-drop',
-      localIp: '192.168.1.42',
+      localIp: '',
       port: preferredPort,
       receivedFilesCount: 0,
       sessionToken: sessionToken,

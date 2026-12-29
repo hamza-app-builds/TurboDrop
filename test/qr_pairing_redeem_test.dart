@@ -33,7 +33,7 @@ void main() {
   }
 
   TurboQrPayload qrFor(WebDropStatus status) => TurboQrPayload(
-    ip: '127.0.0.1',
+    ip: '192.168.99.2',
     port: status.port,
     deviceName: 'Receiver Phone B',
     role: 'receive',
@@ -50,7 +50,7 @@ void main() {
       expect(parsed!.pairingTicket, pair.status.pairingTicket);
 
       final redeem = await pair.sender.redeemPairingTicketDetailed(
-        parsed.ip,
+        '127.0.0.1',
         port: parsed.port,
         ticket: parsed.pairingTicket,
         claimId: claim,
@@ -59,7 +59,7 @@ void main() {
       expect(redeem.sessionToken, pair.status.sessionToken);
 
       final peer = await pair.sender.probePeerByIp(
-        parsed.ip,
+        '127.0.0.1',
         port: parsed.port,
         sessionToken: redeem.sessionToken!,
       );
@@ -68,7 +68,7 @@ void main() {
 
       expect(
         await pair.sender.confirmPairingTicket(
-          parsed.ip,
+          '127.0.0.1',
           port: parsed.port,
           ticket: parsed.pairingTicket,
           claimId: claim,
@@ -119,7 +119,7 @@ void main() {
       expect(failed.failure, PairingRedeemFailure.unreachable);
 
       final retry = await pair.sender.redeemPairingTicketDetailed(
-        parsed.ip,
+        '127.0.0.1',
         port: parsed.port,
         ticket: parsed.pairingTicket,
         claimId: claim,
@@ -129,7 +129,7 @@ void main() {
       // Simulate the redeem response being lost after the server claimed
       // the ticket: the same claim must redeem again idempotently.
       final lostResponseRetry = await pair.sender.redeemPairingTicketDetailed(
-        parsed.ip,
+        '127.0.0.1',
         port: parsed.port,
         ticket: parsed.pairingTicket,
         claimId: claim,
@@ -146,7 +146,7 @@ void main() {
       final parsed = qrFor(pair.status);
 
       final first = await pair.sender.redeemPairingTicketDetailed(
-        parsed.ip,
+        '127.0.0.1',
         port: parsed.port,
         ticket: parsed.pairingTicket,
         claimId: claim,
@@ -154,7 +154,7 @@ void main() {
       expect(first.ok, isTrue);
 
       final hijack = await pair.sender.redeemPairingTicketDetailed(
-        parsed.ip,
+        '127.0.0.1',
         port: parsed.port,
         ticket: parsed.pairingTicket,
         claimId: otherClaim,
@@ -164,7 +164,7 @@ void main() {
 
       expect(
         await pair.sender.confirmPairingTicket(
-          parsed.ip,
+          '127.0.0.1',
           port: parsed.port,
           ticket: parsed.pairingTicket,
           claimId: claim,
@@ -173,14 +173,14 @@ void main() {
       );
 
       final replaySameClaim = await pair.sender.redeemPairingTicketDetailed(
-        parsed.ip,
+        '127.0.0.1',
         port: parsed.port,
         ticket: parsed.pairingTicket,
         claimId: claim,
       );
       expect(replaySameClaim.failure, PairingRedeemFailure.ticketRejected);
       final replayOtherClaim = await pair.sender.redeemPairingTicketDetailed(
-        parsed.ip,
+        '127.0.0.1',
         port: parsed.port,
         ticket: parsed.pairingTicket,
         claimId: otherClaim,
