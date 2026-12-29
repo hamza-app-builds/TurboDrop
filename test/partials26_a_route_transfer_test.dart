@@ -1,8 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:turbodrop/core/models.dart';
+import 'package:turbodrop/engine/pairing_crypto.dart';
 import 'package:turbodrop/engine/resilient_download_manager.dart';
 import 'package:turbodrop/engine/turbo_engine.dart';
 
@@ -208,6 +211,7 @@ void main() {
     late WebDropStatus status;
     late HttpClient client;
     late String base;
+    late Map<String, Future<SecretKey>> sessions;
 
     setUp(() async {
       root = await Directory.systemTemp.createTemp('td_chunk_stress_');
@@ -220,6 +224,7 @@ void main() {
       );
       client = HttpClient()..maxConnectionsPerHost = 32;
       base = 'http://127.0.0.1:${status.port}';
+      sessions = {};
     });
 
     tearDown(() async {
@@ -227,6 +232,67 @@ void main() {
       await engine.dispose();
       if (await root.exists()) await root.delete(recursive: true);
     });
+
+    // TD-001 fail-closed: payload routes accept only a sealed session
+    // (X25519 handshake authenticated by the session token, AES-GCM
+    // chunks, per-request transcript proof), exactly like the native
+    // sender in real_p2p_transfer_test.dart. One handshake per uploadId,
+    // cached as a Future so concurrent chunks share the same session key
+    // instead of renegotiating under each other.
+    Future<SecretKey> openSession(String uploadId) async {
+      final ephemeral = await TurboDropPairingCrypto.createEphemeralKey();
+      final rng = Random.secure();
+      final clientNonce = List<int>.generate(32, (_) => rng.nextInt(256));
+      final clientPublicKeyB64 = base64Url.encode(ephemeral.publicKey);
+      final clientNonceB64 = base64Url.encode(clientNonce);
+      final clientProof = await TurboDropPairingCrypto.createTranscriptProof(
+        secretKey: SecretKey(utf8.encode(status.sessionToken)),
+        transcript:
+            'TurboDrop/v1/handshake/client/$uploadId/$clientPublicKeyB64/$clientNonceB64',
+      );
+      final (code, body, _) = await _request(
+        client,
+        'POST',
+        '$base/api/turbodrop/secure-session',
+        headers: {'Content-Type': 'application/json'},
+        body: utf8.encode(jsonEncode({
+          'uploadId': uploadId,
+          'publicKey': clientPublicKeyB64,
+          'clientNonce': clientNonceB64,
+          'proof': clientProof,
+        })),
+      );
+      expect(code, HttpStatus.ok, reason: 'secure-session for $uploadId');
+      final handshake = jsonDecode(body) as Map<String, dynamic>;
+      final serverPublicKeyB64 = handshake['publicKey'] as String;
+      final saltB64 = handshake['salt'] as String;
+      expect(
+        handshake['serverProof'],
+        await TurboDropPairingCrypto.createTranscriptProof(
+          secretKey: SecretKey(utf8.encode(status.sessionToken)),
+          transcript:
+              'TurboDrop/v1/handshake/server/$uploadId/$clientPublicKeyB64/$serverPublicKeyB64/$saltB64/$clientNonceB64',
+        ),
+      );
+      return ephemeral.derivePeerSessionKey(
+        remotePublicKey: base64Url.decode(serverPublicKeyB64),
+        salt: base64Url.decode(saltB64),
+        sessionContext: uploadId,
+      );
+    }
+
+    Future<SecretKey> sessionFor(String uploadId) =>
+        sessions.putIfAbsent(uploadId, () => openSession(uploadId));
+
+    Future<String> sessionProof(
+      SecretKey sessionKey,
+      String path,
+      String uploadId,
+      String detail,
+    ) => TurboDropPairingCrypto.createTranscriptProof(
+      secretKey: sessionKey,
+      transcript: 'TurboDrop/v1/request/POST/$path/$uploadId/$detail',
+    );
 
     Future<int> postChunk({
       required String uploadId,
@@ -237,22 +303,51 @@ void main() {
       required int chunkSize,
       String fileName = 'stress.bin',
     }) async {
+      final sessionKey = await sessionFor(uploadId);
+      final crc = Crc32.hex(bytes);
+      final encrypted = await TurboDropPairingCrypto.encryptChunk(
+        sessionKey: sessionKey,
+        plaintext: bytes,
+        transferId: uploadId,
+        chunkIndex: index,
+      );
+      final wire = <int>[
+        ...encrypted.nonce,
+        ...encrypted.mac,
+        ...encrypted.cipherText,
+      ];
+      final detail = [
+        '$index',
+        '$totalChunks',
+        '$totalBytes',
+        Uri.encodeComponent(fileName),
+        Uri.encodeComponent('Stress'),
+        '8',
+        crc,
+      ].join('|');
       final (code, _, _) = await _request(
         client,
         'POST',
         '$base/api/turbodrop/upload-chunk',
         headers: {
-          'X-Turbo-Token': status.sessionToken,
+          'X-Turbo-Secure-Version': '1',
+          'X-Turbo-Session-Proof': await sessionProof(
+            sessionKey,
+            '/api/turbodrop/upload-chunk',
+            uploadId,
+            detail,
+          ),
           'X-Turbo-Upload-Id': uploadId,
           'X-Turbo-Chunk-Index': '$index',
           'X-Turbo-Total-Chunks': '$totalChunks',
           'X-Turbo-Total-Bytes': '$totalBytes',
           'X-Turbo-Chunk-Size': '$chunkSize',
-          'X-Turbo-File-Name': fileName,
-          'X-Turbo-Sender-Name': 'Stress',
-          'X-Chunk-CRC32': Crc32.hex(bytes),
+          'X-Turbo-Parallel-Streams': '8',
+          'X-Turbo-File-Name': Uri.encodeComponent(fileName),
+          'X-Turbo-Sender-Name': Uri.encodeComponent('Stress'),
+          'X-Chunk-CRC32': crc,
         },
-        body: bytes,
+        body: wire,
       );
       return code;
     }
@@ -264,12 +359,31 @@ void main() {
       required int totalBytes,
       required List<int> payload,
     }) async {
+      final sessionKey = await sessionFor(uploadId);
+      final expectedCrc32 = Crc32.hex(payload);
+      final commitContext = [
+        Uri.encodeComponent(fileName),
+        Uri.encodeComponent('Stress'),
+        '$totalChunks',
+        '$totalBytes',
+        expectedCrc32,
+        '8',
+        '0',
+      ].join('|');
       final (code, body, _) = await _request(
         client,
         'POST',
         '$base/api/turbodrop/commit-upload',
         headers: {
-          'X-Turbo-Token': status.sessionToken,
+          'X-Turbo-Secure-Version': '1',
+          'X-Turbo-Upload-Id': uploadId,
+          'X-Turbo-Commit-Context': commitContext,
+          'X-Turbo-Session-Proof': await sessionProof(
+            sessionKey,
+            '/api/turbodrop/commit-upload',
+            uploadId,
+            commitContext,
+          ),
           'Content-Type': 'application/json',
         },
         body: utf8.encode(jsonEncode({
@@ -278,7 +392,7 @@ void main() {
           'senderName': 'Stress',
           'totalChunks': totalChunks,
           'totalBytes': totalBytes,
-          'expectedCrc32': Crc32.hex(payload),
+          'expectedCrc32': expectedCrc32,
           'parallelStreams': 8,
         })),
       );

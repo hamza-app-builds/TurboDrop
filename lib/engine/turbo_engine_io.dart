@@ -509,7 +509,7 @@ class _IoTurboEngine implements TurboEnginePlatform {
           : 'TurboDrop Hyper-Turbo v3',
       'readyToReceive': _readyToReceive,
       'port': _port,
-      'maxStreams': 20,
+      'maxStreams': _webLaneLimit,
       'maxParallelStreams': _webLaneLimit,
       'announce': true,
       'isReply': isReply,

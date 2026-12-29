@@ -318,6 +318,12 @@ class _IoVaultEngine implements VaultEngineDelegate {
           targetVersion = TurboVaultCipher.parseHeader(
             await targetRaf.read(TurboVaultCipher.headerLength),
           ).formatVersion;
+        } on FormatException {
+          // Unknown/corrupt target format: fail closed and leave the
+          // preserved backup untouched for manual recovery.
+          throw StateError(
+            'Vault migration recovery found an unknown target format.',
+          );
         } finally {
           await targetRaf.close();
         }

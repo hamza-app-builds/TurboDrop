@@ -172,7 +172,9 @@ class ArchiveManagerService {
         var actualEntryBytesWritten = 0;
         final sink = outputFile.openWrite();
         try {
-          await for (final chunk in archive.openRead(entry)) {
+          await for (final chunk in _entryContentStream(
+            () => archive.openRead(entry),
+          )) {
             // Enforce the per-entry limit against bytes actually decompressed,
             // not only the archive's declared uncompressed-size metadata.
             actualEntryBytesWritten += chunk.length;
@@ -350,6 +352,50 @@ class ArchiveManagerService {
       rethrow;
     }
     return outputPath;
+  }
+
+  /// Entry content with entry-scoped open failures delivered as stream
+  /// errors instead of hanging the extraction.
+  ///
+  /// koni_archive 0.9.0 documents that entry-scoped problems (encrypted
+  /// entry without a password, unsupported compression, stored sizes that
+  /// disagree with the declared size) throw synchronously from the format
+  /// reader's `openRead`, but its facade only calls that reader inside a
+  /// `StreamController.onListen`. Dart routes a synchronous throw from
+  /// `onListen` to the zone as an uncaught error and the stream then never
+  /// emits or closes, so a plain `await for` over `archive.openRead(entry)`
+  /// hangs forever and the partial-output cleanup below never runs.
+  /// Listening inside a guarded zone converts that throw into an ordinary
+  /// stream error, so the same rejection and cleanup path handles it; no
+  /// archive check is skipped or softened.
+  static Stream<Uint8List> _entryContentStream(
+    Stream<Uint8List> Function() open,
+  ) {
+    late StreamController<Uint8List> controller;
+    StreamSubscription<Uint8List>? subscription;
+    void fail(Object error, StackTrace stackTrace) {
+      if (controller.isClosed) return;
+      controller.addError(error, stackTrace);
+      unawaited(controller.close());
+    }
+
+    controller = StreamController<Uint8List>(
+      onListen: () {
+        runZonedGuarded(() {
+          subscription = open().listen(
+            controller.add,
+            onError: fail,
+            onDone: () {
+              if (!controller.isClosed) unawaited(controller.close());
+            },
+          );
+        }, fail);
+      },
+      onPause: () => subscription?.pause(),
+      onResume: () => subscription?.resume(),
+      onCancel: () async => subscription?.cancel(),
+    );
+    return controller.stream;
   }
 
   static void _validateArchiveEntryPath(String path) {
