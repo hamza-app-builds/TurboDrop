@@ -5,9 +5,9 @@ final candidateAt = DateTime(2026, 12, 28, 12);
 const candidateCommit = 'abc123';
 
 FeatureAcceptanceGate gate() => FeatureAcceptanceGate(
-      candidateCommit: candidateCommit,
-      candidateAt: candidateAt,
-    );
+  candidateCommit: candidateCommit,
+  candidateAt: candidateAt,
+);
 
 StageEvidence ev(
   GateStage stage, {
@@ -16,28 +16,27 @@ StageEvidence ev(
   DateTime? at,
   String? runId,
   String? device,
-}) =>
-    StageEvidence(
-      stage: stage,
-      passed: passed,
-      commitSha: commit,
-      recordedAt: at ?? candidateAt.subtract(const Duration(hours: 2)),
-      runId: runId ?? (stage == GateStage.ciGreen ? '350' : null),
-      deviceModel:
-          device ?? (stage == GateStage.realDevice ? 'Pixel 8' : null),
-    );
+}) => StageEvidence(
+  stage: stage,
+  passed: passed,
+  commitSha: commit,
+  recordedAt: at ?? candidateAt.subtract(const Duration(hours: 2)),
+  runId: runId ?? (stage == GateStage.ciGreen ? '350' : null),
+  deviceModel: device ?? (stage == GateStage.realDevice ? 'Pixel 8' : null),
+);
 
-List<StageEvidence> fullEvidence() =>
-    [for (final s in GateStage.values) ev(s)];
+List<StageEvidence> fullEvidence() => [for (final s in GateStage.values) ev(s)];
 
-FeatureSubmission feature(List<StageEvidence> evidence,
-        {List<StageWaiver> waivers = const [], int point = 7}) =>
-    FeatureSubmission(
-      point: point,
-      nameAr: 'عقل القنوات',
-      evidence: evidence,
-      waivers: waivers,
-    );
+FeatureSubmission feature(
+  List<StageEvidence> evidence, {
+  List<StageWaiver> waivers = const [],
+  int point = 7,
+}) => FeatureSubmission(
+  point: point,
+  nameAr: 'عقل القنوات',
+  evidence: evidence,
+  waivers: waivers,
+);
 
 DeviceMeasurement device({
   String id = 'dev-a',
@@ -49,34 +48,34 @@ DeviceMeasurement device({
   bool completed = true,
   DateTime? at,
   List<ChannelTierMeasurement>? tiers,
-}) =>
-    DeviceMeasurement(
-      deviceId: id,
-      model: id == 'dev-a' ? 'Pixel 8' : 'Galaxy A55',
-      osVersion: 'Android 15',
-      role: role,
-      appBuild: build,
-      measuredAt: at ?? candidateAt.subtract(const Duration(days: 1)),
-      tiers: tiers ??
-          [
-            for (final c in [4, 8, 12, 16, 20])
-              ChannelTierMeasurement(
-                channels: c,
-                megaBytesPerSecond: 10.0 + c,
-                p95RttMs: 40,
-                maxTempCelsius: 39,
-              ),
-          ],
-      cellularBytes: cellular,
-      integrityVerified: integrity,
-      resumeAfterInterruptionVerified: resume,
-      completed: completed,
-    );
+}) => DeviceMeasurement(
+  deviceId: id,
+  model: id == 'dev-a' ? 'Pixel 8' : 'Galaxy A55',
+  osVersion: 'Android 15',
+  role: role,
+  appBuild: build,
+  measuredAt: at ?? candidateAt.subtract(const Duration(days: 1)),
+  tiers:
+      tiers ??
+      [
+        for (final c in [4, 8, 12, 16, 20])
+          ChannelTierMeasurement(
+            channels: c,
+            megaBytesPerSecond: 10.0 + c,
+            p95RttMs: 40,
+            maxTempCelsius: 39,
+          ),
+      ],
+  cellularBytes: cellular,
+  integrityVerified: integrity,
+  resumeAfterInterruptionVerified: resume,
+  completed: completed,
+);
 
 TwoDeviceMeasurementGate deviceGate() => TwoDeviceMeasurementGate(
-      candidateBuild: 'v3.1.3+1',
-      candidateAt: candidateAt,
-    );
+  candidateBuild: 'v3.1.3+1',
+  candidateAt: candidateAt,
+);
 
 void main() {
   group('point 33 feature gate', () {
@@ -86,8 +85,7 @@ void main() {
       expect(d.blockersAr, isEmpty);
     });
 
-    test('protocol unit alone stays partial: missing stages block by name',
-        () {
+    test('protocol unit alone stays partial: missing stages block by name', () {
       final d = gate().judge(feature([ev(GateStage.unit)]));
       expect(d.accepted, isFalse);
       expect(d.blockersAr.length, GateStage.values.length - 1);
@@ -97,8 +95,13 @@ void main() {
 
     test('newest failure overrides an older pass', () {
       final evidence = fullEvidence()
-        ..add(ev(GateStage.securityLeak,
-            passed: false, at: candidateAt.subtract(const Duration(hours: 1))));
+        ..add(
+          ev(
+            GateStage.securityLeak,
+            passed: false,
+            at: candidateAt.subtract(const Duration(hours: 1)),
+          ),
+        );
       final d = gate().judge(feature(evidence));
       expect(d.accepted, isFalse);
       expect(d.blockersAr.join(), contains('أمان وتسريب'));
@@ -182,8 +185,9 @@ void main() {
           if (s != GateStage.documentation) ev(s),
       ];
       expect(
-          gate().judge(feature(withoutDocs, waivers: [waiver])).accepted,
-          isFalse);
+        gate().judge(feature(withoutDocs, waivers: [waiver])).accepted,
+        isFalse,
+      );
     });
 
     test('release blocks on absent checklist point and duplicates', () {
@@ -206,15 +210,17 @@ void main() {
   });
 
   group('point 34 two-device measurements', () {
-    test('two distinct devices, all tiers, zero measured cellular: accepted',
-        () {
-      final d = deviceGate().judge([
-        device(),
-        device(id: 'dev-b', role: DeviceRole.receiver),
-      ]);
-      expect(d.accepted, isTrue);
-      expect(d.blockersAr, isEmpty);
-    });
+    test(
+      'two distinct devices, all tiers, zero measured cellular: accepted',
+      () {
+        final d = deviceGate().judge([
+          device(),
+          device(id: 'dev-b', role: DeviceRole.receiver),
+        ]);
+        expect(d.accepted, isTrue);
+        expect(d.blockersAr, isEmpty);
+      },
+    );
 
     test('same device twice is not two devices', () {
       final d = deviceGate().judge([
@@ -238,15 +244,17 @@ void main() {
       final hot = [
         for (final c in [4, 8, 12, 16])
           ChannelTierMeasurement(
-              channels: c,
-              megaBytesPerSecond: 20,
-              p95RttMs: 40,
-              maxTempCelsius: 39),
-        const ChannelTierMeasurement(
-            channels: 20,
+            channels: c,
             megaBytesPerSecond: 20,
             p95RttMs: 40,
-            maxTempCelsius: 52),
+            maxTempCelsius: 39,
+          ),
+        const ChannelTierMeasurement(
+          channels: 20,
+          megaBytesPerSecond: 20,
+          p95RttMs: 40,
+          maxTempCelsius: 52,
+        ),
       ];
       final d = deviceGate().judge([
         device(cellular: 1024, tiers: hot),
@@ -262,17 +270,18 @@ void main() {
     test('missing tier and unproven resume block by name', () {
       final partial = [
         const ChannelTierMeasurement(
-            channels: 4,
-            megaBytesPerSecond: 20,
-            p95RttMs: 40,
-            maxTempCelsius: 39),
+          channels: 4,
+          megaBytesPerSecond: 20,
+          p95RttMs: 40,
+          maxTempCelsius: 39,
+        ),
       ];
       final d = deviceGate().judge([
         device(tiers: partial, resume: false),
         device(id: 'dev-b', role: DeviceRole.receiver),
       ]);
       expect(d.accepted, isFalse);
-      expect(d.blockersAr.join(), contains('قنوات 20'));
+      expect(d.blockersAr.join(), contains('مسارات تطبيقية 20'));
       expect(d.blockersAr.join(), contains('الاستئناف'));
     });
   });

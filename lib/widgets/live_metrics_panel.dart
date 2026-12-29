@@ -54,7 +54,7 @@ class LiveMetricsPanel extends StatelessWidget {
       'High packet loss on the network',
     ),
     SlowdownReason.laneImbalance => _t(
-      'قناة واحدة تحمل النقل كله تقريبًا',
+      'مسار تطبيقي واحد تحمل النقل كله تقريبًا',
       'One lane carries almost the whole transfer',
     ),
   };
@@ -95,7 +95,7 @@ class LiveMetricsPanel extends StatelessWidget {
               const Spacer(),
               Text(
                 _t(
-                  '${snapshot.activeLanes} قناة نشطة',
+                  '${snapshot.activeLanes} مسار تطبيقي نشط',
                   '${snapshot.activeLanes} active lanes',
                 ),
                 style: TextStyle(
@@ -162,7 +162,7 @@ class LiveMetricsPanel extends StatelessWidget {
                     SizedBox(
                       width: 64,
                       child: Text(
-                        _t('قناة ${entry.key + 1}', 'Lane ${entry.key + 1}'),
+                        _t('مسار تطبيقي ${entry.key + 1}', 'Lane ${entry.key + 1}'),
                         style: TextStyle(
                           fontSize: 11,
                           color: theme.textSecondary,

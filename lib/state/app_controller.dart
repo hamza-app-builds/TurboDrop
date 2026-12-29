@@ -27,6 +27,7 @@ import '../engine/network_qos_probe.dart';
 import '../engine/turbo_engine.dart';
 import '../engine/transfer_policy.dart';
 import '../engine/receiver_transfer_policy.dart';
+import '../engine/small_file_batch.dart';
 import '../engine/vault_engine.dart';
 import '../engine/vault_lockout_store.dart';
 import '../engine/vault_recovery.dart';
@@ -1746,36 +1747,86 @@ class AppController extends ChangeNotifier {
     }
 
     var succeeded = 0;
+    void handleOutgoingProgress(RealTransferProgress prog, String path) {
+      _applyLiveProgress(prog, localFilePath: path);
+      final aggregate = liveFeed.outgoingAggregate(peer.id, prog);
+      if (aggregate != null) {
+        try {
+          preSendCoordinator.recordProgress(peer.id, sentBytes: aggregate);
+        } catch (_) {}
+      }
+      preSendCoordinator.recordMetricsSample(
+        speedMBps: prog.speedMBps,
+        activeLanes: prog.activeStreams,
+      );
+    }
+
+    Future<bool> sendOneLegacy(DeviceFileEntry f) async {
+      final res = await _engine.sendRealFileToPeer(
+        peer: peer,
+        filePath: f.path,
+        fileName: f.name,
+        senderName: _deviceName,
+        speedProfile: _speedProfile,
+        maxParallelStreams: transferPolicyFor(peer).applicationLanes,
+        vaultToVault: vaultToVault,
+        onProgress: (prog) => handleOutgoingProgress(prog, f.path),
+      );
+      return res.success;
+    }
+
     try {
-      for (final f in sendable) {
-        if (!dataGuard.mayStartNextFile) break;
-        final res = await _engine.sendRealFileToPeer(
+      // T4: consecutive small files travel as batches (one session + one
+      // resume check + one request per 64 files / 4 MiB) instead of ~4
+      // requests each. Large files keep the multi-lane chunk path, and
+      // relative order is preserved by flushing before each large file.
+      var pendingSmall = <DeviceFileEntry>[];
+      Future<void> flushSmall() async {
+        if (pendingSmall.isEmpty) return;
+        final batchFiles = pendingSmall;
+        pendingSmall = <DeviceFileEntry>[];
+        if (!dataGuard.mayStartNextFile) return;
+        if (batchFiles.length == 1) {
+          if (await sendOneLegacy(batchFiles.single)) succeeded++;
+          return;
+        }
+        final batchResult = await _engine.sendSmallFilesBatchToPeer(
           peer: peer,
-          filePath: f.path,
-          fileName: f.name,
+          files: batchFiles
+              .map((f) => SmallFileBatchInput(filePath: f.path, fileName: f.name))
+              .toList(growable: false),
           senderName: _deviceName,
           speedProfile: _speedProfile,
           maxParallelStreams: transferPolicyFor(peer).applicationLanes,
           vaultToVault: vaultToVault,
-          onProgress: (prog) {
-            _applyLiveProgress(prog, localFilePath: f.path);
-            final aggregate = liveFeed.outgoingAggregate(peer.id, prog);
-            if (aggregate != null) {
-              try {
-                preSendCoordinator.recordProgress(peer.id,
-                    sentBytes: aggregate);
-              } catch (_) {}
-            }
-            preSendCoordinator.recordMetricsSample(
-              speedMBps: prog.speedMBps,
-              activeLanes: prog.activeStreams,
-            );
-          },
+          onFileProgress: (input, prog) =>
+              handleOutgoingProgress(prog, input.filePath),
         );
-        if (res.success) {
-          succeeded++;
+        succeeded += batchResult.successCount;
+        // A stale size in the file list can push a file over the batch
+        // limit between listing and sending; those go legacy, not lost.
+        for (final result in batchResult.results) {
+          if (!result.success &&
+              (result.errorMessage ?? '').contains('batch limit')) {
+            final entry = batchFiles.firstWhere(
+              (f) => f.path == result.input.filePath,
+              orElse: () => batchFiles.first,
+            );
+            if (await sendOneLegacy(entry)) succeeded++;
+          }
         }
       }
+
+      for (final f in sendable) {
+        if (SmallFileBatchLimits.isSmallFile(f.sizeBytes)) {
+          pendingSmall.add(f);
+          continue;
+        }
+        await flushSmall();
+        if (!dataGuard.mayStartNextFile) break;
+        if (await sendOneLegacy(f)) succeeded++;
+      }
+      await flushSmall();
     } finally {
       // Success, per-file failure, or an exception all clear the shared queue
       // and release only the client-side Wi-Fi binding.

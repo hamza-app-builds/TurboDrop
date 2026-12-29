@@ -374,17 +374,17 @@ class TwoDeviceMeasurementGate {
     for (final tier in requiredTiers) {
       final t = measured[tier];
       if (t == null) {
-        problems.add('$who: لا قياس لعدد قنوات $tier');
+        problems.add('$who: لا قياس لعدد مسارات تطبيقية $tier');
         continue;
       }
       if (t.megaBytesPerSecond <= 0) {
-        problems.add('$who: سرعة غير موجبة عند $tier قناة');
+        problems.add('$who: سرعة غير موجبة عند $tier مسار تطبيقي');
       }
       if (t.p95RttMs <= 0) {
-        problems.add('$who: زمن استجابة غير مقاس عند $tier قناة');
+        problems.add('$who: زمن استجابة غير مقاس عند $tier مسار تطبيقي');
       }
       if (t.maxTempCelsius > maxTempCelsius) {
-        problems.add('$who: حرارة ${t.maxTempCelsius}° عند $tier قناة '
+        problems.add('$who: حرارة ${t.maxTempCelsius}° عند $tier مسار تطبيقي '
             'فوق الحد $maxTempCelsius°');
       }
     }

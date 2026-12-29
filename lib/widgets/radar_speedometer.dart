@@ -364,7 +364,7 @@ class HyperTurboSpeedometer extends StatelessWidget {
                     ),
                     const Spacer(),
                     Text(
-                      '${isLive ? activeStreams : maxStreams}/$maxStreams ${isAr ? "قناة" : "Streams"}',
+                      '${isLive ? activeStreams : maxStreams}/$maxStreams ${isAr ? "مسار تطبيقي" : "Streams"}',
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,

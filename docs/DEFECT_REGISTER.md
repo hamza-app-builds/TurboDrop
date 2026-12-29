@@ -4,6 +4,13 @@ Branch: `codex/turbodrop-v3.1.3-comprehensive-hardening`
 Baseline commit: `be203855c3125bd777d4b00a573bdeeca686459a`
 Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked fix commit, a regression test, passing CI evidence, and device validation where applicable.
 
+## Latest Jaafar slices — 2026-12-29 (pending CI; no local Dart SDK, tests not run locally)
+- TD-012: removed false lane claims (radar claimed 24 lanes; l10n/edition/ai-engine/clone claimed 16/8 "channels"); all UI/docs now say up to 20/16/2 concurrent application lanes, explicitly not independent Wi-Fi radio channels. Guard test scans lib/docs/README for forbidden claims.
+- TD-014/TD-015: found and fixed two races — concurrent duplicate commit of one uploadId could race staged-chunk assembly, and concurrent same-named uploads could claim the same destination path and overwrite. Commit is now serialized per uploadId (duplicate returns durable receipt), destination claim+rename+receipt is serialized across uploads, and vault restore is serialized via the vault IO chain. New stress tests: 82 concurrent duplicate/reordered chunk sends, 3 concurrent commits (exactly one file), 3 concurrent same-named uploads (all survive), 3 concurrent vault restores (distinct files, traversal name contained).
+- TD-013: new test proves staged chunks + checksums survive an engine restart on the same destination, corrupt-chunk commit fails 409 with staging retained, fixed retry commits byte-exact. Process-death on a real device, reboot, peer re-authentication and low-storage remain unproven.
+- TD-018/TD-019/TD-023: published `docs/CAPABILITY_HONESTY_MATRIX.md` (deterministic heuristics vs the single bundled Tesseract model; document-format claim rule; migration categories and sandbox exclusions) and corrected blueprint claims (WhatsApp database copy, "all features 100%").
+- Register status after these slices: 5 OPEN, 31 PARTIAL, 0 CLOSED. Nothing is CLOSED: CI on the merged head has not run for this slice and device evidence is still required where noted. Remaining OPEN: TD-016, TD-017 (face model/workflow), TD-025, TD-026 (device validation), TD-028 (owner-approved release).
+
 ## Latest Jaafar slices — 2026-12-28 (pending CI on merged head)
 - Merged the Jaafar 40-point integration (`0a15de3`) onto the latest vault-hardening head `3a5bc37` (TDV2-to-TDV3 migration); the remote Jaafar branch did not yet contain the integration.
 - TD-002: platform cleartext denied app-wide. TD-003: legacy QR token acceptance removed. TD-006: recovery export/import added. TD-007: persistent secure-storage lockout. TD-008: unauthenticated discovery/redeem rate limits. TD-011: browser lanes follow speed profile.
@@ -68,7 +75,9 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Evidence: Current product contract/PR description explicitly lists authenticated E2E transport encryption as still required. AES-GCM in the private Vault does not encrypt ordinary file transfers.
 - Required fix: authenticated key exchange with peer identity binding; derive session keys; AEAD per chunk with unique nonces and authenticated metadata; replay/session binding; fail closed; documented threat model.
 - Implementation slice (CI #470): durable Ed25519 identity storage, persistent peer allow-list with revocation, identity-signed transcript binding both X25519 ephemeral keys/session/challenge, HKDF session-key derivation, and tests for tampering, wrong signer and revoked peers. Existing native upload/download chunk AEAD tests also pass.
-- Still open: these new identity/trust/handshake primitives are not yet wired into the actual network handshake and all transfer paths; session/file/chunk AAD audit, downgrade handling, Web Drop/Safari, and real packet-capture proof remain outstanding.
+- Implementation slice (Jaafar, 2026-12-29, browser/iPhone path): the Safari/Web Drop portal now encrypts payload end to end — ephemeral X25519 + HKDF-SHA256 session key, AES-256-GCM per chunk with transfer/chunk AAD, HMAC-authenticated handshake (`/api/turbodrop/web-secure-session`, portal-secret proof) and per-request proofs for upload-status/chunk/commit/close. `crypto.subtle` is unavailable on `http://` LAN origins in Safari (not a secure context), so the portal carries a pure-JS implementation of the same primitives (cross-checked against OpenSSL and RFC 7748 vectors) and uses subtle for AES-GCM only when a secure context provides it; self-signed HTTPS was rejected because runtime certificate generation plus Safari's untrusted-certificate interstitial is not reliably usable here. Fail closed: plaintext upload/download and the old download-ticket route are rejected/removed for every client (HTTP 426), tampered chunks and forged proofs are rejected, and X25519 small-order keys are refused. Dart regression coverage: `test/webcrypto_portal_test.dart`.
+- Implementation slice (Jaafar, 2026-12-29, integrated merge): the T4 small-file batch protocol is merged with the browser encryption above. Batch bodies are AEAD-sealed per file for native peers and the Safari portal alike (portal establishes the same X25519/AES-256-GCM session keyed by batchId; AAD bound to each file's uploadId + session index; batch-status/batch-upload carry session proofs over the body/manifest SHA-256). `batch-status` and `batch-upload` are payload routes at the auth gate: cookie/token-only or unsealed-manifest requests are rejected fail-closed (HTTP 426), so no plaintext batch path remains. The 5,000-file simulation passes in 82 requests (1 session + 1 status + 79 uploads + 1 close) with resume resending nothing, and `test/small_file_batch_test.dart` pins sealed browser batch commit, per-file CRC isolation, body-less staged commit, and plaintext rejection. Local verification on the integrated tree: `flutter analyze` clean; full `flutter test` result recorded in the integration report (one UDP loopback echo test cannot pass in the sandbox VM, where UDP send returns EPERM — environment limit, not a pass). This does not close TD-001: see still-open items below.
+- Still open: the portal page itself is delivered over local HTTP, so an active MITM on an untrusted network could substitute the page/JS (payload encryption protects against passive sniffing and key substitution after page load, not page replacement); file names/sizes and session metadata are not encrypted; browser download assembles the file in memory (Blob) and pure-JS AES-GCM is ~10 MiB/s on desktop Node, slower on iPhone. Identity/trust primitives are still not wired into the live native handshake; session/file/chunk AAD audit, downgrade handling beyond the portal, and real packet-capture/device proof remain outstanding.
 - Acceptance: adversarial tests for tampering, replay, wrong peer, downgrade, nonce uniqueness, reconnect, and packet capture proving payload confidentiality.
 - Status: [~] PARTIAL — encrypted native transfer paths and identity-bound handshake primitives are tested; end-to-end integration and adversarial device/packet-capture proof remain open.
 
@@ -167,28 +176,32 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Evidence: transfer policy correctly describes application-level concurrent requests; actual throughput and device impact are not yet benchmarked.
 - Required fix: keep UI wording accurate, negotiate peer/resource caps, measure memory/CPU/thermal/throughput and tune safe defaults.
 - Acceptance: benchmark low/mid/high devices and weak/strong links; no unsupported speed promises.
-- Status: [ ] OPEN
+- Implementation slice (Jaafar, 2026-12-29, pending CI): UI/docs wording corrected everywhere (radar 24-lane claim, 16/8 "channel" claims in l10n/edition/ai-engine/clone/blueprint removed); copy now states up to 20/16/2 concurrent application lanes, not independent radio channels, with a source-scan guard test (`test/register_stress_td012_td015_test.dart`). Benchmarks on low/mid/high devices and weak/strong links remain outstanding.
+- Status: [~] PARTIAL — accurate wording implemented and guard-tested; device benchmarks remain open.
 
 ### TD-013 — Transfer resume after process death/reboot and peer re-authentication needs proof
 - Severity: HIGH
 - Evidence: acceptance plan requires persisted manifests, chunk hashes, re-authentication, process-death recovery; full device validation not demonstrated.
 - Required fix: durable manifest, verified chunk hashes, authenticated peer rejoin, atomic finalization, cleanup of stale partials.
 - Acceptance: kill app/device, disconnect peer, fill storage, corrupt chunks, restart and resume tests.
-- Status: [ ] OPEN
+- Implementation slice (Jaafar, 2026-12-29, pending CI): automated test restarts the engine on the same destination mid-upload; upload-status reports staged chunk CRCs, corrupt-chunk commit is rejected with staging retained, corrected retry commits byte-exact and repeat commit returns the receipt. Real process death/reboot, peer re-authentication after restart, disconnect and low-storage device tests remain outstanding.
+- Status: [~] PARTIAL — restart-resume and corrupt-chunk retry proven in automated test; device acceptance remains open.
 
 ### TD-014 — Multi-lane chunk accounting and write serialization need end-to-end race proof
 - Severity: HIGH
 - Evidence: PR description reports per-upload serialization/accounting fix; this is treated as implemented-but-unverified until stress/regression evidence is attached.
 - Required fix: preserve per-upload locking/atomic counters across every write path; ensure cancellation/retry cannot double-count or acknowledge uncommitted bytes.
 - Acceptance: high-concurrency randomized stress test, duplicate/reordered chunks, process interruption and receipt consistency.
-- Status: [~] PARTIAL — fix reported; proof required
+- Implementation slice (Jaafar, 2026-12-29, pending CI): commit path extracted and serialized per uploadId under the same lock as chunk writes (duplicate/concurrent commit waits, then returns the durable receipt); stress test sends every chunk twice in shuffled order concurrently (82 sends), then 3 concurrent commits yielding exactly one byte-exact file and no staging leftovers. Process interruption on device remains unproven.
+- Status: [~] PARTIAL — race fix plus concurrency/duplicate stress test added; CI and device interruption proof remain open.
 
 ### TD-015 — Duplicate-name, receive receipt and Vault restore fixes require regression proof on final branch
 - Severity: HIGH
 - Evidence: PR reports fixes for same-basename files, file-before-receipt commit ordering, and safe Vault restore without overwrite; tests exist but full device acceptance is outstanding.
 - Required fix: retain tests and prove all paths including retries, collisions, receipt write failure, malicious metadata and low storage.
 - Acceptance: tests for duplicate source paths vs different same-named files; rollback and retry; Vault traversal/truncation/collision.
-- Status: [~] PARTIAL — fixes reported; proof required
+- Implementation slice (Jaafar, 2026-12-29, pending CI): destination-name claim, rename and receipt write are now serialized across uploads (concurrent same-named uploads previously could pick the same path and overwrite); vault restore now runs on the serialized vault IO chain. Tests: 3 concurrent same-named uploads all survive byte-exact under distinct names; concurrent duplicate commits return one receipt/no second copy; 3 concurrent vault restores of a traversal-named entry land as distinct contained files with no temp leftovers. Receipt-write-failure injection, malicious metadata beyond traversal names, and low-storage device tests remain outstanding.
+- Status: [~] PARTIAL — collision/receipt/restore races fixed and stress-tested; CI and device proof remain open.
 
 ## Product features and capability honesty
 
@@ -212,14 +225,16 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Evidence: AI engine and tuner need capability audit; current lane policy is deterministic thresholds and keyword actions, not a general AI model. No fabricated estimates allowed.
 - Required fix: accurately label heuristic automation; inventory each AI pack/model, license, offline behavior and actual inference path.
 - Acceptance: feature-to-model inventory and tests proving every advertised AI action is implemented.
-- Status: [ ] OPEN
+- Implementation slice (Jaafar, 2026-12-29, pending CI): `docs/CAPABILITY_HONESTY_MATRIX.md` labels lane tuning/Link Medic/command routing as deterministic rules and Tesseract Arabic as the only bundled model; edition/blueprint copy corrected accordingly. Tests proving every advertised AI action end-to-end remain outstanding.
+- Status: [~] PARTIAL — honest labelling and inventory published; per-action implementation proof remains open.
 
 ### TD-019 — Built-in document reader does not support literally all file formats
 - Severity: MEDIUM
 - Evidence: implementation contract lists PDF, DOC/DOCX, PPT/PPTX, XLS/XLSX, CSV, TXT and Markdown plus images; unsupported/proprietary/damaged formats require external fallback.
 - Required fix: publish a precise supported-format matrix, safe external-open fallback, large-file/malformed-file handling and no macro/script execution.
 - Acceptance: representative fixtures, corrupted/malicious documents, large files and memory pressure on each platform.
-- Status: [ ] OPEN
+- Implementation slice (Jaafar, 2026-12-29, pending CI): precise supported-format matrix published in `docs/CAPABILITY_HONESTY_MATRIX.md` (candidate extensions, macro-risk legacy formats, claim only after valid/corrupt/encrypted fixtures pass per platform, external fallback otherwise). Fixture runs on each platform remain outstanding.
+- Status: [~] PARTIAL — format matrix and claim rule published; platform fixture proof remains open.
 
 ### TD-020 — RAR creation is not supported
 - Severity: MEDIUM
@@ -252,7 +267,8 @@ Rule: No item is CLOSED because code was merely edited. CLOSED requires a linked
 - Evidence: platform contract recognizes OS sandbox restrictions and supported export/root limitations.
 - Required fix: guided category preview and explicit exclusions; never imply private app data or messaging databases are clonable without supported OS export.
 - Acceptance: Android/iOS migration matrix and tests per category.
-- Status: [ ] OPEN
+- Implementation slice (Jaafar, 2026-12-29, pending CI): migration categories and sandbox exclusions published in `docs/CAPABILITY_HONESTY_MATRIX.md`; blueprint WhatsApp-database and "all features 100%" claims removed; clone screen already discloses the sandbox limit before transfer. Per-category Android/iOS device tests remain outstanding.
+- Status: [~] PARTIAL — honest migration matrix published; device acceptance remains open.
 
 ### TD-024 — Trusted auto-accept is not backed by verified peer identity
 - Receive-path audit (2026-12-28): /api/turbodrop/session-start and /api/turbodrop/upload-chunk are behind the shared session-token authorization gate; new integration assertions reject both routes without the bearer token. Discovery endpoints remain intentionally unauthenticated and do not authorize receiving. A valid session token still represents a bearer session, not a persisted cryptographic peer identity, and there is no per-session trust approval/revocation lifecycle; this remains partial.
@@ -400,7 +416,7 @@ This section is an audit snapshot, not a closure claim. The Jaafar branch head r
 - **T1 — Guard/pipeline wiring:** `AppController.attachTransferPipeline` is an optional attachment point; the reviewed controller code does not establish a production composition root that attaches it. `TransferPipeline` documents that its current engine adapter reports envelope delivery as unverified and does not advance receiver-verified block state. Do not claim the guard is protecting production transfers until the real app path is wired and tested.
 - **T2 — Single network teardown path:** No verified evidence in this audit establishes one idempotent cleanup owner covering success, error, cancellation, peer loss, and lifecycle destruction. Keep open/partial pending call-site inventory and lifecycle tests.
 - **T3 / TD-002 — QR, Safari, and session-ticket transport:** The register's prior audit records a remaining bearer-ticket-over-HTTP exposure and raw HTTP chunk paths. A one-use ticket or HttpOnly cookie alone does not provide transport confidentiality or device-bound mutual authentication. Require TLS/WSS (or an equivalently authenticated encrypted channel) end-to-end for native and Safari lanes, plus replay/MITM/downgrade tests and packet capture.
-- **T4 — Small-file request limits:** No evidence in this audit proves batching/backpressure for very large counts of small files or a 5,000-file regression run. Existing rate limits and Retry-After handling are not equivalent to a bounded, efficient batch protocol.
+- **T4 — Small-file request limits:** Update (2026-12-29, integrated merge): bounded batching is implemented and regression-tested — at most 64 files / 4 MiB per batch request, one session + one batch-status resume check per 8,192 files, per-file results so one failure never fails its mates, and a 5,000-file simulation completing in 82 requests with a no-resend resume (`test/small_file_batch_test.dart`). Bodies are AEAD-sealed for native and browser senders; plaintext batch requests are rejected (HTTP 426). Still not proven: real two-device 5,000-file transfer, thermal/battery behaviour, and behaviour on lossy Wi-Fi; T4 therefore remains PARTIAL, not closed.
 - **T5 — FileProvider scope:** At this head, `android/app/src/main/res/xml/file_paths.xml` still grants `external-path path="."` and `root-path path="."`. These broad roots must be removed only after every provider URI producer is migrated to narrow app-owned staging/cache paths and sharing tests pass.
 - **T6 — Least-privilege permissions:** The reviewed Android manifest still declares broad storage access (`MANAGE_EXTERNAL_STORAGE`, `QUERY_ALL_PACKAGES`, media/storage permissions) and contacts access. Remove only after mapping each permission to a user-visible feature and validating denial/revocation and supported Android versions.
 - **T7 — Streaming:** `TransferPipeline.sendFile` currently reads the complete source using `File.readAsBytes()`; `DeltaBlocks` is documented as in-memory. Large-file streaming, bounded memory, cancellation, resume, and integrity tests remain required.

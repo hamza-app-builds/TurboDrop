@@ -234,9 +234,9 @@ class TurboAiEngine {
       return AiCommandAction(
         intentId: 'send_videos',
         summaryAr:
-            'تم فهم الأمر: فتح تبويب الفيديوهات بوضع «تربو التربو» (8 مسارات متوازية حقيقية) لاختيار وإرسال فيديوهاتك فوراً.',
+            'تم فهم الأمر: فتح تبويب الفيديوهات بوضع «تربو التربو» (حتى 20 مسارًا تطبيقيًا متزامنًا، ليست قنوات راديو مستقلة) لاختيار وإرسال فيديوهاتك فوراً.',
         summaryEn:
-            'Command understood: opening Videos picker in Hyper-Turbo (8 real parallel lanes) to send right away.',
+            'Command understood: opening Videos picker in Hyper-Turbo (up to 20 concurrent application lanes, not independent radio channels) to send right away.',
         actionLabelAr: 'اختيار وإرسال الفيديوهات 🔥',
         actionLabelEn: 'Pick & Send Videos 🔥',
         targetPeerHint: isLaptop ? 'PC' : null,
@@ -259,9 +259,9 @@ class TurboAiEngine {
     return const AiCommandAction(
       intentId: 'turbo_boost',
       summaryAr:
-          'تم تفعيل وضع «تربو التربو» (8 مسارات متوازية حقيقية) — اضغط لاختيار ملفاتك الحقيقية وبدء النقل.',
+          'تم تفعيل وضع «تربو التربو» (حتى 20 مسارًا تطبيقيًا متزامنًا، ليست قنوات راديو مستقلة) — اضغط لاختيار ملفاتك الحقيقية وبدء النقل.',
       summaryEn:
-          'Hyper-Turbo (8 real parallel lanes) activated — tap to select real files and start sending.',
+          'Hyper-Turbo (up to 20 concurrent application lanes, not independent radio channels) activated — tap to select real files and start sending.',
       actionLabelAr: 'اختيار ملفات للإرسال 🔥',
       actionLabelEn: 'Pick Files to Send 🔥',
       enableHyperTurbo: true,

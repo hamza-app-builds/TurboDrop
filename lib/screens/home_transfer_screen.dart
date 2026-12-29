@@ -675,8 +675,8 @@ class HomeTransferScreen extends StatelessWidget {
               const SizedBox(height: 8),
               Text(
                 s.t(
-                  'المسارات الفعلية: ${controller.transferPolicy.applicationLanes} • حسب قدرة الجهازين والأولوية',
-                  'Effective lanes: ${controller.transferPolicy.applicationLanes} • limited by both devices and priority',
+                  'المسارات التطبيقية الفعلية: ${controller.transferPolicy.applicationLanes} طلب نقل متزامن (ليست قنوات راديو Wi-Fi مستقلة) • حسب قدرة الجهازين والأولوية',
+                  'Effective application lanes: ${controller.transferPolicy.applicationLanes} concurrent transfer requests (not independent Wi-Fi radio channels) • limited by both devices and priority',
                 ),
                 style: TextStyle(
                   color: theme.primary,

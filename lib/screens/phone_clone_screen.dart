@@ -155,8 +155,8 @@ class PhoneCloneScreen extends StatelessWidget {
                     const SizedBox(height: 4),
                     Text(
                       s.t(
-                        'يتم تجميع ملفاتك الحقيقية وتصدير جهات الاتصال لملف .vcf فعلي ثم إرسالها عبر محرك TurboEngine بـ 8 مسارات متوازية.\nملاحظة أمان النظام: أندرويد يمنع أي تطبيق (بدون Root) من نسخ بيانات التطبيقات الخاصة أو قاعدة محادثات واتساب المشفرة.',
-                        'Stages real device files & exports Contacts to a real .vcf file, then streams via TurboEngine (8 parallel lanes).\nOS Sandbox note: Android prevents non-root apps from copying private app data or WhatsApp chat databases.',
+                        'يتم تجميع ملفاتك الحقيقية وتصدير جهات الاتصال لملف .vcf فعلي ثم إرسالها عبر محرك TurboEngine بمسارات تطبيقية متزامنة (طلبات نقل، ليست قنوات راديو مستقلة).\nملاحظة أمان النظام: أندرويد يمنع أي تطبيق (بدون Root) من نسخ بيانات التطبيقات الخاصة أو قاعدة محادثات واتساب المشفرة.',
+                        'Stages real device files & exports Contacts to a real .vcf file, then streams via TurboEngine over concurrent application lanes (transfer requests, not independent radio channels).\nOS Sandbox note: Android prevents non-root apps from copying private app data or WhatsApp chat databases.',
                       ),
                       style: TextStyle(
                         fontSize: 11,

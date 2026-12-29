@@ -102,6 +102,69 @@ class RealSendResult {
   final String? errorMessage;
 }
 
+/// One small file queued for batched sending (T4). Files above
+/// SmallFileBatchLimits.smallFileMaxBytes are reported as per-file
+/// failures by the batch sender; route them through sendRealFileToPeer.
+class SmallFileBatchInput {
+  const SmallFileBatchInput({required this.filePath, required this.fileName});
+
+  final String filePath;
+  final String fileName;
+}
+
+/// Per-file outcome of a batched send: verification and resume are
+/// per file, so one failure never masks its batch mates.
+class SmallFileBatchFileResult {
+  const SmallFileBatchFileResult({
+    required this.input,
+    required this.success,
+    this.uploadId = '',
+    this.bytesSent = 0,
+    this.crc32Hex = '',
+    this.alreadyCommitted = false,
+    this.errorMessage,
+  });
+
+  final SmallFileBatchInput input;
+  final bool success;
+  final String uploadId;
+  final int bytesSent;
+  final String crc32Hex;
+
+  /// Receiver already held a verified copy (resume); no body was resent.
+  final bool alreadyCommitted;
+  final String? errorMessage;
+}
+
+/// Aggregate outcome of one batched send, including the HTTP request
+/// count so callers/tests can prove the request reduction.
+class SmallFileBatchResult {
+  const SmallFileBatchResult({
+    required this.results,
+    this.requestsUsed = 0,
+    this.batchesUsed = 0,
+    this.resumedCount = 0,
+    this.usedLegacyFallback = false,
+  });
+
+  final List<SmallFileBatchFileResult> results;
+
+  /// HTTP requests issued by the batch sender (session + status +
+  /// batch uploads + retries + close), or the legacy per-file count
+  /// when [usedLegacyFallback] is true.
+  final int requestsUsed;
+  final int batchesUsed;
+
+  /// Files skipped because the receiver already held a verified copy.
+  final int resumedCount;
+
+  /// True when the receiver predates batching and files went one by one.
+  final bool usedLegacyFallback;
+
+  int get successCount => results.where((r) => r.success).length;
+  bool get allSucceeded => results.every((r) => r.success);
+}
+
 class SessionManifestFile {
   const SessionManifestFile({
     required this.fileName,
@@ -232,6 +295,32 @@ class TurboEngine {
     schedulerSessionId: schedulerSessionId,
     transferIdOverride: transferIdOverride,
   );
+
+  /// Sends many small files in a few batched requests (T4): one secure
+  /// session + one resume-status request + one request per batch of up
+  /// to 64 files / 4 MiB, instead of ~4 requests per file. Per-file
+  /// CRC verification, receipts and resume are preserved.
+  Future<SmallFileBatchResult> sendSmallFilesBatchToPeer({
+    required PeerDevice peer,
+    required List<SmallFileBatchInput> files,
+    required String senderName,
+    required SpeedProfile speedProfile,
+    int? maxParallelStreams,
+    bool vaultToVault = false,
+    void Function(SmallFileBatchInput file, RealTransferProgress progress)?
+        onFileProgress,
+  }) => _delegate.sendSmallFilesBatchToPeer(
+    peer: peer,
+    files: files,
+    senderName: senderName,
+    speedProfile: speedProfile,
+    maxParallelStreams: maxParallelStreams,
+    vaultToVault: vaultToVault,
+    onFileProgress: onFileProgress,
+  );
+
+  /// Receiver-side request counts by path (diagnostics/tests).
+  Map<String, int> get debugRequestCounts => _delegate.debugRequestCounts;
 
   Future<int> pullQueuedFilesFromPeer({
     required PeerDevice peer,

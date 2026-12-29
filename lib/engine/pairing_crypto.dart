@@ -59,6 +59,13 @@ class TurboDropPairingCrypto {
       keyPair: localKeyPair,
       remotePublicKey: remote,
     );
+    // RFC 7748 small-order check: an all-zero shared secret means the
+    // peer public key was a low-order point; fail closed instead of
+    // deriving a predictable session key.
+    final sharedBytes = await shared.extractBytes();
+    if (sharedBytes.every((byte) => byte == 0)) {
+      throw const FormatException('X25519 small-order public key rejected.');
+    }
     return _hkdf.deriveKey(
       secretKey: shared,
       nonce: salt,

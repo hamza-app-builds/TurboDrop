@@ -428,7 +428,7 @@ class AdaptiveChannelBrain {
   int _goodStreak = 0;
   int _stealSequence = 0;
   bool _hasMeasurements = false;
-  String _lastReasonAr = 'بداية آمنة بأربع قنوات لحد ما توصل قياسات حقيقية';
+  String _lastReasonAr = 'بداية آمنة بأربع مسارات تطبيقية لحد ما توصل قياسات حقيقية';
 
   int get targetChannels => _targetChannels;
   int get capabilityCap => _capabilityCap;
@@ -741,9 +741,9 @@ class AdaptiveChannelBrain {
     }
     if (channel.consecutiveFailures >= config.channelFailureLimit) {
       channel.cooldownTicksLeft = config.channelCooldownTicks;
-      channel.pauseReasonAr = 'قناة متوقفة مؤقتًا بعد فشل متكرر';
+      channel.pauseReasonAr = 'مسار تطبيقي متوقفة مؤقتًا بعد فشل متكرر';
       _lastReasonAr =
-          'قناة ${channel.id} اتوقفت مؤقتًا وشغلها بقى قابل للسرقة';
+          'مسار تطبيقي ${channel.id} اتوقفت مؤقتًا وشغلها بقى قابل للسرقة';
     }
   }
 
@@ -810,7 +810,7 @@ class AdaptiveChannelBrain {
     // still looks fine; its queued work becomes stealable.
     if (lossRate >= 0.10 && !channel.paused) {
       channel.cooldownTicksLeft = config.channelCooldownTicks;
-      channel.pauseReasonAr = 'قناة متوقفة مؤقتًا بسبب فقد عالٍ';
+      channel.pauseReasonAr = 'مسار تطبيقي متوقفة مؤقتًا بسبب فقد عالٍ';
     }
   }
 
@@ -857,7 +857,7 @@ class AdaptiveChannelBrain {
       _goodStreak = 0;
       _setTarget(
         math.max(config.minChannels, _targetChannels ~/ 2),
-        'خففنا القنوات للنص بسبب فقد أو حرارة أو زمن استجابة عالٍ',
+        'خففنا المسارات التطبيقية للنص بسبب فقد أو حرارة أو زمن استجابة عالٍ',
       );
       return;
     }
@@ -866,8 +866,8 @@ class AdaptiveChannelBrain {
       _setTarget(
         math.max(config.minChannels, _targetChannels - config.scaleStep),
         lowBattery
-            ? 'خففنا القنوات عشان البطارية ضعيفة ومش بتشحن'
-            : 'خففنا القنوات خطوة بسبب ضغط على الشبكة أو الحرارة',
+            ? 'خففنا المسارات التطبيقية عشان البطارية ضعيفة ومش بتشحن'
+            : 'خففنا المسارات التطبيقية خطوة بسبب ضغط على الشبكة أو الحرارة',
       );
       return;
     }
@@ -881,7 +881,7 @@ class AdaptiveChannelBrain {
       _goodStreak = 0;
       _setTarget(
         math.min(_capabilityCap, _targetChannels + config.scaleStep),
-        'الشبكة مستقرة فزودنا القنوات خطوة ناحية العشرين',
+        'الشبكة مستقرة فزودنا المسارات التطبيقية خطوة ناحية العشرين',
       );
     } else if (_targetChannels >= _capabilityCap) {
       _lastReasonAr = 'وصلنا لحد قدرة الجهازين المقاسة';

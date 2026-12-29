@@ -1409,8 +1409,8 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               'Hyper-Turbo (Maximum Overdrive)',
             ),
             subtitle: s.t(
-              '24 مسار نقل متوازي فعلي • شرائح 1MB • استكمال آمن مع فحص سلامة كل شريحة',
-              '24 real parallel lanes • 1MB chunks • verified chunks and safe resume',
+              'حتى 20 مسارًا تطبيقيًا متزامنًا (طلبات نقل، ليست قنوات راديو Wi-Fi مستقلة) • شرائح 1MB • استكمال آمن مع فحص سلامة كل شريحة',
+              'Up to 20 concurrent application lanes (transfer requests, not independent Wi-Fi radio channels) • 1MB chunks • verified chunks and safe resume',
             ),
             accent: theme.primary,
             onTap: () => c.setSpeedProfile(SpeedProfile.hyperTurbo),
@@ -1425,8 +1425,8 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               'Turbo Standard (Balanced)',
             ),
             subtitle: s.t(
-              '16 مسار نقل متوازي فعلي • شرائح 768KB • توازن بين السرعة والثبات',
-              '16 real parallel lanes • 768KB chunks for balanced speed and stability',
+              'حتى 16 مسارًا تطبيقيًا متزامنًا (طلبات نقل، ليست قنوات راديو مستقلة) • شرائح 768KB • توازن بين السرعة والثبات',
+              'Up to 16 concurrent application lanes (transfer requests, not independent radio channels) • 768KB chunks for balanced speed and stability',
             ),
             accent: theme.accent,
             onTap: () => c.setSpeedProfile(SpeedProfile.turboStandard),
@@ -1441,8 +1441,8 @@ class _TransferRadarScreenState extends State<TransferRadarScreen>
               'Eco Background (Cool & Battery Safe)',
             ),
             subtitle: s.t(
-              'مساران اقتصاديان • شرائح 256KB • حمل أقل على البطارية والحرارة',
-              '2 efficient lanes • 256KB chunks to reduce battery and thermal load',
+              'مساران تطبيقيان متزامنان كحد أقصى • شرائح 256KB • حمل أقل على البطارية والحرارة',
+              'Up to 2 concurrent application lanes • 256KB chunks to reduce battery and thermal load',
             ),
             accent: theme.success,
             onTap: () => c.setSpeedProfile(SpeedProfile.ecoBackground),

@@ -182,7 +182,7 @@ class TransferAssistant {
       if (c.lossRate! >= 0.08) {
         risk += 0.3;
         reasons.add('فقد حزم عالٍ (${(c.lossRate! * 100).round()}٪)');
-        advice.add('قلّل عدد القنوات وفعّل نقاط الحفظ المتكررة');
+        advice.add('قلّل عدد المسارات التطبيقية وفعّل نقاط الحفظ المتكررة');
       } else if (c.lossRate! >= 0.03) {
         risk += 0.15;
         reasons.add('فقد حزم ملحوظ (${(c.lossRate! * 100).round()}٪)');
@@ -222,7 +222,7 @@ class TransferAssistant {
       if (c.thermalLevel! >= 0.75) {
         risk += 0.18;
         reasons.add('حرارة الجهاز عالية');
-        advice.add('سيب الجهاز يبرد أو قلّل القنوات');
+        advice.add('سيب الجهاز يبرد أو قلّل المسارات التطبيقية');
       }
     }
 

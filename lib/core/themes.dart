@@ -121,7 +121,7 @@ class TurboThemes {
     switch (id) {
       case TurboThemeId.turboNight:
         return TurboThemeSpec(id:id, nameAr:'توربو ليلي', nameEn:'Turbo Night',
-          subtitleAr:'أسود عميق ونيون سماوي وقنوات مضيئة', subtitleEn:'Deep black, cyan neon and glowing transfer lanes',
+          subtitleAr:'أسود عميق ونيون سماوي ومسارات مضيئة', subtitleEn:'Deep black, cyan neon and glowing transfer lanes',
           brightness:brightness, background:dark?const Color(0xFF05090D):const Color(0xFFF2FAFC),
           surface:dark?const Color(0xFF0C151B):const Color(0xFFFFFFFF),
           surfaceElevated:dark?const Color(0xFF14242D):const Color(0xFFE3F4F8),

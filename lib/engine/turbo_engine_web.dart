@@ -123,6 +123,33 @@ class _WebTurboEngine implements TurboEnginePlatform {
   }
 
   @override
+  Future<SmallFileBatchResult> sendSmallFilesBatchToPeer({
+    required PeerDevice peer,
+    required List<SmallFileBatchInput> files,
+    required String senderName,
+    required SpeedProfile speedProfile,
+    int? maxParallelStreams,
+    bool vaultToVault = false,
+    void Function(SmallFileBatchInput file, RealTransferProgress progress)?
+        onFileProgress,
+  }) async {
+    return SmallFileBatchResult(
+      results: files
+          .map(
+            (f) => SmallFileBatchFileResult(
+              input: f,
+              success: false,
+              errorMessage: 'Use Web Drop Portal in browser mode',
+            ),
+          )
+          .toList(),
+    );
+  }
+
+  @override
+  Map<String, int> get debugRequestCounts => const {};
+
+  @override
   Future<int> pullQueuedFilesFromPeer({
     required PeerDevice peer,
     required String destinationFolder,
