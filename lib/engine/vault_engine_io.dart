@@ -874,17 +874,53 @@ class _IoVaultEngine implements VaultEngineDelegate {
     final dot = safeName.lastIndexOf('.');
     final stem = dot > 0 ? safeName.substring(0, dot) : safeName;
     final extension = dot > 0 ? safeName.substring(dot) : '';
-    var outputName = safeName;
-    var suffix = 2;
-    var outFile = File('${dir.path}${Platform.pathSeparator}$outputName');
-    while (await outFile.exists() || await Directory(outFile.path).exists()) {
-      outputName = '$stem ($suffix)$extension';
-      suffix++;
-      outFile = File('${dir.path}${Platform.pathSeparator}$outputName');
+    // TD-015: reserve the destination name atomically with an exclusive
+    // placeholder. A check-then-rename sequence lets two concurrent
+    // restores of the same name both pick (and later claim) one path;
+    // File.create(exclusive: true) fails for every loser, which then
+    // moves on to the next suffix, so each restore owns a distinct path
+    // from the moment it is reserved.
+    late final File outFile;
+    var reserved = false;
+    var suffix = 1;
+    while (!reserved) {
+      final outputName =
+          suffix == 1 ? safeName : '$stem ($suffix)$extension';
+      final candidate =
+          File('${dir.path}${Platform.pathSeparator}$outputName');
+      try {
+        await candidate.create(exclusive: true);
+        outFile = candidate;
+        reserved = true;
+      } on FileSystemException {
+        // Something already occupies this name (file, directory or a
+        // concurrent restore's placeholder): try the next suffix. A
+        // notFound type means the failure was not a collision (for
+        // example the destination directory vanished), so fail closed
+        // instead of spinning through suffixes.
+        if (await FileSystemEntity.type(candidate.path,
+                followLinks: false) ==
+            FileSystemEntityType.notFound) {
+          return null;
+        }
+        suffix++;
+        if (suffix > 10000) return null;
+      }
     }
 
     final tempFile = File('${outFile.path}.tdrestore-${_rng.nextInt(1 << 32)}.tmp');
-    final raf = await encFile.open();
+    final RandomAccessFile raf;
+    try {
+      raf = await encFile.open();
+    } catch (_) {
+      // Release only our own empty placeholder.
+      try {
+        if (await outFile.exists() && await outFile.length() == 0) {
+          await outFile.delete();
+        }
+      } catch (_) {}
+      return null;
+    }
     final sink = tempFile.openWrite(mode: FileMode.write);
     try {
       final headerBytes = await raf.read(TurboVaultCipher.headerLength);
@@ -924,15 +960,29 @@ class _IoVaultEngine implements VaultEngineDelegate {
       }
       await sink.flush();
       await sink.close();
-      if (await outFile.exists()) {
-        throw const FileSystemException('Restore destination already exists.');
+      try {
+        // POSIX rename atomically replaces only our own placeholder.
+        await tempFile.rename(outFile.path);
+      } on FileSystemException {
+        // Windows refuses rename-over-existing: drop the empty
+        // placeholder we reserved, then rename into the reserved name.
+        // If the placeholder is no longer our empty file, do not touch
+        // it and fail instead of overwriting someone else's file.
+        if (!await outFile.exists() || await outFile.length() != 0) {
+          rethrow;
+        }
+        await outFile.delete();
+        await tempFile.rename(outFile.path);
       }
-      await tempFile.rename(outFile.path);
       return outFile.path;
     } catch (_) {
       try {
         await sink.close();
         if (await tempFile.exists()) await tempFile.delete();
+        // Remove only the empty placeholder we reserved.
+        if (await outFile.exists() && await outFile.length() == 0) {
+          await outFile.delete();
+        }
       } catch (_) {}
       return null;
     } finally {
