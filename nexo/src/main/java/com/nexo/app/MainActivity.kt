@@ -428,13 +428,24 @@ class MainActivity : Activity() {
         }
     private fun btn(text: String, bgColor: Int = accent, fg: Int = theme.onAccent, action: () -> Unit) =
         Button(this).apply {
-            this.text = text; setBackgroundColor(bgColor); setTextColor(fg); textSize = 13f
+            this.text = text
+            background = rounded(bgColor, 16)
+            setTextColor(fg)
+            textSize = 12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            isAllCaps = false
+            elevation = dp(2).toFloat()
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             setOnClickListener { action() }
         }
     private fun cardView(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; setBackgroundColor(card)
-        setPadding(14, 12, 14, 12)
-        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(12, 8, 12, 8) }
+        orientation = LinearLayout.VERTICAL
+        background = rounded(card, 20, Color.argb(24, 255, 255, 255))
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+            setMargins(dp(10), dp(7), dp(10), dp(7))
+        }
+        elevation = dp(2).toFloat()
     }
     private fun scrollList(build: (LinearLayout) -> Unit): ScrollView {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(8, 8, 8, 24) }
@@ -729,10 +740,17 @@ class MainActivity : Activity() {
             feedIndex = if (feedIndex == 0) feedVideos.size - 1 else feedIndex - 1; showTab("feed")
         }
         fun sideButton(text: String, action: () -> Unit) = Button(this).apply {
-            this.text = text; textSize = 12f
-            setBackgroundColor(Color.argb(190, 20, 20, 28)); setTextColor(Color.WHITE)
+            this.text = text
+            textSize = 10f
+            isAllCaps = false
+            background = rounded(Color.argb(205, 15, 22, 34), 16,
+                Color.argb(70, 255, 255, 255))
+            setTextColor(Color.WHITE)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
             setOnClickListener { action() }
-            layoutParams = LinearLayout.LayoutParams(150, 120).apply { setMargins(8, 8, 8, 8) }
+            layoutParams = LinearLayout.LayoutParams(dp(68), dp(58)).apply {
+                setMargins(dp(4), dp(5), dp(4), dp(5))
+            }
         }
 
         if (layout.buttonSide != ButtonSide.BOTTOM) {
