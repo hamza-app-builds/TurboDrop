@@ -11,6 +11,12 @@ BT="$SDK/build-tools/34.0.0"
 OUT="build"
 rm -rf "$OUT"; mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/res"
 
+echo "== static reliability guard == "
+if grep -nE 'catch[[:space:]]*\\([^)]*\\)[[:space:]]*\\{[[:space:]]*\\}' src/main/java/com/nexo/app/MainActivity.kt; then
+  echo "Empty catch block is not allowed" >&2
+  exit 1
+fi
+
 echo "== unit tests =="
 "$KOTLINC" src/main/java/com/nexo/app/Core.kt src/main/java/com/nexo/app/Themes.kt src/main/java/com/nexo/app/AdaptiveThemes.kt src/test/java/com/nexo/app/CoreTest.kt \
   -include-runtime -d "$OUT/core-test.jar"
@@ -19,6 +25,7 @@ echo "== unit tests =="
 echo "== compile kotlin =="
 "$KOTLINC" src/main/java/com/nexo/app/Core.kt src/main/java/com/nexo/app/Themes.kt src/main/java/com/nexo/app/AdaptiveThemes.kt \
   src/main/java/com/nexo/app/MainActivity.kt \
+  src/main/java/com/nexo/app/NexoDiagnostics.kt \
   src/main/java/com/nexo/app/NexoFileProvider.kt \
   -cp "$AJAR" -include-runtime -d "$OUT/classes.jar"
 
