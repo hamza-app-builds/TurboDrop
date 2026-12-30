@@ -344,6 +344,7 @@ class MainActivity : Activity() {
                     showTab(if (kind == MediaKind.VIDEO) "feed" else "files")
                 }
             } catch (e: Exception) {
+                NexoDiagnostics.record(this, "shared file import", e)
                 runOnUiThread { toast("فشل الاستيراد: ${e.message}") }
             }
         }
@@ -421,6 +422,7 @@ class MainActivity : Activity() {
             } catch (e: InterruptedException) {
                 item.status = "متوقف — الاستئناف من الجزء المحفوظ"
             } catch (e: Exception) {
+                NexoDiagnostics.record(this, "download ${item.url}", e)
                 item.status = "فشل: ${e.message ?: "خطأ شبكة"}"
             } finally {
                 conn?.disconnect(); saveItems()
@@ -993,6 +995,7 @@ class MainActivity : Activity() {
                     toast("وصل ${entries.size} عنصر، جديد $added")
                 }
             } catch (e: Exception) {
+                NexoDiagnostics.record(this, "feed fetch ${sourceUrl}", e)
                 runOnUiThread { toast("فشل جلب المصدر: ${e.message}") }
             }
         }
