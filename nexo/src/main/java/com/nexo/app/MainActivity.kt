@@ -59,7 +59,6 @@ class MainActivity : Activity() {
         adaptiveAuto = prefs.getBoolean("adaptive_auto", true)
         adaptiveManual = prefs.getString("adaptive_manual", "generic") ?: "generic"
         loadItems(); loadSources()
-        requestMediaPermissions()
         window.statusBarColor = bg
         window.navigationBarColor = card
         val root = LinearLayout(this).apply {
@@ -227,14 +226,14 @@ class MainActivity : Activity() {
     private fun storeFile() = File(filesDir, "nexo-items.tsv")
     private fun sourcesFile() = File(filesDir, "nexo-sources.tsv")
     private fun saveItems() {
-        try { storeFile().writeText(items.joinToString("\n") { it.serialize() }) } catch (e: Exception) {}
+        try { storeFile().writeText(items.joinToString("\n") { it.serialize() }) } catch (e: Exception) { NexoDiagnostics.record(this, "storage or media operation", e) }
     }
     private fun loadItems() {
         items.clear()
         try {
             if (storeFile().exists()) storeFile().readLines()
                 .mapNotNull { NexoItem.deserialize(it) }.forEach { items.add(it) }
-        } catch (e: Exception) {}
+        } catch (e: Exception) { NexoDiagnostics.record(this, "storage or media operation", e) }
     }
     private fun saveSources() {
         try {
@@ -243,7 +242,7 @@ class MainActivity : Activity() {
                     java.net.URLEncoder.encode(s, "UTF-8")
                 }
             })
-        } catch (e: Exception) {}
+        } catch (e: Exception) { NexoDiagnostics.record(this, "storage or media operation", e) }
     }
     private fun loadSources() {
         sources.clear()
@@ -252,7 +251,7 @@ class MainActivity : Activity() {
                 val p = line.split("\t").map { java.net.URLDecoder.decode(it, "UTF-8") }
                 if (p.size >= 3) sources.add(Triple(p[0], p[1], p[2]))
             }
-        } catch (e: Exception) {}
+        } catch (e: Exception) { NexoDiagnostics.record(this, "storage or media operation", e) }
         if (sources.none { it.first == "books" }) {
             sources.add(Triple("books", "English",
                 "https://www.gutenberg.org/ebooks/search.opds/?sort_order=downloads"))
@@ -517,7 +516,7 @@ class MainActivity : Activity() {
                     if (bitmap != null) runOnUiThread {
                         if (coverImage.parent != null) coverImage.setImageBitmap(bitmap)
                     }
-                } catch (_: Exception) { }
+                } catch (e: Exception) { NexoDiagnostics.record(this, "cover image load", e) }
             }
         }
         cover.addView(TextView(this).apply {
@@ -658,6 +657,11 @@ class MainActivity : Activity() {
             })
             col.addView(c)
         }
+        col.addView(btn("مشاركة تقرير الأخطاء", card, theme.text) {
+            val share = NexoDiagnostics.shareIntent(this)
+            startActivity(Intent.createChooser(share, "مشاركة تقرير أخطاء NEXO"))
+        })
+        col.addView(label("التقرير محفوظ محليًا فقط، ولا يُرسل إلا لما تختار مشاركته.", 11f, theme.muted))
     }
 
     // ---------- Feed ----------
@@ -681,7 +685,7 @@ class MainActivity : Activity() {
                     n++
                 }
             }
-        } catch (e: Exception) {}
+        } catch (e: Exception) { NexoDiagnostics.record(this, "storage or media operation", e) }
         return out
     }
 
@@ -1068,7 +1072,7 @@ class MainActivity : Activity() {
             }
             seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                    if (fromUser) try { mp.seekTo(p) } catch (e: Exception) {}
+                    if (fromUser) try { mp.seekTo(p) } catch (e: Exception) { NexoDiagnostics.record(this, "storage or media operation", e) }
                 }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
                 override fun onStopTrackingTouch(s: SeekBar?) {}
