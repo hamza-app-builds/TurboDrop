@@ -12,7 +12,7 @@ OUT="build"
 rm -rf "$OUT"; mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/res"
 
 echo "== static reliability guard == "
-if grep -nE 'catch[[:space:]]*\\([^)]*\\)[[:space:]]*\\{[[:space:]]*\\}' src/main/java/com/nexo/app/MainActivity.kt; then
+if grep -nE 'catch[[:space:]]*\([^)]*\)[[:space:]]*\{[[:space:]]*\}' src/main/java/com/nexo/app/MainActivity.kt; then
   echo "Empty catch block is not allowed" >&2
   exit 1
 fi
