@@ -50,6 +50,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: nexo-apk
-          path: nexo/nexo-trial.apk
+          path: nexo-trial.apk
           if-no-files-found: error
           retention-days: 14
