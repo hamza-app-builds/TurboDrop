@@ -226,14 +226,14 @@ class MainActivity : Activity() {
     private fun storeFile() = File(filesDir, "nexo-items.tsv")
     private fun sourcesFile() = File(filesDir, "nexo-sources.tsv")
     private fun saveItems() {
-        try { storeFile().writeText(items.joinToString("\n") { it.serialize() }) } catch (e: Exception) { NexoDiagnostics.record(this, "storage or media operation", e) }
+        try { storeFile().writeText(items.joinToString("\n") { it.serialize() }) } catch (e: Exception) { NexoDiagnostics.record(this@MainActivity, "storage or media operation", e) }
     }
     private fun loadItems() {
         items.clear()
         try {
             if (storeFile().exists()) storeFile().readLines()
                 .mapNotNull { NexoItem.deserialize(it) }.forEach { items.add(it) }
-        } catch (e: Exception) { NexoDiagnostics.record(this, "storage or media operation", e) }
+        } catch (e: Exception) { NexoDiagnostics.record(this@MainActivity, "storage or media operation", e) }
     }
     private fun saveSources() {
         try {
@@ -242,7 +242,7 @@ class MainActivity : Activity() {
                     java.net.URLEncoder.encode(s, "UTF-8")
                 }
             })
-        } catch (e: Exception) { NexoDiagnostics.record(this, "storage or media operation", e) }
+        } catch (e: Exception) { NexoDiagnostics.record(this@MainActivity, "storage or media operation", e) }
     }
     private fun loadSources() {
         sources.clear()
@@ -251,7 +251,7 @@ class MainActivity : Activity() {
                 val p = line.split("\t").map { java.net.URLDecoder.decode(it, "UTF-8") }
                 if (p.size >= 3) sources.add(Triple(p[0], p[1], p[2]))
             }
-        } catch (e: Exception) { NexoDiagnostics.record(this, "storage or media operation", e) }
+        } catch (e: Exception) { NexoDiagnostics.record(this@MainActivity, "storage or media operation", e) }
         if (sources.none { it.first == "books" }) {
             sources.add(Triple("books", "English",
                 "https://www.gutenberg.org/ebooks/search.opds/?sort_order=downloads"))
@@ -344,7 +344,7 @@ class MainActivity : Activity() {
                     showTab(if (kind == MediaKind.VIDEO) "feed" else "files")
                 }
             } catch (e: Exception) {
-                NexoDiagnostics.record(this, "shared file import", e)
+                NexoDiagnostics.record(this@MainActivity, "shared file import", e)
                 runOnUiThread { toast("فشل الاستيراد: ${e.message}") }
             }
         }
@@ -422,7 +422,7 @@ class MainActivity : Activity() {
             } catch (e: InterruptedException) {
                 item.status = "متوقف — الاستئناف من الجزء المحفوظ"
             } catch (e: Exception) {
-                NexoDiagnostics.record(this, "download ${item.url}", e)
+                NexoDiagnostics.record(this@MainActivity, "download ${item.url}", e)
                 item.status = "فشل: ${e.message ?: "خطأ شبكة"}"
             } finally {
                 conn?.disconnect(); saveItems()
@@ -518,7 +518,7 @@ class MainActivity : Activity() {
                     if (bitmap != null) runOnUiThread {
                         if (coverImage.parent != null) coverImage.setImageBitmap(bitmap)
                     }
-                } catch (e: Exception) { NexoDiagnostics.record(this, "cover image load", e) }
+                } catch (e: Exception) { NexoDiagnostics.record(this@MainActivity, "cover image load", e) }
             }
         }
         cover.addView(TextView(this).apply {
@@ -660,7 +660,7 @@ class MainActivity : Activity() {
             col.addView(c)
         }
         col.addView(btn("مشاركة تقرير الأخطاء", card, theme.text) {
-            val share = NexoDiagnostics.shareIntent(this)
+            val share = NexoDiagnostics.shareIntent(this@MainActivity)
             startActivity(Intent.createChooser(share, "مشاركة تقرير أخطاء NEXO"))
         })
         col.addView(label("التقرير محفوظ محليًا فقط، ولا يُرسل إلا لما تختار مشاركته.", 11f, theme.muted))
@@ -687,7 +687,7 @@ class MainActivity : Activity() {
                     n++
                 }
             }
-        } catch (e: Exception) { NexoDiagnostics.record(this, "storage or media operation", e) }
+        } catch (e: Exception) { NexoDiagnostics.record(this@MainActivity, "storage or media operation", e) }
         return out
     }
 
@@ -995,7 +995,7 @@ class MainActivity : Activity() {
                     toast("وصل ${entries.size} عنصر، جديد $added")
                 }
             } catch (e: Exception) {
-                NexoDiagnostics.record(this, "feed fetch ${sourceUrl}", e)
+                NexoDiagnostics.record(this@MainActivity, "feed fetch ${sourceUrl}", e)
                 runOnUiThread { toast("فشل جلب المصدر: ${e.message}") }
             }
         }
@@ -1075,7 +1075,7 @@ class MainActivity : Activity() {
             }
             seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                    if (fromUser) try { mp.seekTo(p) } catch (e: Exception) { NexoDiagnostics.record(this, "storage or media operation", e) }
+                    if (fromUser) try { mp.seekTo(p) } catch (e: Exception) { NexoDiagnostics.record(this@MainActivity, "storage or media operation", e) }
                 }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
                 override fun onStopTrackingTouch(s: SeekBar?) {}
