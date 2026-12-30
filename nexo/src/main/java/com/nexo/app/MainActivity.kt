@@ -370,8 +370,8 @@ class MainActivity : Activity() {
                         instanceFollowRedirects = false
                         setRequestProperty("User-Agent", "NEXO/1.0 Android")
                     }
-                    val partGuess = File(downloadDir(), NexoCore.guessFilename(url, null, null) + ".part")
-                    val existing = if (partGuess.exists()) partGuess.length() else 0L
+                    val part = File(downloadDir(), "nexo-${item.id}.part")
+                    val existing = if (part.exists()) part.length() else 0L
                     NexoCore.rangeHeader(existing)?.let { conn.setRequestProperty("Range", it) }
                     val code = conn.responseCode
                     if (code in 301..308) {
@@ -387,9 +387,17 @@ class MainActivity : Activity() {
                     item.kind = realKind
                     val fileName = NexoCore.guessFilename(url, conn.getHeaderField("Content-Disposition"), ct)
                     val dest = File(downloadDir(), fileName)
-                    val part = File(downloadDir(), "$fileName.part")
-                    val resume = code == 206 && part.exists()
-                    var done = if (resume) part.length() else 0L
+                    if (code == 206 && existing == 0L) {
+                        throw Exception("الخادم أرسل استجابة استكمال بدون جزء محفوظ")
+                    }
+                    val resume = code == 206 && existing > 0L
+                    if (resume) {
+                        val contentRange = conn.getHeaderField("Content-Range").orEmpty()
+                        if (!contentRange.startsWith("bytes $existing-")) {
+                            throw Exception("استجابة الاستكمال لا تطابق حجم الجزء المحفوظ")
+                        }
+                    }
+                    var done = if (resume) existing else 0L
                     val length = conn.contentLengthLong
                     item.total = if (length > 0) done + length else -1
                     item.localPath = dest.absolutePath
